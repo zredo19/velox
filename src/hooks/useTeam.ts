@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
 import type {
   LocalMessageEvent,
@@ -6,12 +7,6 @@ import type {
   TaskTicket,
   TeamSnapshot,
 } from "../types/ipc";
-
-function getErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message) return err.message;
-  if (typeof err === "string" && err.trim().length > 0) return err;
-  return fallback;
-}
 
 function isUnavailableTeamError(err: unknown): boolean {
   const msg = getErrorMessage(err, "").toLowerCase();

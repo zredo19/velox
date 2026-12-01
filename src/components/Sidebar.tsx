@@ -25,11 +25,14 @@ import {
 type SessionGroup = "awake" | "sleeping" | "exited";
 
 const DRAG_THRESHOLD_PX = 5;
+const SLEEPING_CLICK_DELAY_MS = 220;
 
 export interface SidebarProps {
   sessions: SessionRecord[];
   /** What each awake agent is doing, read from its screen. */
   activity: Record<string, AgentActivity | null>;
+  /** Awake sessions that finished a work turn and haven't been viewed yet. */
+  completedSessions?: Record<string, boolean>;
   activeSessionId: string | null;
   team?: TeamSnapshot | null;
   localMessages?: LocalMessageEvent[];
@@ -94,6 +97,7 @@ function formatMemory(mb: number): string {
 export const Sidebar = memo(function Sidebar({
   sessions,
   activity,
+  completedSessions = {},
   activeSessionId,
   team = null,
   localMessages = [],
@@ -138,6 +142,14 @@ export const Sidebar = memo(function Sidebar({
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const suppressClickRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const pendingSleepSelectRef = useRef<number | undefined>(undefined);
+
+  const cancelPendingSleepSelect = () => {
+    if (pendingSleepSelectRef.current !== undefined) {
+      window.clearTimeout(pendingSleepSelectRef.current);
+      pendingSleepSelectRef.current = undefined;
+    }
+  };
 
   const anyWorking = useMemo(
     () => sessions.some((s) => activity[s.id] === "working"),
@@ -177,7 +189,13 @@ export const Sidebar = memo(function Sidebar({
   const onReorderRef = useRef(onReorderSessions);
   onReorderRef.current = onReorderSessions;
 
-  useEffect(() => () => cleanupDragRef.current?.(), []);
+  useEffect(
+    () => () => {
+      cleanupDragRef.current?.();
+      cancelPendingSleepSelect();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (renamingId && renameInputRef.current) {
@@ -223,13 +241,13 @@ export const Sidebar = memo(function Sidebar({
       if (menuRef.current?.contains(e.target as Node)) return;
       close();
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("scroll", close, true);
     window.addEventListener("wheel", close, { capture: true, passive: true });
     window.addEventListener("blur", close);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("wheel", close, true);
@@ -238,6 +256,7 @@ export const Sidebar = memo(function Sidebar({
   }, [contextMenu]);
 
   const handleRenameStart = (session: SessionRecord) => {
+    cancelPendingSleepSelect();
     setContextMenu(null);
     setRenamingId(session.id);
     setRenameValue(session.title);
@@ -384,24 +403,40 @@ export const Sidebar = memo(function Sidebar({
           session={session}
           shortcutIndex={shortcutIndexById.get(session.id)}
           activity={activity[session.id] ?? null}
+          isCompleted={Boolean(completedSessions[session.id])}
           isActive={activeSessionId === session.id}
           isRenaming={renamingId === session.id}
           isDragging={dragState?.sessionId === session.id}
           dropIndicator={dropIndicator}
           renameValue={renameValue}
           renameInputRef={renameInputRef}
-          onPointerDown={(e) => handleRowPointerDown(e, session, group, index)}
+          onPointerDown={(e) => {
+            if (e.detail >= 2) cancelPendingSleepSelect();
+            handleRowPointerDown(e, session, group, index);
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
             if (renamingId === session.id) return;
             setContextMenu({ sessionId: session.id, x: e.clientX, y: e.clientY });
           }}
-          onSelect={(id) => {
+          onSelect={(id, clickDetail) => {
             if (suppressClickRef.current) {
               suppressClickRef.current = false;
               return;
             }
+            if (session.status === "sleeping") {
+              cancelPendingSleepSelect();
+              // A double-click renames the sleeping tab; defer waking briefly so click 1
+              // doesn't wake and move the row out from under click 2.
+              if (clickDetail >= 2) return;
+              pendingSleepSelectRef.current = window.setTimeout(() => {
+                pendingSleepSelectRef.current = undefined;
+                onSelectSession(id);
+              }, SLEEPING_CLICK_DELAY_MS);
+              return;
+            }
+            cancelPendingSleepSelect();
             onSelectSession(id);
           }}
           teamEnabled={Boolean(team?.enabled)}
@@ -749,6 +784,7 @@ interface SessionRowProps {
   session: SessionRecord;
   shortcutIndex?: number;
   activity: AgentActivity | null;
+  isCompleted: boolean;
   isActive: boolean;
   isRenaming: boolean;
   isDragging: boolean;
@@ -757,7 +793,7 @@ interface SessionRowProps {
   renameInputRef: React.RefObject<HTMLInputElement | null>;
   onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
   onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, clickDetail: number) => void;
   teamEnabled: boolean;
   onToggleShare?: (id: string, shared: boolean) => void;
   onWake: (id: string) => void;
@@ -774,6 +810,7 @@ const SessionRow = memo(function SessionRow({
   session,
   shortcutIndex,
   activity,
+  isCompleted,
   isActive,
   isRenaming,
   isDragging,
@@ -797,6 +834,8 @@ const SessionRow = memo(function SessionRow({
   const isAsleep = isSleeping || session.status === "exited";
   const effectiveKind = session.activeAgent ?? session.agentKind;
   const state = isAsleep ? session.status : (activity ?? "idle");
+  const showCompleted =
+    isCompleted && !isAsleep && state !== "working" && state !== "blocked";
   const animation =
     state === "working" ? (effectiveKind === "claude" ? "spin" : "float") : undefined;
 
@@ -807,14 +846,17 @@ const SessionRow = memo(function SessionRow({
       tabIndex={0}
       onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
-      onClick={() => {
-        if (!isRenaming) onSelect(session.id);
+      onClick={(e) => {
+        if (!isRenaming) onSelect(session.id, e.detail);
       }}
-      onDoubleClick={() => onRenameStart(session)}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        onRenameStart(session);
+      }}
       onKeyDown={(e) => {
         if (!isRenaming && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
-          onSelect(session.id);
+          onSelect(session.id, 0);
         }
       }}
       className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-all duration-150 cursor-pointer ${
@@ -822,16 +864,20 @@ const SessionRow = memo(function SessionRow({
       } ${
         isActive
           ? "velox-row-active bg-[var(--velox-active)] border border-white/[0.1]"
-          : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
+          : showCompleted
+            ? "velox-row bg-[#22C55E]/[0.07] border border-[#22C55E]/25 hover:bg-[#22C55E]/[0.12]"
+            : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
       }`}
     >
-      {/* Active glowing accent rail */}
+      {/* Left vertical status rail: glowing green when finished, theme accent when active */}
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-[var(--velox-accent)] transition-all duration-200 ${
-          isActive
-            ? "opacity-100 scale-y-100 shadow-[0_0_8px_var(--velox-accent)]"
-            : "opacity-0 scale-y-50"
+        className={`pointer-events-none absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full transition-all duration-200 ${
+          showCompleted
+            ? "bg-[#22C55E] opacity-100 scale-y-100 shadow-[0_0_10px_#22C55E]"
+            : isActive
+              ? "bg-[var(--velox-accent)] opacity-100 scale-y-100 shadow-[0_0_8px_var(--velox-accent)]"
+              : "bg-[var(--velox-accent)] opacity-0 scale-y-50"
         }`}
       />
 
@@ -879,6 +925,7 @@ const SessionRow = memo(function SessionRow({
         {isRenaming ? (
           <input
             ref={renameInputRef}
+            autoFocus
             type="text"
             value={renameValue}
             onClick={(e) => e.stopPropagation()}
@@ -930,6 +977,11 @@ const SessionRow = memo(function SessionRow({
           {state === "working" && (
             <span className="shrink-0 text-[9.5px] font-medium text-[var(--velox-accent-soft)] opacity-85">
               working
+            </span>
+          )}
+          {showCompleted && (
+            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-[#22C55E]/18 text-[#4ADE80]">
+              done
             </span>
           )}
         </div>

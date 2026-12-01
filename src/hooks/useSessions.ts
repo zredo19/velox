@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
 import type {
   AgentPreset,
@@ -100,22 +101,28 @@ export function useSessions() {
         }
       } catch (err) {
         if (!mounted) return;
-        setError(
-          err instanceof Error ? err.message : "Failed to load Velox state",
-        );
+        setError(getErrorMessage(err, "Failed to load Velox state"));
       } finally {
         if (mounted) setLoading(false);
       }
 
+      if (!mounted) return;
+
       try {
-        unlistenSession = await veloxApi.onSessionUpdated(
+        const uSession = await veloxApi.onSessionUpdated(
           (ev: SessionUpdatedEvent) => {
             if (!mounted) return;
             setSessions((prev) => upsertSession(prev, ev.session));
           },
         );
+        if (!mounted) {
+          uSession();
+          return;
+        }
+        unlistenSession = uSession;
+
         // create/wake return as soon as the tab exists; a spawn that then fails is reported here.
-        unlistenSpawnFailed = await veloxApi.onSessionSpawnFailed((ev) => {
+        const uSpawnFailed = await veloxApi.onSessionSpawnFailed((ev) => {
           if (!mounted) return;
           setError(ev.message || "Failed to start session");
           if (!ev.removed) return;
@@ -130,7 +137,13 @@ export function useSessions() {
             return next;
           });
         });
-        unlistenTelemetry = await veloxApi.onTelemetryUpdated(
+        if (!mounted) {
+          uSpawnFailed();
+          return;
+        }
+        unlistenSpawnFailed = uSpawnFailed;
+
+        const uTelemetry = await veloxApi.onTelemetryUpdated(
           (ev: SystemTelemetry) => {
             if (!mounted) return;
             setSessions((prev) => {
@@ -151,6 +164,11 @@ export function useSessions() {
             });
           },
         );
+        if (!mounted) {
+          uTelemetry();
+          return;
+        }
+        unlistenTelemetry = uTelemetry;
       } catch {
         // Ignore event subscription failures outside Tauri runtime
       }
@@ -170,6 +188,7 @@ export function useSessions() {
     try {
       const dirs = await veloxApi.listRecentDirs();
       setRecentDirs(dirs);
+      setConfig((prev) => (prev ? { ...prev, recentDirs: dirs } : prev));
     } catch {
       // Ignore
     }
@@ -191,8 +210,7 @@ export function useSessions() {
         void refreshRecentDirs();
         return session;
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : "Failed to launch agent session";
+        const msg = getErrorMessage(err, "Failed to launch agent session");
         setError(msg);
         throw err;
       }
@@ -207,7 +225,7 @@ export function useSessions() {
       setSessions((prev) => upsertSession(prev, session));
       setActiveSessionId(session.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to wake session");
+      setError(getErrorMessage(err, "Failed to wake session"));
       throw err;
     }
   }, []);
@@ -230,7 +248,7 @@ export function useSessions() {
       const session = await veloxApi.sleepSession(id);
       setSessions((prev) => upsertSession(prev, session));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to sleep session");
+      setError(getErrorMessage(err, "Failed to sleep session"));
       throw err;
     }
   }, []);
@@ -241,9 +259,7 @@ export function useSessions() {
       const updated = await veloxApi.sleepIdleSessions(activeIdRef.current);
       setSessions(updated);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to hibernate idle tabs",
-      );
+      setError(getErrorMessage(err, "Failed to hibernate idle tabs"));
       throw err;
     }
   }, []);
@@ -263,7 +279,7 @@ export function useSessions() {
         return next;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to close session");
+      setError(getErrorMessage(err, "Failed to close session"));
       throw err;
     }
   }, []);
@@ -274,7 +290,7 @@ export function useSessions() {
       const session = await veloxApi.renameSession(id, title);
       setSessions((prev) => upsertSession(prev, session));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to rename session");
+      setError(getErrorMessage(err, "Failed to rename session"));
       throw err;
     }
   }, []);
@@ -288,9 +304,7 @@ export function useSessions() {
       setSessions(ordered);
     } catch (err) {
       setSessions(previous);
-      setError(
-        err instanceof Error ? err.message : "Failed to reorder sessions",
-      );
+      setError(getErrorMessage(err, "Failed to reorder sessions"));
     }
   }, []);
 
@@ -301,7 +315,7 @@ export function useSessions() {
       setConfig(saved);
       setRecentDirs(saved.recentDirs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save settings");
+      setError(getErrorMessage(err, "Failed to save settings"));
       throw err;
     }
   }, []);

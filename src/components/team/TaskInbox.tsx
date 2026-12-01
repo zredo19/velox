@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Loader2, Terminal, X } from "lucide-react";
+import { getErrorMessage } from "../../lib/errors";
 import type { TaskTicket } from "../../types/ipc";
 
 export interface TaskInboxProps {
@@ -94,10 +95,7 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
         });
       }
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : "Could not submit response";
+      const msg = getErrorMessage(err, "Could not submit response");
       setPendingAction((prev) => {
         const next = { ...prev };
         delete next[requestId];

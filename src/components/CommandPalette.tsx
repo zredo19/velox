@@ -12,6 +12,8 @@ import {
   Server,
   Settings,
   Sparkles,
+  Volume2,
+  VolumeX,
   ZoomIn,
   ZoomOut,
   RotateCcw,
@@ -28,6 +30,7 @@ export interface CommandPaletteProps {
   presets: AgentPreset[];
   activeSession: SessionRecord | null;
   animatedBackgrounds: boolean;
+  completionSound: boolean;
   themePreference: ThemePreference;
   onSelectSession: (id: string) => void;
   onQuickLaunch: (presetId: string) => void;
@@ -41,6 +44,7 @@ export interface CommandPaletteProps {
   onSleepActive: () => void;
   onSleepIdle: () => void;
   onToggleAnimated: () => void;
+  onToggleCompletionSound: () => void;
   onClearTerminal: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -85,6 +89,7 @@ export function CommandPalette({
   presets,
   activeSession,
   animatedBackgrounds,
+  completionSound,
   themePreference,
   onSelectSession,
   onQuickLaunch,
@@ -98,6 +103,7 @@ export function CommandPalette({
   onSleepActive,
   onSleepIdle,
   onToggleAnimated,
+  onToggleCompletionSound,
   onClearTerminal,
   onZoomIn,
   onZoomOut,
@@ -239,6 +245,19 @@ export function CommandPalette({
         run: onToggleAnimated,
       },
       {
+        id: "action:sound",
+        section: "Actions",
+        label: completionSound ? "Mute Velox sound" : "Enable Velox sound",
+        subtitle: "Toggle the completion chime when a session finishes working",
+        keywords: "sound audio mute chime notification silence volumen sonido",
+        icon: completionSound ? (
+          <VolumeX className="w-4 h-4 text-[var(--velox-ink-secondary)]" />
+        ) : (
+          <Volume2 className="w-4 h-4 text-emerald-400" />
+        ),
+        run: onToggleCompletionSound,
+      },
+      {
         id: "action:zoom-in",
         section: "Actions",
         label: "Zoom in terminal font",
@@ -311,6 +330,7 @@ export function CommandPalette({
     presets,
     activeSession,
     animatedBackgrounds,
+    completionSound,
     themePreference,
     onSelectSession,
     onQuickLaunch,
@@ -324,6 +344,7 @@ export function CommandPalette({
     onSleepActive,
     onSleepIdle,
     onToggleAnimated,
+    onToggleCompletionSound,
     onClearTerminal,
     onZoomIn,
     onZoomOut,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Moon, Server, X, Zap } from "lucide-react";
 import type { McpGatewaySnapshot, SystemTelemetry } from "../types/ipc";
 
@@ -61,17 +61,20 @@ export function McpDrawer({
   onSleepIdleSessions,
 }: McpDrawerProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    requestAnimationFrame(() => drawerRef.current?.focus());
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, onClose]);
 
   if (!open) return null;
@@ -116,7 +119,14 @@ export function McpDrawer({
       />
 
       {/* Slide-over drawer */}
-      <aside className="relative z-10 w-[378px] max-w-[92vw] h-full bg-[var(--velox-surface)] border-l border-white/[0.1] shadow-2xl flex flex-col animate-velox-slide-in">
+      <aside
+        ref={drawerRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Lazy MCP Gateway"
+        className="relative z-10 w-[378px] max-w-[92vw] h-full bg-[var(--velox-surface)] border-l border-white/[0.1] shadow-2xl flex flex-col outline-none animate-velox-slide-in"
+      >
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-white/[0.07] flex items-start justify-between gap-3">
           <div className="min-w-0">

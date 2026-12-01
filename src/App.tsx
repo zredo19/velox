@@ -19,6 +19,12 @@ import {
 } from "./themes/registry";
 import type { ThemePreference } from "./themes/types";
 import type { AgentActivity } from "./lib/agentActivity";
+import {
+  playCompletionSound,
+  shouldMarkSessionCompleted,
+  shouldPlayCompletionSound,
+  unlockCompletionSound,
+} from "./lib/completionSound";
 import { veloxApi } from "./lib/tauri";
 import type { AgentKind, LocalMessageEvent, SessionRecord, VeloxConfig } from "./types/ipc";
 
@@ -81,11 +87,15 @@ export function App() {
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference(),
   );
-  const [clearTrigger, setClearTrigger] = useState(0);
+  const [clearRequest, setClearRequest] = useState<{
+    sessionId: string;
+    seq: number;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] =
     useState<SelectedRemoteTarget | null>(null);
   const [activity, setActivity] = useState<Record<string, AgentActivity | null>>({});
+  const [completedSessions, setCompletedSessions] = useState<Record<string, boolean>>({});
   const toastTimerRef = useRef<number | undefined>(undefined);
 
   const showToast = useCallback((message: string, durationMs = 2000) => {
@@ -112,6 +122,7 @@ export function App() {
     pendingIncoming,
     localMessages,
     error: teamError,
+    clearError: clearTeamError,
     dismissLocalMessage,
     setShared,
     sendTask,
@@ -121,8 +132,111 @@ export function App() {
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
+  const activityRef = useRef<Record<string, AgentActivity | null>>({});
+  const workingSinceRef = useRef<Record<string, number>>({});
+  const completionSoundEnabledRef = useRef(true);
+  completionSoundEnabledRef.current = config?.completionSound ?? true;
+  const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const selectedRemoteRef = useRef<SelectedRemoteTarget | null>(selectedRemote);
+  selectedRemoteRef.current = selectedRemote;
+
+  useEffect(() => unlockCompletionSound(), []);
+
+  // Clear a tab's green "finished" indicator as soon as the user views it.
+  useEffect(() => {
+    if (!activeSessionId || selectedRemote !== null) return;
+    setCompletedSessions((prev) => {
+      if (!prev[activeSessionId]) return prev;
+      const next = { ...prev };
+      delete next[activeSessionId];
+      return next;
+    });
+  }, [activeSessionId, selectedRemote]);
+
+  // If the active tab finished while Velox wasn't focused, clear its green rail on next user interaction.
+  useEffect(() => {
+    const clearActiveOnInteract = () => {
+      const id = activeSessionIdRef.current;
+      if (!id || selectedRemoteRef.current !== null) return;
+      setCompletedSessions((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    };
+    window.addEventListener("pointerdown", clearActiveOnInteract, true);
+    window.addEventListener("keydown", clearActiveOnInteract, true);
+    return () => {
+      window.removeEventListener("pointerdown", clearActiveOnInteract, true);
+      window.removeEventListener("keydown", clearActiveOnInteract, true);
+    };
+  }, []);
+
+  // Prune completed flags for sessions that went to sleep, exited, or were closed.
+  useEffect(() => {
+    const awakeIds = new Set(
+      sessions
+        .filter((s) => s.status !== "sleeping" && s.status !== "exited")
+        .map((s) => s.id),
+    );
+    setCompletedSessions((prev) => {
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, val] of Object.entries(prev)) {
+        if (val && awakeIds.has(id)) {
+          next[id] = true;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [sessions]);
+
   const reportActivity = useCallback((id: string, next: AgentActivity | null) => {
-    setActivity((prev) => (prev[id] === next ? prev : { ...prev, [id]: next }));
+    const prev = activityRef.current[id] ?? null;
+    if (prev === next) return;
+
+    if (next === "working") {
+      workingSinceRef.current[id] = Date.now();
+      setCompletedSessions((map) => {
+        if (!map[id]) return map;
+        const copy = { ...map };
+        delete copy[id];
+        return copy;
+      });
+    } else {
+      const startedAt = workingSinceRef.current[id];
+      delete workingSinceRef.current[id];
+      const workedMs = startedAt != null ? Date.now() - startedAt : 0;
+      if (
+        completionSoundEnabledRef.current &&
+        shouldPlayCompletionSound(prev, next, workedMs)
+      ) {
+        playCompletionSound();
+      }
+      if (shouldMarkSessionCompleted(prev, next, workedMs)) {
+        const viewingNow =
+          activeSessionIdRef.current === id &&
+          selectedRemoteRef.current === null &&
+          document.hasFocus();
+        if (!viewingNow) {
+          setCompletedSessions((map) => (map[id] ? map : { ...map, [id]: true }));
+        }
+      } else if (next === "blocked" || next === null) {
+        setCompletedSessions((map) => {
+          if (!map[id]) return map;
+          const copy = { ...map };
+          delete copy[id];
+          return copy;
+        });
+      }
+    }
+
+    activityRef.current[id] = next;
+    setActivity((map) => (map[id] === next ? map : { ...map, [id]: next }));
   }, []);
 
   const selectedPeerObj = selectedRemote
@@ -161,17 +275,19 @@ export function App() {
     [sessions],
   );
 
-  const { blockedCount, workingCount } = useMemo(() => {
+  const { blockedCount, workingCount, completedCount } = useMemo(() => {
     let blocked = 0;
     let working = 0;
+    let completed = 0;
     for (const s of sessions) {
       if (s.status === "sleeping" || s.status === "exited") continue;
       const a = activity[s.id];
       if (a === "blocked") blocked += 1;
       else if (a === "working") working += 1;
+      else if (completedSessions[s.id]) completed += 1;
     }
-    return { blockedCount: blocked, workingCount: working };
-  }, [sessions, activity]);
+    return { blockedCount: blocked, workingCount: working, completedCount: completed };
+  }, [sessions, activity, completedSessions]);
 
   // One shared canvas, only while an awake local terminal is on screen.
   const showBackground =
@@ -305,10 +421,10 @@ export function App() {
         showToast(`Font size · ${clamped}px`);
         return;
       }
-      void updateConfig({ ...config, fontSize: clamped });
+      void updateConfig({ ...config, recentDirs, fontSize: clamped });
       showToast(`Font size · ${clamped}px`);
     },
-    [config, updateConfig, showToast],
+    [config, recentDirs, updateConfig, showToast],
   );
 
   const handleZoomIn = useCallback(
@@ -327,13 +443,31 @@ export function App() {
   const handleToggleAnimated = useCallback(() => {
     if (!config) return;
     const next = !config.animatedBackgrounds;
-    void updateConfig({ ...config, animatedBackgrounds: next });
+    void updateConfig({ ...config, recentDirs, animatedBackgrounds: next });
     showToast(next ? "Animated backgrounds enabled" : "Animated backgrounds disabled");
-  }, [config, updateConfig, showToast]);
+  }, [config, recentDirs, updateConfig, showToast]);
+
+  const handleSetCompletionSound = useCallback(
+    async (enabled: boolean) => {
+      if (!config) return;
+      await updateConfig({ ...config, recentDirs, completionSound: enabled });
+      showToast(enabled ? "Velox sound enabled" : "Velox sound muted");
+    },
+    [config, recentDirs, updateConfig, showToast],
+  );
+
+  const handleToggleCompletionSound = useCallback(() => {
+    const current = config?.completionSound ?? true;
+    void handleSetCompletionSound(!current);
+  }, [config?.completionSound, handleSetCompletionSound]);
 
   const handleClearTerminal = useCallback(() => {
-    setClearTrigger((n) => n + 1);
-  }, []);
+    if (!activeSessionId || selectedRemote) return;
+    setClearRequest((prev) => ({
+      sessionId: activeSessionId,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, [activeSessionId, selectedRemote]);
 
   const handleSleepActive = useCallback(() => {
     if (activeSessionId && !selectedRemote) {
@@ -469,6 +603,7 @@ export function App() {
         activeSession={selectedRemote ? null : activeSession}
         blockedCount={blockedCount}
         workingCount={workingCount}
+        completedCount={completedCount}
         telemetry={telemetry}
         mcp={mcp}
         mcpDrawerOpen={mcpDrawerOpen}
@@ -482,16 +617,17 @@ export function App() {
       {bannerError && (
         <div className="px-4 py-1.5 bg-rose-500/12 border-b border-rose-500/25 text-[12px] text-rose-300 flex items-center justify-between gap-3 animate-velox-toast-in">
           <span className="truncate">{bannerError}</span>
-          {error && (
-            <button
-              type="button"
-              onClick={clearError}
-              aria-label="Dismiss error"
-              className="shrink-0 p-0.5 rounded hover:bg-rose-500/20 text-rose-300 transition-colors cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              clearError();
+              clearTeamError();
+            }}
+            aria-label="Dismiss error"
+            className="shrink-0 p-0.5 rounded hover:bg-rose-500/20 text-rose-300 transition-colors cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -508,6 +644,7 @@ export function App() {
           <Sidebar
             sessions={sessions}
             activity={activity}
+            completedSessions={completedSessions}
             activeSessionId={selectedRemote ? null : activeSessionId}
             team={team}
             localMessages={localMessages}
@@ -561,7 +698,9 @@ export function App() {
                     animated,
                     themePreference,
                   )}
-                  clearTrigger={clearTrigger}
+                  clearTrigger={
+                    clearRequest?.sessionId === session.id ? clearRequest.seq : 0
+                  }
                   onActivity={reportActivity}
                   onWake={handlePaneWake}
                 />
@@ -651,6 +790,7 @@ export function App() {
             themePreference={themePreference}
             onSelectTheme={handleSelectTheme}
             onTogglePeerFullControl={handleTogglePeerFullControl}
+            onToggleCompletionSound={handleSetCompletionSound}
             onSave={handleSaveConfig}
           />
         )}
@@ -663,6 +803,7 @@ export function App() {
             presets={presets}
             activeSession={selectedRemote ? null : activeSession}
             animatedBackgrounds={animated}
+            completionSound={config?.completionSound ?? true}
             themePreference={themePreference}
             onSelectSession={handleSelectLocalSession}
             onQuickLaunch={handleQuickLaunch}
@@ -676,6 +817,7 @@ export function App() {
             onSleepActive={handleSleepActive}
             onSleepIdle={handleSleepIdleSessions}
             onToggleAnimated={handleToggleAnimated}
+            onToggleCompletionSound={handleToggleCompletionSound}
             onClearTerminal={handleClearTerminal}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}

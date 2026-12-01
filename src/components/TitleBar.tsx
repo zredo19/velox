@@ -36,6 +36,7 @@ export interface TitleBarProps {
   activeSession: SessionRecord | null;
   blockedCount?: number;
   workingCount?: number;
+  completedCount?: number;
   telemetry: SystemTelemetry | null;
   mcp: McpGatewaySnapshot | null;
   mcpDrawerOpen: boolean;
@@ -69,6 +70,7 @@ export const TitleBar = memo(function TitleBar({
   activeSession,
   blockedCount = 0,
   workingCount = 0,
+  completedCount = 0,
   telemetry,
   mcp,
   mcpDrawerOpen,
@@ -92,20 +94,26 @@ export const TitleBar = memo(function TitleBar({
   }, []);
 
   useEffect(() => {
-    void refreshMaximized();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
+    void refreshMaximized();
     try {
       void getCurrentWindow()
         .onResized(() => {
-          void refreshMaximized();
+          if (!disposed) void refreshMaximized();
         })
         .then((fn) => {
-          unlisten = fn;
+          if (disposed) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {
+          // Running outside Tauri window context
         });
     } catch {
       // Running outside Tauri window context
     }
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [refreshMaximized]);
@@ -167,10 +175,14 @@ export const TitleBar = memo(function TitleBar({
         >
           <PanelLeft className="w-3.5 h-3.5" />
           {/* Surface background tab alerts when the sidebar is collapsed */}
-          {!sidebarOpen && (blockedCount > 0 || workingCount > 0) && (
+          {!sidebarOpen && (blockedCount > 0 || completedCount > 0 || workingCount > 0) && (
             <span
               className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
-                blockedCount > 0 ? "bg-rose-500 animate-pulse" : "bg-[var(--velox-accent)]"
+                blockedCount > 0
+                  ? "bg-rose-500 animate-pulse"
+                  : completedCount > 0
+                    ? "bg-[#22C55E] shadow-[0_0_6px_#22C55E]"
+                    : "bg-[var(--velox-accent)]"
               }`}
             />
           )}

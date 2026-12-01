@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { Check, FolderOpen, Palette, Settings, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, FolderOpen, Palette, Settings, Volume2, VolumeX, X } from "lucide-react";
+import { playCompletionSound } from "../lib/completionSound";
+import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
 import { THEME_OPTIONS } from "../themes/registry";
 import type { ThemePreference } from "../themes/types";
@@ -18,6 +20,7 @@ export interface SettingsModalProps {
   themePreference: ThemePreference;
   onSelectTheme: (pref: ThemePreference) => void;
   onTogglePeerFullControl?: (peerName: string, enabled: boolean) => Promise<void>;
+  onToggleCompletionSound?: (enabled: boolean) => Promise<void>;
   onSave: (next: VeloxConfig) => Promise<void>;
 }
 
@@ -85,14 +88,27 @@ export function SettingsModal({
   themePreference,
   onSelectTheme,
   onTogglePeerFullControl,
+  onToggleCompletionSound,
   onSave,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<VeloxConfig | null>(config);
+  const [mcpPortInput, setMcpPortInput] = useState<string>(
+    config ? String(config.mcpGatewayPort) : "43111",
+  );
   const [saving, setSaving] = useState(false);
+  const [togglingSound, setTogglingSound] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const initializedOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open && config) {
+    if (!open) {
+      initializedOpenRef.current = false;
+      return;
+    }
+    if (!config) return;
+    if (!initializedOpenRef.current) {
+      initializedOpenRef.current = true;
       setDraft({
         ...config,
         team: config.team
@@ -105,19 +121,40 @@ export function SettingsModal({
             }
           : { ...DEFAULT_TEAM_CONFIG, peers: [] },
       });
+      setMcpPortInput(String(config.mcpGatewayPort));
       setSaveError(null);
+      requestAnimationFrame(() => dialogRef.current?.focus());
     }
   }, [open, config]);
 
+  const parsedMcpPort = Number(mcpPortInput.trim());
+  const mcpPortValid =
+    mcpPortInput.trim().length > 0 &&
+    /^\d+$/.test(mcpPortInput.trim()) &&
+    Number.isInteger(parsedMcpPort) &&
+    parsedMcpPort >= 1024 &&
+    parsedMcpPort <= 65535;
+  const mcpPortError = mcpPortValid
+    ? null
+    : "MCP Gateway port must be between 1024 and 65535.";
+
   const isDirty = Boolean(
-    draft && config && JSON.stringify(draft) !== JSON.stringify(config),
+    draft &&
+      config &&
+      (JSON.stringify(draft) !== JSON.stringify(config) ||
+        mcpPortInput.trim() !== String(config.mcpGatewayPort)),
   );
 
   const teamDraft = draft?.team ?? DEFAULT_TEAM_CONFIG;
   const teamValidation = validateTeamConfig(teamDraft);
+  const formValid = mcpPortValid && teamValidation.valid;
 
-  const handleSave = async () => {
+  const handleSave = useCallback(async () => {
     if (!draft) return;
+    if (!mcpPortValid) {
+      setSaveError(mcpPortError);
+      return;
+    }
     if (!teamValidation.valid) {
       setSaveError(teamValidation.summaryError);
       return;
@@ -135,18 +172,33 @@ export function SettingsModal({
           host: p.host.trim(),
         })),
       };
-      await onSave({ ...draft, team: normalizedTeam });
+      await onSave({
+        ...draft,
+        mcpGatewayPort: parsedMcpPort,
+        recentDirs: config?.recentDirs ?? draft.recentDirs,
+        team: normalizedTeam,
+      });
       onClose();
     } catch (err) {
-      setSaveError(
-        err instanceof Error && err.message
-          ? err.message
-          : "Failed to save settings",
-      );
+      setSaveError(getErrorMessage(err, "Failed to save settings"));
     } finally {
       setSaving(false);
     }
-  };
+  }, [
+    draft,
+    mcpPortValid,
+    mcpPortError,
+    parsedMcpPort,
+    teamValidation.valid,
+    teamValidation.summaryError,
+    teamDraft,
+    config?.recentDirs,
+    onSave,
+    onClose,
+  ]);
+
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
 
   useEffect(() => {
     if (!open) return;
@@ -155,16 +207,36 @@ export function SettingsModal({
         e.preventDefault();
         e.stopPropagation();
         onClose();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "s") {
+      } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void handleSave();
+        e.stopPropagation();
+        void handleSaveRef.current();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
 
   if (!open || !draft) return null;
+
+  const soundEnabled = draft.completionSound ?? true;
+
+  const handleToggleSound = async () => {
+    const next = !soundEnabled;
+    setSaveError(null);
+    setDraft((prev) => (prev ? { ...prev, completionSound: next } : prev));
+    if (onToggleCompletionSound) {
+      setTogglingSound(true);
+      try {
+        await onToggleCompletionSound(next);
+      } catch (err) {
+        setDraft((prev) => (prev ? { ...prev, completionSound: !next } : prev));
+        setSaveError(getErrorMessage(err, "Failed to update sound setting"));
+      } finally {
+        setTogglingSound(false);
+      }
+    }
+  };
 
   const handlePickDefaultCwd = async () => {
     const selected = await veloxApi.pickDirectory(draft.defaultCwd);
@@ -175,7 +247,9 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4 animate-velox-fade-in"
+      ref={dialogRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4 outline-none animate-velox-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -212,8 +286,82 @@ export function SettingsModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
+          {/* Quick Sound Control (applies live immediately) */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
+                Sound & notifications
+              </h3>
+              <span className="text-[11px] text-[var(--velox-ink-muted)]">
+                Applies live
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[var(--velox-canvas)]/70 border border-white/[0.06]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                    soundEnabled
+                      ? "bg-[var(--velox-accent)]/15 border-[var(--velox-accent)]/35 text-[var(--velox-accent-soft)]"
+                      : "bg-white/[0.04] border-white/[0.08] text-[var(--velox-ink-muted)]"
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="w-4 h-4" />
+                  ) : (
+                    <VolumeX className="w-4 h-4" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[12.5px] text-[var(--velox-ink)]">
+                    Velox completion sound
+                  </div>
+                  <div className="text-[11.5px] text-[var(--velox-ink-soft)] truncate">
+                    {soundEnabled
+                      ? "Plays a chime when an agent session finishes working"
+                      : "Muted — silent notifications only"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => playCompletionSound(true)}
+                  title="Preview chime sound"
+                  className="h-8 px-2.5 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-white/[0.08] text-[11.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Test</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingSound}
+                  onClick={() => void handleToggleSound()}
+                  aria-pressed={!soundEnabled}
+                  className={`h-8 px-3 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50 ${
+                    soundEnabled
+                      ? "bg-rose-500/12 hover:bg-rose-500/22 border-rose-400/35 text-rose-200"
+                      : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/35 text-emerald-200"
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <>
+                      <VolumeX className="w-3.5 h-3.5" />
+                      <span>Mute sound</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Enable sound</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </section>
+
           {/* Section 1: Memory & Hibernation */}
-          <section className="space-y-3.5">
+          <section className="space-y-3.5 pt-4 border-t border-white/[0.07]">
             <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
               Memory & hibernation
             </h3>
@@ -325,20 +473,22 @@ export function SettingsModal({
                   Port
                 </label>
                 <input
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  value={draft.mcpGatewayPort}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      mcpGatewayPort: Math.max(
-                        1024,
-                        Math.min(65535, Number(e.target.value) || 43111),
-                      ),
-                    })
-                  }
-                  className="w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-white/[0.08] text-[12.5px] font-mono tabular-nums text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60 transition-colors"
+                  type="text"
+                  inputMode="numeric"
+                  value={mcpPortInput}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (!/^\d*$/.test(next)) return;
+                    setMcpPortInput(next);
+                    setSaveError(null);
+                    const n = Number(next);
+                    if (next.length > 0 && Number.isInteger(n) && n >= 1024 && n <= 65535) {
+                      setDraft({ ...draft, mcpGatewayPort: n });
+                    }
+                  }}
+                  className={`w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12.5px] font-mono tabular-nums text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60 transition-colors ${
+                    mcpPortError ? "border-rose-500/50" : "border-white/[0.08]"
+                  }`}
                 />
               </div>
               <div className="col-span-2">
@@ -355,6 +505,9 @@ export function SettingsModal({
                 />
               </div>
             </div>
+            {mcpPortError && (
+              <div className="text-[11.5px] text-rose-300">{mcpPortError}</div>
+            )}
           </section>
 
           {/* Section 3: Terminal & Workspace */}
@@ -556,9 +709,9 @@ export function SettingsModal({
 
         {/* Footer */}
         <div className="px-5 py-3 bg-[var(--velox-canvas)]/60 border-t border-white/[0.07] flex items-center justify-between gap-3">
-          {saveError || !teamValidation.valid ? (
+          {saveError || mcpPortError || !teamValidation.valid ? (
             <div className="min-w-0 text-[11.5px] text-rose-300 truncate">
-              {saveError ?? teamValidation.summaryError}
+              {saveError ?? mcpPortError ?? teamValidation.summaryError}
             </div>
           ) : (
             <span className="text-[11px] text-[var(--velox-ink-muted)] hidden sm:inline">
@@ -575,7 +728,7 @@ export function SettingsModal({
             </button>
             <button
               type="button"
-              disabled={saving || !teamValidation.valid}
+              disabled={saving || !formValid}
               onClick={() => void handleSave()}
               className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 active:scale-[0.98] text-[#080B12] text-[12.5px] font-semibold transition-all cursor-pointer disabled:opacity-50"
             >

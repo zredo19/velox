@@ -14,6 +14,8 @@ import {
   ShieldAlert,
   WifiOff,
 } from "lucide-react";
+import { getErrorMessage } from "../../lib/errors";
+import { isVeloxGlobalShortcut } from "../../lib/shortcuts";
 import { decodeBase64ToBytes, veloxApi } from "../../lib/tauri";
 import { getAgentTheme } from "../../themes/registry";
 import type {
@@ -333,13 +335,7 @@ export function RemoteTerminalPane({
       }
 
       // Preserve Velox global shortcuts (handled by App window listener)
-      if (
-        ev.ctrlKey &&
-        !ev.altKey &&
-        (ev.shiftKey
-          ? ["n", "b", "m", "h", "p", "t"].includes(key)
-          : /^[n,k/0=+-1-9]$/.test(key))
-      ) {
+      if (isVeloxGlobalShortcut(ev)) {
         return false;
       }
 
@@ -351,9 +347,7 @@ export function RemoteTerminalPane({
       void veloxApi.sendTeamInput(peer, sessionId, data).catch((err) => {
         if (!disposed) {
           setInputError(
-            err instanceof Error && err.message
-              ? err.message
-              : "No se pudo enviar entrada remota",
+            getErrorMessage(err, "No se pudo enviar entrada remota"),
           );
         }
       });
@@ -467,9 +461,7 @@ export function RemoteTerminalPane({
       } catch (err) {
         if (!disposed) {
           setSubscribeError(
-            err instanceof Error
-              ? err.message
-              : "Failed to listen to remote terminal events",
+            getErrorMessage(err, "Failed to listen to remote terminal events"),
           );
           setConnecting(false);
         }
@@ -481,9 +473,7 @@ export function RemoteTerminalPane({
       } catch (err) {
         if (!disposed) {
           setSubscribeError(
-            err instanceof Error
-              ? err.message
-              : `Could not connect to ${peer}`,
+            getErrorMessage(err, `Could not connect to ${peer}`),
           );
           setConnecting(false);
         }
@@ -555,11 +545,7 @@ export function RemoteTerminalPane({
         textareaRef.current.style.height = "48px";
       }
     } catch (err) {
-      setSendError(
-        err instanceof Error && err.message
-          ? err.message
-          : "Failed to send task",
-      );
+      setSendError(getErrorMessage(err, "Failed to send task"));
     } finally {
       setSending(false);
     }

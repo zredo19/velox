@@ -142,6 +142,7 @@ function createDevMockApi() {
     fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
     fontSize: 13,
     animatedBackgrounds: true,
+    completionSound: true,
     recentDirs: [
       "C:\\Users\\dev\\Projects\\velox",
       "C:\\Users\\dev\\Projects\\api-gateway",

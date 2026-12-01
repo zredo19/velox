@@ -117,6 +117,7 @@ export interface VeloxConfig {
   fontFamily: string;
   fontSize: number;
   animatedBackgrounds: boolean;
+  completionSound: boolean;
   recentDirs: string[];
   team: TeamConfig;
 }

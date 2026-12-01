@@ -12,6 +12,7 @@ import type { AgentTheme } from "../themes/types";
 import { useAgentActivity, type ReportActivity } from "../lib/useAgentActivity";
 import { useTerminalPaste } from "../lib/useTerminalPaste";
 import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
+import { isVeloxGlobalShortcut } from "../lib/shortcuts";
 
 export interface TerminalPaneProps {
   session: SessionRecord;
@@ -65,6 +66,7 @@ export const TerminalPane = memo(function TerminalPane({
   const webglRef = useRef<WebglAddon | null>(null);
   const copyNoticeTimerRef = useRef<number | undefined>(undefined);
   const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+  const lastHandledClearRef = useRef(0);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
 
   const isSleeping = session.status === "sleeping";
@@ -150,9 +152,16 @@ export const TerminalPane = memo(function TerminalPane({
     onWake(session.id, cols, rows);
   }, [session.id, fontSize, onWake]);
 
-  // Clear terminal screen when triggered from Command Palette
+  // Clear terminal screen when triggered from Command Palette (at most once per trigger seq)
   useEffect(() => {
-    if (clearTrigger > 0 && isActive && !isSleeping && termRef.current) {
+    if (
+      clearTrigger > 0 &&
+      clearTrigger !== lastHandledClearRef.current &&
+      isActive &&
+      !isSleeping &&
+      termRef.current
+    ) {
+      lastHandledClearRef.current = clearTrigger;
       termRef.current.clear();
       termRef.current.focus();
     }
@@ -231,17 +240,25 @@ export const TerminalPane = memo(function TerminalPane({
         return true;
       }
 
-      // Velox shortcuts: not sent to the PTY, handled by the window listener in App.
-      // Plain Ctrl+B/M/H stay with the terminal program (Claude Code uses Ctrl+B; Ctrl+M is
-      // Enter and Ctrl+H Backspace). Plain Ctrl+N, Ctrl+K, Ctrl+/, Ctrl+=/-/0 are Velox shortcuts.
-      const key = ev.key.toLowerCase();
+      // Antigravity CLI (Bubble Tea v2) maps xterm's Ctrl+Backspace (\x08 / Ctrl+H) to
+      // single-character backspace; send Ctrl+W (\x17) so Ctrl+Backspace deletes the previous word.
       if (
+        effectiveKindRef.current === "agy" &&
         ev.ctrlKey &&
         !ev.altKey &&
-        (ev.shiftKey
-          ? ["n", "b", "m", "h", "p", "t"].includes(key)
-          : /^[n,k/0=+-1-9]$/.test(key))
+        !ev.shiftKey &&
+        !ev.metaKey &&
+        ev.key === "Backspace"
       ) {
+        ev.preventDefault();
+        void veloxApi.writePty(session.id, "\x17");
+        return false;
+      }
+
+      // Velox shortcuts: not sent to the PTY, handled by the window listener in App.
+      // Plain Ctrl+B/M/H stay with the terminal program (Claude Code uses Ctrl+B; Ctrl+M is
+      // Enter and Ctrl+H Backspace). Plain Ctrl+N, Ctrl+K, Ctrl+/, Ctrl+=/-/0, Ctrl+1..9 are Velox shortcuts.
+      if (isVeloxGlobalShortcut(ev)) {
         return false;
       }
 
@@ -265,7 +282,7 @@ export const TerminalPane = memo(function TerminalPane({
     let copiedOnMouseUp = false;
 
     const copySelection = () => {
-      if (disposed || effectiveKindRef.current !== "agy") return;
+      if (disposed) return;
       const selection = term.getSelection();
       if (!selection) return;
       const count = [...selection.replace(/\r\n/g, "\n")].length;
@@ -311,7 +328,6 @@ export const TerminalPane = memo(function TerminalPane({
     window.addEventListener("blur", onWindowBlur);
 
     const selectionDisposable = term.onSelectionChange(() => {
-      if (effectiveKindRef.current !== "agy") return;
       if (mouseDragging) {
         selectionChangedDuringDrag = true;
         return;
@@ -508,6 +524,19 @@ export const TerminalPane = memo(function TerminalPane({
     fitIfVisible();
     termRef.current.focus();
   }, [isActive, isSleeping, fitIfVisible]);
+
+  // Focus the sleeping session card so its advertised "Press Enter" shortcut works immediately
+  useEffect(() => {
+    if (!isActive || !isSleeping) return;
+    const activeEl = document.activeElement;
+    const modalOpen = Boolean(document.querySelector('[role="dialog"]'));
+    const inTextField =
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement;
+    if (!modalOpen && !inTextField) {
+      sleepRootRef.current?.focus();
+    }
+  }, [isActive, isSleeping, session.id]);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {

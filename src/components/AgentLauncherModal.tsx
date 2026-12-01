@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderOpen, X } from "lucide-react";
+import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
 import type { AgentKind, AgentPreset } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
@@ -42,6 +43,7 @@ export function AgentLauncherModal({
   const [title, setTitle] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
 
   const sortedPresets = useMemo(() => {
@@ -61,6 +63,8 @@ export function AgentLauncherModal({
       setCwd(defaultCwd);
       setTitle("");
       setBrowseError(null);
+      // Move focus off xterm's hidden helper textarea so keys never leak into the terminal behind.
+      requestAnimationFrame(() => dialogRef.current?.focus());
     }
   }, [open, defaultCwd, initialKind, sortedPresets]);
 
@@ -75,14 +79,20 @@ export function AgentLauncherModal({
         return;
       }
 
+      const isXtermHelper =
+        e.target instanceof HTMLElement &&
+        e.target.classList.contains("xterm-helper-textarea");
       const inTextInput =
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement;
+        !isXtermHelper &&
+        (e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement);
 
       if (e.key === "Enter" && !e.shiftKey) {
+        if (e.target instanceof HTMLButtonElement) return;
         const chosen = sortedPresets[selectedIndex];
         if (chosen) {
           e.preventDefault();
+          e.stopPropagation();
           onLaunch(chosen.id, cwd.trim() || defaultCwd, title.trim() || undefined);
         }
         return;
@@ -92,22 +102,25 @@ export function AgentLauncherModal({
 
       if (e.key === "ArrowDown" || e.key === "ArrowRight") {
         e.preventDefault();
+        e.stopPropagation();
         setSelectedIndex((i) => Math.min(i + 1, sortedPresets.length - 1));
       } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
         e.preventDefault();
+        e.stopPropagation();
         setSelectedIndex((i) => Math.max(i - 1, 0));
-      } else if (e.key >= "1" && e.key <= "9") {
+      } else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key >= "1" && e.key <= "9") {
         const idx = parseInt(e.key, 10) - 1;
         const chosen = sortedPresets[idx];
         if (chosen) {
           e.preventDefault();
+          e.stopPropagation();
           onLaunch(chosen.id, cwd.trim() || defaultCwd, title.trim() || undefined);
         }
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [open, sortedPresets, selectedIndex, cwd, defaultCwd, title, onClose, onLaunch]);
 
   const handleBrowse = async () => {
@@ -117,8 +130,7 @@ export function AgentLauncherModal({
       const selected = await veloxApi.pickDirectory(cwd || defaultCwd);
       if (selected) setCwd(selected);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setBrowseError(msg || "Failed to open folder picker");
+      setBrowseError(getErrorMessage(err, "Failed to open folder picker"));
     } finally {
       setBrowsing(false);
       cwdInputRef.current?.focus();
@@ -131,7 +143,9 @@ export function AgentLauncherModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4 animate-velox-fade-in"
+      ref={dialogRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4 outline-none animate-velox-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

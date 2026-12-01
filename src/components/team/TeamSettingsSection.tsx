@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Eye, EyeOff, KeyRound, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { getErrorMessage } from "../../lib/errors";
 import { veloxApi } from "../../lib/tauri";
 import type { PeerConfig, PeerStatus, TeamConfig, TeamSnapshot } from "../../types/ipc";
 
@@ -92,6 +93,7 @@ export function TeamSettingsSection({
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);
+  const [fullControlError, setFullControlError] = useState<string | null>(null);
   const [togglingPeer, setTogglingPeer] = useState<string | null>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
@@ -104,11 +106,7 @@ export function TeamSettingsSection({
       const token = await veloxApi.generateTeamToken();
       onChange({ ...value, token });
     } catch (err) {
-      setTokenError(
-        err instanceof Error && err.message
-          ? err.message
-          : "Could not generate token",
-      );
+      setTokenError(getErrorMessage(err, "Could not generate token"));
     } finally {
       setGenerating(false);
     }
@@ -141,6 +139,7 @@ export function TeamSettingsSection({
   };
 
   const handleToggleFullControl = async (index: number, peer: PeerConfig, nextEnabled: boolean) => {
+    setFullControlError(null);
     updatePeer(index, { fullControl: nextEnabled });
     const trimmed = peer.name.trim();
     const isSaved =
@@ -150,6 +149,11 @@ export function TeamSettingsSection({
       setTogglingPeer(trimmed.toLowerCase());
       try {
         await onTogglePeerFullControl(trimmed, nextEnabled);
+      } catch (err) {
+        updatePeer(index, { fullControl: !nextEnabled });
+        setFullControlError(
+          getErrorMessage(err, "Failed to update Control total"),
+        );
       } finally {
         setTogglingPeer(null);
       }
@@ -500,6 +504,11 @@ export function TeamSettingsSection({
                 </div>
               );
             })}
+          </div>
+        )}
+        {fullControlError && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11.5px] text-rose-300">
+            {fullControlError}
           </div>
         )}
       </div>
