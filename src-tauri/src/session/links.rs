@@ -1,3 +1,5 @@
+#[cfg(not(test))]
+use crate::domain::agent::claude_profile_names;
 use crate::domain::config::velox_config_dir;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -21,6 +23,8 @@ pub struct AgentLinkRecord {
     pub transcript_path: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -74,13 +78,18 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::write(path, content)
 }
 
+/// Command string used by Claude Code's `SessionStart` hook to invoke Velox's session-link script.
+pub fn claude_hook_command(script_path: &Path) -> String {
+    format!(
+        "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" claude",
+        script_path.display()
+    )
+}
+
 /// Build the Claude Code `--settings` JSON payload that registers Velox's `SessionStart` hook.
 /// Claude Code merges `--settings` hooks with the user's own `settings.json` hooks.
 pub fn build_claude_settings_json(script_path: &Path) -> String {
-    let cmd = format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" claude",
-        script_path.display()
-    );
+    let cmd = claude_hook_command(script_path);
     let doc = json!({
         "hooks": {
             "SessionStart": [
@@ -98,6 +107,139 @@ pub fn build_claude_settings_json(script_path: &Path) -> String {
         }
     });
     serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+fn is_velox_claude_session_hook_cmd(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    lower.contains("session-link.ps1") && lower.contains("velox")
+}
+
+/// Idempotently register Velox's `SessionStart` hook in a Claude profile's `settings.json`
+/// (`~/.claude/settings.json` or `~/.claude-<name>/settings.json`), preserving all user settings
+/// and hooks (`herdr`, `caveman`, etc.). This ensures Claude sessions started manually inside a
+/// Velox PowerShell tab also report their conversation ID, profile, and working directory.
+pub fn upsert_claude_settings_hooks_json(
+    settings_path: &Path,
+    script_path: &Path,
+) -> Result<(), String> {
+    let mut root_map: Map<String, Value> = if settings_path.is_file() {
+        let raw = std::fs::read_to_string(settings_path)
+            .map_err(|e| format!("failed to read {}: {e}", settings_path.display()))?;
+        if raw.trim().is_empty() {
+            Map::new()
+        } else {
+            serde_json::from_str::<Map<String, Value>>(&raw).map_err(|e| {
+                format!(
+                    "refusing to overwrite malformed {}: {e}",
+                    settings_path.display()
+                )
+            })?
+        }
+    } else {
+        Map::new()
+    };
+
+    let desired_cmd = claude_hook_command(script_path);
+    let hooks_val = root_map
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let hooks_obj = hooks_val
+        .as_object_mut()
+        .ok_or_else(|| format!("hooks is not an object in {}", settings_path.display()))?;
+    let start_val = hooks_obj
+        .entry("SessionStart".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let start_arr = start_val
+        .as_array_mut()
+        .ok_or_else(|| format!("hooks.SessionStart is not an array in {}", settings_path.display()))?;
+
+    let mut found_velox = false;
+    let mut changed = false;
+    for entry in start_arr.iter_mut() {
+        let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for h in inner.iter_mut() {
+            let Some(cmd) = h.get("command").and_then(Value::as_str) else {
+                continue;
+            };
+            if cmd == desired_cmd {
+                found_velox = true;
+            } else if is_velox_claude_session_hook_cmd(cmd) {
+                found_velox = true;
+                if let Some(obj) = h.as_object_mut() {
+                    obj.insert("command".to_string(), Value::String(desired_cmd.clone()));
+                    obj.insert("timeout".to_string(), json!(15));
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if !found_velox {
+        start_arr.push(json!({
+            "matcher": "*",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": desired_cmd,
+                    "timeout": 15
+                }
+            ]
+        }));
+        changed = true;
+    }
+
+    if !changed {
+        return Ok(());
+    }
+
+    let serialized = serde_json::to_string_pretty(&Value::Object(root_map))
+        .map_err(|e| format!("failed to serialize {}: {e}", settings_path.display()))?;
+    if let Some(parent) = settings_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+    let tmp = PathBuf::from(format!("{}.tmp", settings_path.display()));
+    std::fs::write(&tmp, serialized)
+        .map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, settings_path)
+        .map_err(|e| format!("failed to replace {}: {e}", settings_path.display()))?;
+    Ok(())
+}
+
+/// Whether `~/.claude/settings.json` (or `~/.claude-<profile>/settings.json`) already contains
+/// Velox's `SessionStart` hook, avoiding redundant `--settings` injection on Velox-launched tabs.
+pub fn claude_profile_has_velox_hook(profile: Option<&str>) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let dir = match profile {
+        Some(p) => home.join(format!(".claude-{p}")),
+        None => home.join(".claude"),
+    };
+    let settings_path = dir.join("settings.json");
+    let Ok(raw) = std::fs::read_to_string(settings_path) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let desired = claude_hook_command(&hook_script_path());
+    doc.pointer("/hooks/SessionStart")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|hooks| {
+                        hooks
+                            .iter()
+                            .any(|h| h.get("command").and_then(Value::as_str) == Some(desired.as_str()))
+                    })
+            })
+        })
 }
 
 /// Idempotently install Velox's `hooks/` wrapper beside `hooks.json` and add or update
@@ -196,6 +338,21 @@ pub fn ensure_agent_hooks() -> Option<PathBuf> {
             let agy_hooks = home.join(".gemini").join("config").join("hooks.json");
             if let Err(err) = upsert_agy_hooks_json(&agy_hooks) {
                 tracing::warn!(path = %agy_hooks.display(), %err, "Failed to register AGY session hook");
+            }
+
+            let mut claude_dirs = Vec::new();
+            let default_claude = home.join(".claude");
+            if default_claude.is_dir() {
+                claude_dirs.push(default_claude);
+            }
+            for profile in claude_profile_names(&home) {
+                claude_dirs.push(home.join(format!(".claude-{profile}")));
+            }
+            for dir in claude_dirs {
+                let path = dir.join("settings.json");
+                if let Err(err) = upsert_claude_settings_hooks_json(&path, &script) {
+                    tracing::warn!(path = %path.display(), %err, "Failed to register Claude session hook");
+                }
             }
         }
     }
@@ -317,6 +474,7 @@ mod tests {
             agent_session_id: "11111111-2222-3333-4444-555555555555".to_string(),
             transcript_path: Some("C:\\tmp\\t.jsonl".to_string()),
             cwd: Some("D:\\Workspace".to_string()),
+            profile: Some("personal".to_string()),
             source: Some("clear".to_string()),
             updated_at_ms: 123456,
         };
@@ -328,6 +486,54 @@ mod tests {
 
         remove_agent_link_from(&dir, "tab-1");
         assert!(read_agent_link_from(&dir, "tab-1").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_claude_settings_preserves_existing_hooks_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("velox-claude-hooks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let settings_path = dir.join("settings.json");
+        let script = PathBuf::from(r"C:\velox\hooks\session-link.ps1");
+
+        let existing = json!({
+            "model": "opus",
+            "hooks": {
+                "SessionStart": [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "powershell -File herdr.ps1 session",
+                                "timeout": 10
+                            }
+                        ]
+                    }
+                ]
+            }
+        });
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&existing).unwrap(),
+        )
+        .unwrap();
+
+        upsert_claude_settings_hooks_json(&settings_path, &script).expect("first upsert");
+        let after_first = std::fs::read_to_string(&settings_path).unwrap();
+        let parsed: Value = serde_json::from_str(&after_first).unwrap();
+        assert_eq!(parsed["model"], "opus");
+        let starts = parsed["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(starts.len(), 2, "must keep herdr and add velox");
+        assert_eq!(
+            starts[1]["hooks"][0]["command"].as_str(),
+            Some(claude_hook_command(&script).as_str())
+        );
+
+        // Second upsert is a no-op
+        upsert_claude_settings_hooks_json(&settings_path, &script).expect("second upsert");
+        assert_eq!(after_first, std::fs::read_to_string(&settings_path).unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

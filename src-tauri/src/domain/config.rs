@@ -1,6 +1,12 @@
 use crate::domain::error::VeloxResult;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+static CONFIG_SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static NEXT_CONFIG_TMP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Persistent user configuration loaded from `%APPDATA%/velox/config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +51,10 @@ pub struct VeloxConfig {
     /// Animated per-agent terminal backgrounds.
     #[serde(default = "default_true")]
     pub animated_backgrounds: bool,
+
+    /// Play a subtle chime when an agent session finishes working.
+    #[serde(default = "default_true")]
+    pub completion_sound: bool,
 
     /// Recently used project directories for quick selection in the "+" launcher.
     #[serde(default)]
@@ -189,6 +199,7 @@ impl Default for VeloxConfig {
             font_family: default_font_family(),
             font_size: default_font_size(),
             animated_backgrounds: true,
+            completion_sound: true,
             recent_dirs: vec![default_cwd()],
             team: TeamConfig::default(),
         }
@@ -214,26 +225,70 @@ impl VeloxConfig {
     }
 
     pub fn load_or_default() -> Self {
-        let path = Self::config_path();
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            if let Ok(cfg) = toml::from_str::<Self>(&raw) {
-                return cfg;
+        Self::load_or_default_from(&Self::config_path())
+    }
+
+    pub fn load_or_default_from(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => match toml::from_str::<Self>(&raw) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        %err,
+                        "Failed to parse config.toml; returning defaults in memory without overwriting existing file"
+                    );
+                    Self::default()
+                }
+            },
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let cfg = Self::default();
+                let _ = cfg.save_to(path);
+                cfg
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %err,
+                    "Failed to read config.toml; returning defaults in memory without overwriting existing file"
+                );
+                Self::default()
             }
         }
-        let cfg = Self::default();
-        let _ = cfg.save();
-        cfg
     }
 
     pub fn save(&self) -> VeloxResult<()> {
-        let dir = velox_config_dir();
-        std::fs::create_dir_all(&dir)?;
-        let path = Self::config_path();
+        self.save_to(&Self::config_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> VeloxResult<()> {
+        let _guard = CONFIG_SAVE_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let content = toml::to_string_pretty(self)
             .map_err(|e| crate::domain::error::VeloxError::Config(e.to_string()))?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, content)?;
-        std::fs::rename(&tmp, &path)?;
+        let seq = NEXT_CONFIG_TMP_ID.fetch_add(1, Ordering::Relaxed);
+        let tmp = PathBuf::from(format!(
+            "{}.{}.{seq}.tmp",
+            path.display(),
+            std::process::id()
+        ));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -246,5 +301,39 @@ impl VeloxConfig {
             .retain(|d| !d.eq_ignore_ascii_case(trimmed));
         self.recent_dirs.insert(0, trimmed.to_string());
         self.recent_dirs.truncate(12);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_or_default_does_not_overwrite_invalid_toml() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let broken = "scrollbackBytes = [not valid toml";
+        std::fs::write(&path, broken).unwrap();
+
+        let cfg = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(cfg.scrollback_bytes, default_scrollback_bytes());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            broken,
+            "corrupt config.toml must not be overwritten with defaults"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_or_default_creates_file_only_when_missing() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-missing-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        assert!(!path.exists());
+
+        let _cfg = VeloxConfig::load_or_default_from(&path);
+        assert!(path.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

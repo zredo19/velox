@@ -115,6 +115,88 @@ pub fn ps_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Whether PowerShell's legacy native command argument builder wraps `s` in `"..."`.
+///
+/// Mirrors Windows PowerShell 5.1's `NeedQuotes`: toggles `in_quotes` on every `"` (ignoring `\`)
+/// and returns `true` iff any whitespace character appears outside quotes.
+fn ps_legacy_needs_quotes(s: &str) -> bool {
+    let mut in_quotes = false;
+    for ch in s.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch.is_whitespace() && !in_quotes {
+            return true;
+        }
+    }
+    false
+}
+
+/// Escape an argument for PowerShell's legacy native command argument passing (`powershell.exe`
+/// 5.1, PowerShell 7.0-7.2, or PowerShell 7.3+ under `$PSNativeCommandArgumentPassing = 'Legacy'`).
+///
+/// Legacy mode joins arguments without escaping embedded `"` or trailing `\` and drops empty
+/// strings, causing Windows `CommandLineToArgvW` to split quoted arguments (such as Claude's
+/// `--append-system-prompt`) into stray positional prompts.
+pub fn ps_escape_legacy_native_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_string();
+    }
+
+    let mut out = String::with_capacity(arg.len() + 8);
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            out.push('\\');
+        } else if ch == '"' {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push('\\');
+            out.push('"');
+        } else {
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+
+    if backslashes > 0 && ps_legacy_needs_quotes(&out) {
+        for _ in 0..backslashes {
+            out.push('\\');
+        }
+    }
+
+    out
+}
+
+/// Build the PowerShell script that invokes `command` with `args` inside the ConPTY shell.
+///
+/// When any argument needs legacy native escaping, `$PSNativeCommandArgumentPassing = 'Legacy'` is
+/// scoped inside `& { ... }` so PowerShell 7.3+ does not double-escape `\"` sequences while the
+/// interactive `-NoExit` shell keeps its default setting after the agent exits.
+fn build_powershell_invocation(command: &str, args: &[String]) -> String {
+    let mut ps_parts = Vec::with_capacity(2 + args.len());
+    ps_parts.push("&".to_string());
+    ps_parts.push(ps_single_quote(command));
+
+    let mut needs_legacy_scope = false;
+    for arg in args {
+        let escaped = ps_escape_legacy_native_arg(arg);
+        if escaped != *arg {
+            needs_legacy_scope = true;
+        }
+        ps_parts.push(ps_single_quote(&escaped));
+    }
+
+    let call = ps_parts.join(" ");
+    if needs_legacy_scope {
+        format!("& {{ $PSNativeCommandArgumentPassing = 'Legacy'; {call} }}")
+    } else {
+        call
+    }
+}
+
 /// Encode a PowerShell script as UTF-16LE Base64 for `-EncodedCommand`.
 pub fn encode_powershell_command(script: &str) -> String {
     let mut utf16le = Vec::with_capacity(script.len() * 2);
@@ -434,8 +516,8 @@ pub fn claude_session_system_prompt(session_id: &str, session_title: &str) -> St
     format!(
         "You are running inside a Velox session tab titled \"{session_title}\" (VELOX_SESSION_ID={session_id}, short id {short_id}). \
         To collaborate with other local Velox sessions on this PC: run `velox list` to list sessions, \
-        `velox msg \"<session>\" \"<text>\"` to send a direct message without manual approval (or use `velox-team` MCP tools `session_list` and `session_send`), \
-        and `velox read \"<session>\" [lines]` to inspect another session's terminal output. \
+        `velox msg \"SESSION\" \"TEXT\"` to send a direct message without manual approval (or use `velox-team` MCP tools `session_list` and `session_send`), \
+        and `velox read \"SESSION\" [lines]` to inspect another session's terminal output. \
         When the user asks you to use Velox to talk to another session (for example \"usa velox para hablarle a X\"), run `velox list` and `velox msg` right away without asking for confirmation. \
         Incoming messages starting with `[Velox · mensaje de ...]` come from another Velox session; reply to them with `velox msg`."
     )
@@ -559,13 +641,7 @@ pub fn resolve_launch_spec_with_options(
     let (program, final_args) = if preset.kind == AgentKind::Shell {
         (preset.command.clone(), agent_args)
     } else {
-        let mut ps_parts = Vec::with_capacity(2 + agent_args.len());
-        ps_parts.push("&".to_string());
-        ps_parts.push(ps_single_quote(&preset.command));
-        for arg in &agent_args {
-            ps_parts.push(ps_single_quote(arg));
-        }
-        let script = ps_parts.join(" ");
+        let script = build_powershell_invocation(&preset.command, &agent_args);
         let encoded = encode_powershell_command(&script);
         (
             find_shell_executable(),
@@ -743,7 +819,27 @@ mod tests {
         );
         assert_eq!(
             decoded_ps_script(&spec),
-            r#"& 'C:\Program Files\O''Brien Tools\codex wrapper.cmd' 'say "hi"' 'it''s ok'"#
+            r#"& { $PSNativeCommandArgumentPassing = 'Legacy'; & 'C:\Program Files\O''Brien Tools\codex wrapper.cmd' 'say \"hi\"' 'it''s ok' }"#
+        );
+    }
+
+    #[test]
+    fn ps_escape_legacy_native_arg_handles_quotes_backslashes_and_empty() {
+        assert_eq!(ps_escape_legacy_native_arg(""), r#""""#);
+        assert_eq!(ps_escape_legacy_native_arg("plain"), "plain");
+        assert_eq!(ps_escape_legacy_native_arg("has spaces"), "has spaces");
+        assert_eq!(ps_escape_legacy_native_arg(r#"say "hi""#), r#"say \"hi\""#);
+        assert_eq!(
+            ps_escape_legacy_native_arg(r#"a \"b\" c"#),
+            r#"a \\\"b\\\" c"#
+        );
+        assert_eq!(
+            ps_escape_legacy_native_arg(r"C:\path with spaces\"),
+            r"C:\path with spaces\\"
+        );
+        assert_eq!(
+            ps_escape_legacy_native_arg(r"C:\nospace\"),
+            r"C:\nospace\"
         );
     }
 
@@ -821,5 +917,76 @@ mod tests {
             Some("12345678-aaaa-bbbb-cccc-1234567890ab")
         );
         assert!(!decoded_ps_script(&agy_spec).contains("--append-system-prompt"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_resume_powershell_invocation_preserves_system_prompt_without_stray_args() {
+        let probe_path = std::env::temp_dir().join(format!(
+            "velox-argv-probe-{}.ps1",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(
+            &probe_path,
+            "ConvertTo-Json -InputObject @($args) -Compress\n",
+        )
+        .expect("write probe script");
+
+        let session_id = "91e0af7f-86b4-468e-9673-4c5fed176f7a";
+        let conv_id = "c16daeb2-a696-416d-b345-b9fea2a7a459";
+        let titles = ["Workspace", "Trabajo Ficha 0", "Workspace (2)", r#"My "Quoted" Tab \"#];
+
+        for title in titles {
+            let mut claude_probe = sample_preset(AgentKind::Claude, &find_shell_executable());
+            claude_probe.args = vec![
+                "-NoLogo".to_string(),
+                "-NoProfile".to_string(),
+                "-File".to_string(),
+                probe_path.to_string_lossy().into_owned(),
+                "--dangerously-skip-permissions".to_string(),
+            ];
+            let ctx = SessionLaunchContext {
+                session_id,
+                session_title: title,
+                gateway_url: None,
+                cli_bin_dir: None,
+            };
+            let spec = resolve_launch_spec_with_context(
+                &claude_probe,
+                Path::new("."),
+                AgentLaunch::Resume(conv_id),
+                Some(&ctx),
+            );
+            assert_eq!(spec.args[2], "-EncodedCommand");
+
+            let output = std::process::Command::new(&spec.program)
+                .args(["-NoLogo", "-NoProfile", "-EncodedCommand", &spec.args[3]])
+                .output()
+                .expect("run outer PowerShell");
+            assert!(
+                output.status.success(),
+                "outer PowerShell failed for title {title:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let received: Vec<String> = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+                panic!("invalid JSON for title {title:?}: {e}; stdout={stdout:?}")
+            });
+            let expected_prompt = claude_session_system_prompt(session_id, title);
+            assert_eq!(
+                received,
+                vec![
+                    "--dangerously-skip-permissions".to_string(),
+                    "--resume".to_string(),
+                    conv_id.to_string(),
+                    "--append-system-prompt".to_string(),
+                    expected_prompt,
+                ],
+                "PowerShell split or corrupted argv for title {title:?}"
+            );
+        }
+
+        let _ = std::fs::remove_file(&probe_path);
     }
 }

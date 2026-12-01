@@ -176,11 +176,9 @@ pub fn run() {
                         }
                     }
 
-                    // Keep persisted conversation IDs fresh (~every 20s) so a crash or forced
-                    // close still resumes the right conversation in every tab.
-                    if ticks % 5 == 0 {
-                        tick_state.sessions.refresh_agent_session_ids(&tick_handle);
-                    }
+                    // Keep persisted conversation links and shell-promoted profiles fresh on every
+                    // tick (~4s); reading tiny link files is cheap and updates badges immediately.
+                    tick_state.sessions.refresh_agent_session_ids(&tick_handle);
 
                     if ticks % 15 == 0 {
                         tick_state.sessions.hibernate_stale_sessions(&tick_handle);

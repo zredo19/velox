@@ -7,12 +7,18 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+
+static SCHEMA_CACHE_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+static NEXT_SCHEMA_TMP_ID: AtomicU64 = AtomicU64::new(1);
 
 const CACHED_METHODS: &[&str] = &[
     "initialize",
@@ -50,6 +56,11 @@ fn load_cached_methods(name: &str, fingerprint: &str) -> HashMap<String, Value> 
 }
 
 fn persist_cached_methods(name: &str, fingerprint: &str, methods: &HashMap<String, Value>) {
+    let _guard = SCHEMA_CACHE_LOCK
+        .get_or_init(|| StdMutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
     let path = schema_cache_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -68,9 +79,22 @@ fn persist_cached_methods(name: &str, fingerprint: &str, methods: &HashMap<Strin
     );
 
     if let Ok(serialized) = serde_json::to_string_pretty(&store) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, serialized).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        let seq = NEXT_SCHEMA_TMP_ID.fetch_add(1, Ordering::Relaxed);
+        let tmp = PathBuf::from(format!(
+            "{}.{}.{seq}.tmp",
+            path.display(),
+            std::process::id()
+        ));
+        let write_ok = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(serialized.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)?;
+            Ok(())
+        })();
+        if write_ok.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
@@ -79,13 +103,20 @@ struct ActiveProcess {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    job: Option<ProcessJobObject>,
+    job: Option<Arc<ProcessJobObject>>,
+    cancel: Arc<Notify>,
     pid: Option<u32>,
+    generation: u64,
     initialized: bool,
 }
 
 impl ActiveProcess {
+    fn has_exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)) | Err(_))
+    }
+
     async fn kill_cleanly(mut self) {
+        self.cancel.notify_waiters();
         if let Some(job) = self.job.take() {
             let _ = job.terminate();
         }
@@ -93,13 +124,31 @@ impl ActiveProcess {
     }
 }
 
-struct BackendState {
-    proc: Option<ActiveProcess>,
+/// Fast-path state protected by a synchronous mutex and NEVER held across `.await`.
+struct BackendMeta {
+    running: bool,
+    pid: Option<u32>,
     in_flight: usize,
     last_used_instant: Option<Instant>,
     last_used_at: Option<DateTime<Utc>>,
     schema_cache: HashMap<String, Value>,
     next_internal_id: u64,
+    generation: u64,
+    active_job: Option<Arc<ProcessJobObject>>,
+    cancel_notify: Option<Arc<Notify>>,
+}
+
+struct InFlightGuard<'a> {
+    meta: &'a StdMutex<BackendMeta>,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight = guard.in_flight.saturating_sub(1);
+        guard.last_used_instant = Some(Instant::now());
+        guard.last_used_at = Some(Utc::now());
+    }
 }
 
 /// On-demand stdio MCP backend with persistent schema caching and idle scale-to-zero.
@@ -107,7 +156,8 @@ pub struct StdioMcpBackend {
     name: String,
     config: McpBackendConfig,
     fingerprint: String,
-    state: Mutex<BackendState>,
+    meta: StdMutex<BackendMeta>,
+    io: AsyncMutex<Option<ActiveProcess>>,
 }
 
 impl StdioMcpBackend {
@@ -118,27 +168,63 @@ impl StdioMcpBackend {
             name,
             config,
             fingerprint,
-            state: Mutex::new(BackendState {
-                proc: None,
+            meta: StdMutex::new(BackendMeta {
+                running: false,
+                pid: None,
                 in_flight: 0,
                 last_used_instant: None,
                 last_used_at: None,
                 schema_cache,
                 next_internal_id: 1,
+                generation: 0,
+                active_job: None,
+                cancel_notify: None,
             }),
+            io: AsyncMutex::new(None),
+        }
+    }
+
+    fn clear_meta_if_generation(&self, generation: u64) {
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        if meta.generation == generation {
+            meta.running = false;
+            meta.pid = None;
+            meta.active_job = None;
+            meta.cancel_notify = None;
+        }
+    }
+
+    /// Reaps a crashed idle child without blocking if a JSON-RPC request is currently in flight.
+    fn prune_crashed_idle_nonblocking(&self) {
+        let Ok(mut io_guard) = self.io.try_lock() else {
+            return;
+        };
+        if let Some(proc_ref) = io_guard.as_mut() {
+            if proc_ref.has_exited() {
+                if let Some(dead) = io_guard.take() {
+                    tracing::info!(
+                        backend = %self.name,
+                        pid = ?dead.pid,
+                        "Detected crashed idle MCP backend; clearing stale process state"
+                    );
+                    self.clear_meta_if_generation(dead.generation);
+                }
+            }
         }
     }
 
     pub async fn pid(&self) -> Option<u32> {
-        self.state.lock().await.proc.as_ref().and_then(|p| p.pid)
+        self.prune_crashed_idle_nonblocking();
+        self.meta.lock().unwrap_or_else(|e| e.into_inner()).pid
     }
 
     pub async fn status(&self, memory_mb: f64) -> McpBackendStatus {
-        let state = self.state.lock().await;
-        let running = state.proc.is_some();
-        let pid = state.proc.as_ref().and_then(|p| p.pid);
+        self.prune_crashed_idle_nonblocking();
+        let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let running = meta.running;
+        let pid = meta.pid;
         let remaining_idle_ms = if running && self.config.idle_ms > 0 {
-            let elapsed = state
+            let elapsed = meta
                 .last_used_instant
                 .map(|t| t.elapsed().as_millis() as u64)
                 .unwrap_or(0);
@@ -154,39 +240,96 @@ impl StdioMcpBackend {
             memory_mb: if running { memory_mb } else { 0.0 },
             idle_ms: self.config.idle_ms,
             remaining_idle_ms,
-            in_flight: state.in_flight,
-            cached_methods: state.schema_cache.len(),
-            last_used_at: state.last_used_at.map(|t| t.to_rfc3339()),
+            in_flight: meta.in_flight,
+            cached_methods: meta.schema_cache.len(),
+            last_used_at: meta.last_used_at.map(|t| t.to_rfc3339()),
         }
     }
 
     /// Terminate the active child process tree cleanly, returning backend to 0 MB sleeping state.
+    /// Never stalls waiting for a 120 s hung JSON-RPC call: cancels and kills via Job Object first.
     pub async fn sleep(&self) {
-        let active = {
-            let mut state = self.state.lock().await;
-            state.proc.take()
+        let (target_gen, prev_pid, job, cancel) = {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_pid = meta.pid;
+            meta.running = false;
+            meta.pid = None;
+            meta.generation = meta.generation.wrapping_add(1);
+            (
+                meta.generation,
+                prev_pid,
+                meta.active_job.take(),
+                meta.cancel_notify.take(),
+            )
         };
-        if let Some(proc_handle) = active {
-            tracing::info!(backend = %self.name, pid = ?proc_handle.pid, "Scaling MCP backend to zero");
-            proc_handle.kill_cleanly().await;
+
+        if let Some(notify) = cancel {
+            notify.notify_waiters();
+        }
+        if let Some(job_obj) = job {
+            tracing::info!(backend = %self.name, pid = ?prev_pid, "Scaling MCP backend to zero");
+            let _ = job_obj.terminate();
+        }
+
+        // Wait briefly for any interrupted I/O task to release `io`, then kill any remaining handle.
+        if let Ok(mut io_guard) = tokio::time::timeout(Duration::from_secs(2), self.io.lock()).await
+        {
+            if io_guard
+                .as_ref()
+                .is_some_and(|p| p.generation < target_gen)
+            {
+                if let Some(proc_handle) = io_guard.take() {
+                    drop(io_guard);
+                    proc_handle.kill_cleanly().await;
+                }
+            }
         }
     }
 
     /// Reap this backend if `idle_ms > 0`, `in_flight == 0`, and idle duration has elapsed.
+    /// Uses `try_lock` on `io` so busy backends never stall reaping and there is zero TOCTOU.
     pub async fn reap_if_idle(&self) -> bool {
         if self.config.idle_ms == 0 {
             return false;
         }
+        let Ok(mut io_guard) = self.io.try_lock() else {
+            return false;
+        };
+
+        if let Some(proc_ref) = io_guard.as_mut() {
+            if proc_ref.has_exited() {
+                if let Some(dead) = io_guard.take() {
+                    self.clear_meta_if_generation(dead.generation);
+                }
+                return true;
+            }
+        }
+
         let should_sleep = {
-            let state = self.state.lock().await;
-            state.proc.is_some()
-                && state.in_flight == 0
-                && state
+            let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            io_guard.is_some()
+                && meta.in_flight == 0
+                && meta
                     .last_used_instant
                     .is_some_and(|t| t.elapsed().as_millis() as u64 >= self.config.idle_ms)
         };
-        if should_sleep {
-            self.sleep().await;
+        if !should_sleep {
+            return false;
+        }
+
+        let proc_handle = io_guard.take();
+        if let Some(ref p) = proc_handle {
+            self.clear_meta_if_generation(p.generation);
+        }
+        drop(io_guard);
+
+        if let Some(proc_handle) = proc_handle {
+            tracing::info!(
+                backend = %self.name,
+                pid = ?proc_handle.pid,
+                "Scaling idle MCP backend to zero"
+            );
+            proc_handle.kill_cleanly().await;
             true
         } else {
             false
@@ -209,10 +352,12 @@ impl StdioMcpBackend {
 
         let is_cacheable = CACHED_METHODS.contains(&method.as_str());
 
-        let mut state = self.state.lock().await;
         if is_cacheable {
-            if let Some(cached) = state.schema_cache.get(&method).cloned() {
-                let mut resp = cached;
+            let cached = {
+                let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+                meta.schema_cache.get(&method).cloned()
+            };
+            if let Some(mut resp) = cached {
                 if let Some(obj) = resp.as_object_mut() {
                     if let Some(id_val) = req_id {
                         obj.insert("id".to_string(), id_val);
@@ -222,17 +367,21 @@ impl StdioMcpBackend {
             }
         }
 
-        state.in_flight = state.in_flight.saturating_add(1);
+        {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.in_flight = meta.in_flight.saturating_add(1);
+        }
+        let _in_flight_guard = InFlightGuard { meta: &self.meta };
+
+        let mut io_guard = self.io.lock().await;
         let result = self
-            .forward_live_request(&mut state, &method, body, req_id, is_cacheable)
+            .forward_live_request(&mut io_guard, &method, body, req_id, is_cacheable)
             .await;
-        state.in_flight = state.in_flight.saturating_sub(1);
-        state.last_used_instant = Some(Instant::now());
-        state.last_used_at = Some(Utc::now());
 
         if result.is_err() {
             // Reset broken stdio process so next request respawns cleanly
-            if let Some(broken) = state.proc.take() {
+            if let Some(broken) = io_guard.take() {
+                self.clear_meta_if_generation(broken.generation);
                 broken.kill_cleanly().await;
             }
         }
@@ -240,25 +389,46 @@ impl StdioMcpBackend {
         result
     }
 
+    fn next_wire_id(&self) -> u64 {
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let id = meta.next_internal_id;
+        meta.next_internal_id = meta.next_internal_id.wrapping_add(1);
+        id
+    }
+
     async fn forward_live_request(
         &self,
-        state: &mut BackendState,
+        io_guard: &mut Option<ActiveProcess>,
         method: &str,
         mut body: Value,
         orig_id: Option<Value>,
         is_cacheable: bool,
     ) -> VeloxResult<Option<Value>> {
-        if state.proc.is_none() {
-            state.proc = Some(self.spawn_process()?);
+        // Detect children that crashed while idle and transparently respawn them.
+        if let Some(existing) = io_guard.as_mut() {
+            if existing.has_exited() {
+                if let Some(dead) = io_guard.take() {
+                    tracing::warn!(
+                        backend = %self.name,
+                        pid = ?dead.pid,
+                        "MCP backend exited while idle; respawning before forwarding request"
+                    );
+                    self.clear_meta_if_generation(dead.generation);
+                }
+            }
+        }
+
+        if io_guard.is_none() {
+            let spawned = self.spawn_process()?;
+            *io_guard = Some(spawned);
         }
 
         let timeout_dur = Duration::from_millis(self.config.timeout_ms.max(1_000));
 
         // Perform MCP initialize handshake first when waking for a non-initialize tool call
-        if let Some(ref mut active) = state.proc {
+        if let Some(ref mut active) = io_guard {
             if !active.initialized && method != "initialize" {
-                let init_id = state.next_internal_id;
-                state.next_internal_id = state.next_internal_id.wrapping_add(1);
+                let init_id = self.next_wire_id();
                 let init_req = serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": init_id,
@@ -279,14 +449,12 @@ impl StdioMcpBackend {
             }
         }
 
-        let wire_id = state.next_internal_id;
-        state.next_internal_id = state.next_internal_id.wrapping_add(1);
+        let wire_id = self.next_wire_id();
         if let Some(obj) = body.as_object_mut() {
             obj.insert("id".to_string(), Value::from(wire_id));
         }
 
-        let active = state
-            .proc
+        let active = io_guard
             .as_mut()
             .ok_or_else(|| VeloxError::Mcp(format!("Backend {} not running", self.name)))?;
 
@@ -307,10 +475,13 @@ impl StdioMcpBackend {
         }
 
         if is_cacheable && response.get("error").is_none() {
-            state
-                .schema_cache
-                .insert(method.to_string(), response.clone());
-            persist_cached_methods(&self.name, &self.fingerprint, &state.schema_cache);
+            let snapshot_to_persist = {
+                let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+                meta.schema_cache
+                    .insert(method.to_string(), response.clone());
+                meta.schema_cache.clone()
+            };
+            persist_cached_methods(&self.name, &self.fingerprint, &snapshot_to_persist);
         }
 
         Ok(Some(response))
@@ -337,7 +508,7 @@ impl StdioMcpBackend {
         })?;
 
         let pid = child.id();
-        let job = ProcessJobObject::new().ok();
+        let job = ProcessJobObject::new().ok().map(Arc::new);
         if let (Some(ref job_obj), Some(p)) = (&job, pid) {
             let _ = job_obj.assign_pid(p);
         }
@@ -350,6 +521,17 @@ impl StdioMcpBackend {
             VeloxError::Mcp(format!("MCP backend '{}' missing stdout", self.name))
         })?;
 
+        let cancel = Arc::new(Notify::new());
+        let generation = {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.generation = meta.generation.wrapping_add(1);
+            meta.running = true;
+            meta.pid = pid;
+            meta.active_job = job.clone();
+            meta.cancel_notify = Some(Arc::clone(&cancel));
+            meta.generation
+        };
+
         tracing::info!(backend = %self.name, ?pid, "Woke on-demand stdio MCP backend");
 
         Ok(ActiveProcess {
@@ -357,7 +539,9 @@ impl StdioMcpBackend {
             stdin,
             stdout: BufReader::new(stdout),
             job,
+            cancel,
             pid,
+            generation,
             initialized: false,
         })
     }
@@ -383,6 +567,7 @@ async fn send_and_await_jsonrpc(
     expected_id: u64,
     timeout_dur: Duration,
 ) -> VeloxResult<Value> {
+    let cancel = Arc::clone(&active.cancel);
     write_json_line(&mut active.stdin, payload).await?;
 
     let read_fut = async {
@@ -411,7 +596,10 @@ async fn send_and_await_jsonrpc(
         }
     };
 
-    tokio::time::timeout(timeout_dur, read_fut)
-        .await
-        .map_err(|_| VeloxError::Mcp("MCP backend request timed out".to_string()))?
+    tokio::select! {
+        _ = cancel.notified() => Err(VeloxError::Mcp("MCP backend put to sleep while request was in flight".to_string())),
+        res = tokio::time::timeout(timeout_dur, read_fut) => {
+            res.map_err(|_| VeloxError::Mcp("MCP backend request timed out".to_string()))?
+        }
+    }
 }

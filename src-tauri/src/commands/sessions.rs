@@ -22,9 +22,11 @@ pub fn create_session(
     cols: u16,
     rows: u16,
 ) -> VeloxResult<SessionRecord> {
-    state
+    let record = state
         .sessions
-        .create_session(&app, &preset_id, cwd, title, cols, rows)
+        .create_session(&app, &preset_id, cwd, title, cols, rows)?;
+    state.team.sync_local_sessions_now();
+    Ok(record)
 }
 
 #[tauri::command(async)]
@@ -35,7 +37,9 @@ pub fn wake_session(
     cols: u16,
     rows: u16,
 ) -> VeloxResult<SessionRecord> {
-    state.sessions.wake_session(&app, &session_id, cols, rows)
+    let record = state.sessions.wake_session(&app, &session_id, cols, rows)?;
+    state.team.sync_local_sessions_now();
+    Ok(record)
 }
 
 #[tauri::command(async)]

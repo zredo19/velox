@@ -11,11 +11,14 @@ use crate::pty::manager::{ExitCallback, OutputCallback, PtyManager, StreamPos};
 use crate::session::bootstrap::velox_cli_bin_dir;
 use crate::session::detector::{
     agent_session_belongs_to_cwd, agy_conversation_exists, check_agent_session_resumable,
-    detect_status_from_output, is_uuid, match_agy_history_entries, read_agy_history,
-    AgyHistoryEntry, AgyMatchCandidate, Resumability,
+    claude_profile_from_transcript_path, detect_status_from_output,
+    find_claude_transcript_with_profile, is_agy_subagent_conversation, is_uuid,
+    match_agy_history_entries, read_active_agy_profile, read_agy_history, AgyHistoryEntry,
+    AgyMatchCandidate, Resumability,
 };
 use crate::session::links::{
-    agent_links_dir, ensure_agent_hooks, read_agent_link_from, remove_agent_link, AgentLinkRecord,
+    agent_links_dir, claude_profile_has_velox_hook, ensure_agent_hooks, read_agent_link_from,
+    remove_agent_link, AgentLinkRecord,
 };
 use crate::session::store::{load_sessions, save_sessions};
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -23,7 +26,7 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -60,18 +63,36 @@ pub struct SessionManager {
     /// Serializes the decision part of create/wake/sleep/close now that those commands run
     /// off the main thread (they used to be serialized by it).
     lifecycle: Mutex<()>,
+    /// Serializes disk persistence of `sessions.json` so concurrent mutations never write stale
+    /// snapshots out of order. Lock order: ALWAYS `save_lock` -> `sessions.read()`.
+    save_lock: Arc<Mutex<()>>,
+    /// Per-session generation token incremented on create/wake/sleep/close so a stale
+    /// `spawn_in_background` thread can never overwrite or kill a newer wake's PTY.
+    spawn_tokens: Arc<Mutex<HashMap<String, u64>>>,
+    next_spawn_token: AtomicU64,
 }
 
 impl SessionManager {
     pub fn new(config: VeloxConfig) -> Self {
         let claude_settings = ensure_agent_hooks();
+        let presets = build_default_presets();
         let links_dir = agent_links_dir();
         let mut persistence_blocked = false;
 
         let initial_sessions = if config.lazy_restore_on_startup {
             match load_sessions() {
                 Ok(mut loaded) => {
-                    adopt_newer_agent_links(&mut loaded, &links_dir);
+                    adopt_newer_agent_links(
+                        &mut loaded,
+                        &links_dir,
+                        &presets,
+                        is_agy_subagent_conversation,
+                    );
+                    heal_subagent_agy_sessions(
+                        &mut loaded,
+                        is_agy_subagent_conversation,
+                        agy_conversation_exists,
+                    );
                     repair_duplicate_agent_session_ids(
                         &mut loaded,
                         |s, id| {
@@ -82,7 +103,14 @@ impl SessionManager {
                                 id,
                             )
                         },
-                        |s, claimed| recover_from_agent_link(&links_dir, s, claimed),
+                        |s, claimed| {
+                            recover_from_agent_link(
+                                &links_dir,
+                                s,
+                                claimed,
+                                is_agy_subagent_conversation,
+                            )
+                        },
                     );
                     loaded
                 }
@@ -104,7 +132,7 @@ impl SessionManager {
             sessions: Arc::new(RwLock::new(initial_sessions)),
             pty: Arc::new(PtyManager::new(scrollback_bytes)),
             config: RwLock::new(config),
-            presets: build_default_presets(),
+            presets,
             last_activity: Arc::new(Mutex::new(HashMap::new())),
             started_at: Arc::new(Mutex::new(HashMap::new())),
             enter_timestamps: Arc::new(Mutex::new(HashMap::new())),
@@ -116,6 +144,9 @@ impl SessionManager {
             tap: Arc::new(RwLock::new(None)),
             app_handle: RwLock::new(None),
             lifecycle: Mutex::new(()),
+            save_lock: Arc::new(Mutex::new(())),
+            spawn_tokens: Arc::new(Mutex::new(HashMap::new())),
+            next_spawn_token: AtomicU64::new(1),
         }
     }
 
@@ -142,8 +173,17 @@ impl SessionManager {
         self.wake_session(&app, session_id, cols, rows)
     }
 
-    fn persist_snapshot_slice(&self, snapshot: &[SessionRecord]) {
-        save_if_allowed(&self.persistence_blocked, snapshot);
+    fn bump_spawn_token(&self, session_id: &str) -> u64 {
+        let token = self.next_spawn_token.fetch_add(1, Ordering::SeqCst);
+        self.spawn_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_string(), token);
+        token
+    }
+
+    fn persist_current_sessions(&self) {
+        persist_latest_sessions(&self.save_lock, &self.persistence_blocked, &self.sessions);
     }
 
     fn ensure_claude_settings_path(&self) -> Option<PathBuf> {
@@ -187,7 +227,12 @@ impl SessionManager {
             cli_bin_dir: Some(&cli_bin_dir),
         };
         let claude_settings = if preset.kind == AgentKind::Claude {
-            self.ensure_claude_settings_path()
+            let fallback = self.ensure_claude_settings_path();
+            if claude_profile_has_velox_hook(preset.profile.as_deref()) {
+                None
+            } else {
+                fallback
+            }
         } else {
             if preset.kind == AgentKind::Agy {
                 let _ = self.ensure_claude_settings_path();
@@ -260,9 +305,22 @@ impl SessionManager {
             .clone()
     }
 
-    pub fn update_config(&self, next: VeloxConfig) -> VeloxResult<VeloxConfig> {
-        next.save()?;
+    pub fn update_config(&self, mut next: VeloxConfig) -> VeloxResult<VeloxConfig> {
         let mut guard = self.config.write().unwrap_or_else(|e| e.into_inner());
+        // Preserve backend-tracked recent directories (most recent first) so saving settings or
+        // toggling zoom/sound never erases folders added since the UI last loaded config.
+        let mut merged_recent = guard.recent_dirs.clone();
+        for dir in next.recent_dirs {
+            if !merged_recent
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(&dir))
+            {
+                merged_recent.push(dir);
+            }
+        }
+        merged_recent.truncate(12);
+        next.recent_dirs = merged_recent;
+        next.save()?;
         *guard = next.clone();
         Ok(next)
     }
@@ -341,6 +399,8 @@ impl SessionManager {
         let sizes_exit = Arc::clone(&self.pty_sizes);
         let shutting_down = Arc::clone(&self.shutting_down);
         let persistence_blocked = Arc::clone(&self.persistence_blocked);
+        let save_lock = Arc::clone(&self.save_lock);
+        let presets_exit = self.presets.clone();
         let app_exit = app;
 
         let on_exit: ExitCallback = Arc::new(move |session_id: &str, exit_code: Option<i32>| {
@@ -373,7 +433,15 @@ impl SessionManager {
                     if record.status == SessionStatus::Sleeping {
                         None
                     } else {
-                        let resolved = resolve_single_session_id(
+                        let min_ms = Some(started.timestamp_millis().saturating_sub(2_000));
+                        if let Some(link) = valid_hook_link_for_session(
+                            &links_dir,
+                            record,
+                            min_ms,
+                            is_agy_subagent_conversation,
+                        ) {
+                            apply_hook_link_to_record(record, &link, &presets_exit);
+                        } else if let Some(found_id) = resolve_single_session_id(
                             record,
                             started,
                             &enters,
@@ -381,8 +449,8 @@ impl SessionManager {
                             &links_dir,
                             None,
                             agy_conversation_exists,
-                        );
-                        if let Some(found_id) = resolved {
+                            is_agy_subagent_conversation,
+                        ) {
                             if record.agent_session_id.as_deref() != Some(found_id.as_str()) {
                                 let old = record.agent_session_id.clone();
                                 record.set_agent_session_id_preserving(Some(found_id.clone()));
@@ -405,16 +473,12 @@ impl SessionManager {
                 } else {
                     None
                 };
-                let snapshot = if updated.is_some() {
-                    Some(guard.clone())
-                } else {
-                    None
-                };
-                (updated, snapshot)
+                let should_save = updated.is_some();
+                (updated, should_save)
             };
 
-            if let Some(snapshot) = snapshot_to_save {
-                save_if_allowed(&persistence_blocked, &snapshot);
+            if snapshot_to_save {
+                persist_latest_sessions(&save_lock, &persistence_blocked, &sessions_exit);
             }
             if let Some(session) = updated {
                 let _ = app_exit.emit("session-updated", SessionUpdatedEvent { session });
@@ -516,9 +580,11 @@ impl SessionManager {
 
         // The tab is returned right away in `Starting`; the slow part (credential swap, ConPTY
         // spawn) finishes in the background and is announced with `session-updated`.
+        let spawn_token = self.bump_spawn_token(&session_id);
         self.spawn_in_background(
             app,
             &session_id,
+            spawn_token,
             preset,
             true,
             SpawnFailure::RemoveTab,
@@ -531,12 +597,14 @@ impl SessionManager {
 
     /// Finish opening a tab off the IPC thread: swap the agent profile (AGY runs a PowerShell
     /// helper that takes seconds), spawn the ConPTY, then flip the record to `Running`.
-    /// If the tab was closed or put to sleep meanwhile, the fresh PTY is torn down again.
+    /// If the tab was closed, put to sleep, or superseded by a newer wake meanwhile, the fresh
+    /// PTY is torn down by its exact generation without touching the newer spawn.
     #[allow(clippy::too_many_arguments)]
     fn spawn_in_background(
         &self,
         app: &AppHandle,
         session_id: &str,
+        spawn_token: u64,
         preset: AgentPreset,
         prepare_profile: bool,
         on_failure: SpawnFailure,
@@ -550,17 +618,30 @@ impl SessionManager {
         let pty_sizes = Arc::clone(&self.pty_sizes);
         let tap = Arc::clone(&self.tap);
         let sessions = Arc::clone(&self.sessions);
+        let started_at = Arc::clone(&self.started_at);
         let shutting_down = Arc::clone(&self.shutting_down);
         let persistence_blocked = Arc::clone(&self.persistence_blocked);
+        let save_lock = Arc::clone(&self.save_lock);
+        let spawn_tokens = Arc::clone(&self.spawn_tokens);
         let app = app.clone();
         let session_id = session_id.to_string();
 
         let job = move || {
+            let token_is_current = || {
+                spawn_tokens
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&session_id)
+                    .copied()
+                    == Some(spawn_token)
+            };
+
             if prepare_profile {
                 prepare_agent_profile(&preset);
             }
             let wanted = |sessions: &RwLock<Vec<SessionRecord>>| {
                 !shutting_down.load(Ordering::SeqCst)
+                    && token_is_current()
                     && sessions
                         .read()
                         .unwrap_or_else(|e| e.into_inner())
@@ -579,37 +660,16 @@ impl SessionManager {
                     .remove(&session_id)
             };
             let (cols, rows) = take_size().unwrap_or((cols, rows));
-            let result = pty.spawn(&session_id, &spec, cols, rows, on_output, on_exit);
-            if result.is_ok() {
-                let mut final_cols = cols.max(10);
-                let mut final_rows = rows.max(2);
-                // A resize that raced with the spawn was parked instead of applied.
-                if let Some((c, r)) = take_size() {
-                    if pty.resize(&session_id, c, r).is_ok() {
-                        final_cols = c.max(10);
-                        final_rows = r.max(2);
-                    }
-                }
-                pty_sizes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(session_id.clone(), (final_cols, final_rows));
-                if let Some(t) = tap
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .cloned()
-                {
-                    t.on_resize(&session_id, final_cols, final_rows);
-                }
-            }
+            let result =
+                pty.spawn_with_generation(&session_id, &spec, cols, rows, on_output, on_exit);
+
             let outcome = {
                 let mut guard = sessions.write().unwrap_or_else(|e| e.into_inner());
-                let still_wanted = !shutting_down.load(Ordering::SeqCst);
+                let still_wanted = !shutting_down.load(Ordering::SeqCst) && token_is_current();
                 match guard.iter_mut().find(|s| s.id == session_id) {
                     Some(record) if still_wanted && is_pending_or_live(record.status) => {
                         match &result {
-                            Ok(pid) => {
+                            Ok((pid, _pty_gen)) => {
                                 record.pid = Some(*pid);
                                 record.exit_code = None;
                                 // Early output may already have set a more precise status.
@@ -634,7 +694,7 @@ impl SessionManager {
                         if result.is_err() && on_failure == SpawnFailure::RemoveTab {
                             guard.retain(|s| s.id != session_id);
                         }
-                        Some((session, guard.clone()))
+                        Some(session)
                     }
                     _ => None,
                 }
@@ -642,17 +702,43 @@ impl SessionManager {
 
             match outcome {
                 None => {
-                    // Closed, hibernated or shutting down while we were spawning.
+                    // Closed, hibernated, superseded by a newer wake, or shutting down.
+                    // Kill ONLY our exact PTY generation so we never tear down a newer wake's PTY.
+                    if let Ok((_, pty_gen)) = &result {
+                        let _ = pty.kill_generation(&session_id, *pty_gen);
+                    }
+                }
+                Some(session) => {
                     if result.is_ok() {
+                        // Reset spawn grace timestamp now that the PTY actually started (after profile swap).
+                        started_at
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(session_id.clone(), Utc::now());
+                        let mut final_cols = cols.max(10);
+                        let mut final_rows = rows.max(2);
+                        // A resize that raced with the spawn was parked instead of applied.
+                        if let Some((c, r)) = take_size() {
+                            if pty.resize(&session_id, c, r).is_ok() {
+                                final_cols = c.max(10);
+                                final_rows = r.max(2);
+                            }
+                        }
                         pty_sizes
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .remove(&session_id);
-                        let _ = pty.kill(&session_id);
+                            .insert(session_id.clone(), (final_cols, final_rows));
+                        if let Some(t) = tap
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .as_ref()
+                            .cloned()
+                        {
+                            t.on_resize(&session_id, final_cols, final_rows);
+                        }
                     }
-                }
-                Some((session, snapshot)) => {
-                    save_if_allowed(&persistence_blocked, &snapshot);
+
+                    persist_latest_sessions(&save_lock, &persistence_blocked, &sessions);
                     if let Err(err) = &result {
                         tracing::warn!(session_id = %session_id, %err, "Failed to start session");
                         let _ = app.emit(
@@ -711,8 +797,35 @@ impl SessionManager {
             return Ok(existing);
         }
 
-        let (preset, resume_id, is_shell_wake) =
+        let (mut preset, resume_id, is_shell_wake) =
             select_wake_preset_and_resume(&self.presets, &existing)?;
+
+        // If a Claude conversation was recorded under one profile (or none) and its transcript
+        // lives in another profile directory, wake with the owning profile so `--resume` succeeds.
+        let mut resolved_profile_change = false;
+        if !is_shell_wake && preset.kind == AgentKind::Claude {
+            if let Some(id) = resume_id {
+                let current_profile = preset.profile.as_deref().or(existing.profile.as_deref());
+                if let Some((_, owner_profile)) =
+                    find_claude_transcript_with_profile(current_profile, id)
+                {
+                    if owner_profile.as_deref() != preset.profile.as_deref() {
+                        if let Some(matching) =
+                            build_claude_preset_for_profile(&self.presets, owner_profile.as_deref())
+                        {
+                            tracing::info!(
+                                session_id,
+                                old_preset = %preset.id,
+                                new_preset = %matching.id,
+                                "Switching Claude preset on wake to match transcript profile"
+                            );
+                            preset = matching;
+                            resolved_profile_change = true;
+                        }
+                    }
+                }
+            }
+        }
 
         // Only resume conversations that really exist and have content; otherwise preserve the
         // old ID in `previous_agent_session_ids`, log why it wasn't resumable, and start fresh.
@@ -810,6 +923,10 @@ impl SessionManager {
                 .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
             record.status = SessionStatus::Starting;
             record.active_agent = None;
+            if resolved_profile_change {
+                record.preset_id = preset.id.clone();
+                record.profile = preset.profile.clone();
+            }
             if let Some(old_id) = archived_unusable.as_deref() {
                 record.preserve_previous_agent_session_id(old_id);
             }
@@ -826,9 +943,11 @@ impl SessionManager {
             },
         );
 
+        let spawn_token = self.bump_spawn_token(session_id);
         self.spawn_in_background(
             app,
             session_id,
+            spawn_token,
             preset,
             !is_shell_wake,
             SpawnFailure::BackToSleep(
@@ -844,6 +963,7 @@ impl SessionManager {
 
     pub fn sleep_session(&self, app: &AppHandle, session_id: &str) -> VeloxResult<SessionRecord> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.bump_spawn_token(session_id);
         let started = self
             .started_at
             .lock()
@@ -875,28 +995,45 @@ impl SessionManager {
                 record,
             )
         };
-        let agy_history = if needs_agy_history {
+        let min_ms = Some(started.timestamp_millis().saturating_sub(2_000));
+        let hook_link = valid_hook_link_for_session(
+            &links_dir,
+            &snapshot_record,
+            min_ms,
+            is_agy_subagent_conversation,
+        );
+        let agy_history = if hook_link.is_none() && needs_agy_history {
             read_agy_history()
         } else {
             None
         };
-        let discovered_id = resolve_single_session_id(
-            &snapshot_record,
-            started,
-            &enters,
-            &claimed,
-            &links_dir,
-            agy_history.as_deref(),
-            agy_conversation_exists,
-        );
+        let discovered_id = if hook_link.is_some() {
+            None
+        } else {
+            resolve_single_session_id(
+                &snapshot_record,
+                started,
+                &enters,
+                &claimed,
+                &links_dir,
+                agy_history.as_deref(),
+                agy_conversation_exists,
+                is_agy_subagent_conversation,
+            )
+        };
 
         // Mark sleeping BEFORE kill so the reader thread's on_exit does not flip status to Exited
-        let (updated, snapshot) = {
+        let updated = {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             let record = guard
                 .iter_mut()
                 .find(|s| s.id == session_id)
                 .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
+            let promoted_by_link = if let Some(ref link) = hook_link {
+                apply_hook_link_to_record(record, link, &self.presets)
+            } else {
+                false
+            };
             if let Some(id) = discovered_id {
                 if record.agent_session_id.as_deref() != Some(id.as_str()) {
                     let old = record.agent_session_id.clone();
@@ -909,10 +1046,12 @@ impl SessionManager {
                     );
                 }
             }
-            if record.active_agent == Some(crate::domain::agent::AgentKind::Shell) {
-                record.wake_as_shell = true;
-            } else if record.active_agent.is_some() {
-                record.wake_as_shell = false;
+            if !promoted_by_link {
+                if record.active_agent == Some(crate::domain::agent::AgentKind::Shell) {
+                    record.wake_as_shell = true;
+                } else if record.active_agent.is_some() {
+                    record.wake_as_shell = false;
+                }
             }
             record.active_agent = None;
             record.status = SessionStatus::Sleeping;
@@ -920,8 +1059,7 @@ impl SessionManager {
             record.memory_mb = 0.0;
             record.exit_code = None;
             record.last_active_at = Utc::now().to_rfc3339();
-            let cloned = record.clone();
-            (cloned, guard.clone())
+            record.clone()
         };
 
         self.pty_sizes
@@ -929,7 +1067,7 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         let _ = self.pty.kill(session_id);
-        self.persist_snapshot_slice(&snapshot);
+        self.persist_current_sessions();
         let _ = app.emit(
             "session-updated",
             SessionUpdatedEvent {
@@ -968,6 +1106,10 @@ impl SessionManager {
 
     pub fn close_session(&self, _app: &AppHandle, session_id: &str) -> VeloxResult<()> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        self.spawn_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
         self.pending_sizes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -977,11 +1119,10 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         let _ = self.pty.kill(session_id);
-        let snapshot = {
+        {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             guard.retain(|s| s.id != session_id);
-            guard.clone()
-        };
+        }
         self.last_activity
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -995,7 +1136,7 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         remove_agent_link(session_id);
-        self.persist_snapshot_slice(&snapshot);
+        self.persist_current_sessions();
         Ok(())
     }
 
@@ -1012,18 +1153,17 @@ impl SessionManager {
             ));
         }
 
-        let (updated, snapshot) = {
+        let updated = {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             let record = guard
                 .iter_mut()
                 .find(|s| s.id == session_id)
                 .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
             record.title = clean.to_string();
-            let cloned = record.clone();
-            (cloned, guard.clone())
+            record.clone()
         };
 
-        self.persist_snapshot_slice(&snapshot);
+        self.persist_current_sessions();
         let _ = app.emit(
             "session-updated",
             SessionUpdatedEvent {
@@ -1039,7 +1179,7 @@ impl SessionManager {
             apply_session_order(&mut guard, session_ids);
             guard.clone()
         };
-        self.persist_snapshot_slice(&snapshot);
+        self.persist_current_sessions();
         snapshot
     }
 
@@ -1049,18 +1189,17 @@ impl SessionManager {
         session_id: &str,
         shared: bool,
     ) -> VeloxResult<SessionRecord> {
-        let (updated, snapshot) = {
+        let updated = {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             let record = guard
                 .iter_mut()
                 .find(|s| s.id == session_id)
                 .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
             record.shared = shared;
-            let cloned = record.clone();
-            (cloned, guard.clone())
+            record.clone()
         };
 
-        self.persist_snapshot_slice(&snapshot);
+        self.persist_current_sessions();
         let _ = app.emit(
             "session-updated",
             SessionUpdatedEvent {
@@ -1162,9 +1301,10 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
 
-        let changed = {
+        let (changed, snapshot_to_persist) = {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             let mut changed = Vec::new();
+            let mut promoted = false;
             for s in guard.iter_mut() {
                 if s.status == SessionStatus::Sleeping || s.status == SessionStatus::Exited {
                     s.memory_mb = 0.0;
@@ -1173,24 +1313,58 @@ impl SessionManager {
                 if let Some(&mb) = session_ram.get(&s.id) {
                     s.memory_mb = mb;
                 }
+                if s.status == SessionStatus::Starting {
+                    continue;
+                }
                 if let Some(&detected) = active_agents.get(&s.id) {
                     let elapsed_secs = started_snapshot
                         .get(&s.id)
                         .map(|started| now.signed_duration_since(*started).num_seconds())
                         .unwrap_or(SPAWN_GRACE_SECS);
                     let next = resolve_next_active_agent(s, detected, elapsed_secs);
+                    let mut record_changed = false;
                     if let Some(kind) = next {
                         s.wake_as_shell = kind == AgentKind::Shell;
+                        if s.agent_kind == AgentKind::Shell && kind != AgentKind::Shell {
+                            s.agent_kind = kind;
+                            if kind == AgentKind::Agy && s.profile.is_none() {
+                                s.profile = read_active_agy_profile();
+                            }
+                            if kind == AgentKind::Claude && s.profile.is_none() {
+                                s.preset_id = "claude".to_string();
+                            } else if let Some(preset) = find_preset_for_agent(
+                                &self.presets,
+                                kind,
+                                s.profile.as_deref(),
+                            ) {
+                                s.preset_id = preset.id.clone();
+                            }
+                            record_changed = true;
+                            promoted = true;
+                            tracing::info!(
+                                session_id = %s.id,
+                                agent = ?kind,
+                                profile = ?s.profile,
+                                preset = %s.preset_id,
+                                "Promoted shell tab to detected agent"
+                            );
+                        }
                     }
                     if s.active_agent != next {
                         s.active_agent = next;
+                        record_changed = true;
+                    }
+                    if record_changed {
                         changed.push(s.clone());
                     }
                 }
             }
-            changed
+            (changed, promoted)
         };
 
+        if snapshot_to_persist {
+            self.persist_current_sessions();
+        }
         for session in changed {
             let _ = app.emit("session-updated", SessionUpdatedEvent { session });
         }
@@ -1245,12 +1419,22 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
 
+        let links_dir = agent_links_dir();
         let needs_agy_history = {
             let guard = self.sessions.read().unwrap_or_else(|e| e.into_inner());
             guard.iter().any(|s| {
-                !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited)
-                    && s.agent_kind == AgentKind::Agy
-                    && s.agent_session_id.is_none()
+                if matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited)
+                    || s.agent_kind != AgentKind::Agy
+                    || s.agent_session_id.is_some()
+                {
+                    return false;
+                }
+                let Some(started) = started_snapshot.get(&s.id).copied() else {
+                    return false;
+                };
+                let min_ms = Some(started.timestamp_millis().saturating_sub(2_000));
+                valid_hook_link_for_session(&links_dir, s, min_ms, is_agy_subagent_conversation)
+                    .is_none()
             })
         };
         let agy_history = if needs_agy_history {
@@ -1259,15 +1443,16 @@ impl SessionManager {
             None
         };
 
-        let links_dir = agent_links_dir();
         let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         let changed = refresh_live_sessions_with(
             &mut guard,
+            &self.presets,
             &started_snapshot,
             &enters_snapshot,
             &links_dir,
             agy_history.as_deref(),
             agy_conversation_exists,
+            is_agy_subagent_conversation,
         );
         (changed, guard.clone())
     }
@@ -1275,11 +1460,11 @@ impl SessionManager {
     /// Periodically persist the current conversation IDs so a crash or forced close still
     /// resumes the right conversations.
     pub fn refresh_agent_session_ids(&self, app: &AppHandle) {
-        let (changed, snapshot) = self.refresh_live_agent_session_ids();
+        let (changed, _) = self.refresh_live_agent_session_ids();
         if changed.is_empty() {
             return;
         }
-        self.persist_snapshot_slice(&snapshot);
+        self.persist_current_sessions();
         for session in changed {
             let _ = app.emit("session-updated", SessionUpdatedEvent { session });
         }
@@ -1288,21 +1473,33 @@ impl SessionManager {
     /// Flush live conversation links and persist `sessions.json` without killing PTYs (used on
     /// Windows `WM_QUERYENDSESSION`).
     pub fn persist_snapshot(&self) {
-        let (_, snapshot) = self.refresh_live_agent_session_ids();
-        self.persist_snapshot_slice(&snapshot);
+        let _ = self.refresh_live_agent_session_ids();
+        self.persist_current_sessions();
     }
 
     pub fn shutdown(&self) {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (_, snapshot) = self.refresh_live_agent_session_ids();
-        self.persist_snapshot_slice(&snapshot);
+        let _ = self.refresh_live_agent_session_ids();
+        self.persist_current_sessions();
         self.pty.kill_all();
     }
 }
 
-const SPAWN_GRACE_SECS: i64 = 6;
+const SPAWN_GRACE_SECS: i64 = 15;
+
+/// Serializes `sessions.json` persistence and always reads the latest in-memory vector while
+/// holding `save_lock`, so concurrent callers can never overwrite newer state with a stale snapshot.
+fn persist_latest_sessions(
+    save_lock: &Mutex<()>,
+    persistence_blocked: &AtomicBool,
+    sessions: &RwLock<Vec<SessionRecord>>,
+) {
+    let _guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = sessions.read().unwrap_or_else(|e| e.into_inner()).clone();
+    save_if_allowed(persistence_blocked, &snapshot);
+}
 
 fn save_if_allowed(persistence_blocked: &AtomicBool, snapshot: &[SessionRecord]) {
     if persistence_blocked.load(Ordering::SeqCst) && snapshot.is_empty() {
@@ -1319,22 +1516,91 @@ fn save_if_allowed(persistence_blocked: &AtomicBool, snapshot: &[SessionRecord])
     }
 }
 
-fn expected_link_agent(kind: AgentKind) -> Option<&'static str> {
-    match kind {
-        AgentKind::Claude => Some("claude"),
-        AgentKind::Agy => Some("agy"),
+fn agent_kind_from_link(agent: &str) -> Option<AgentKind> {
+    match agent {
+        "claude" => Some(AgentKind::Claude),
+        "agy" => Some(AgentKind::Agy),
         _ => None,
     }
+}
+
+fn find_preset_for_agent<'a>(
+    presets: &'a [AgentPreset],
+    kind: AgentKind,
+    profile: Option<&str>,
+) -> Option<&'a AgentPreset> {
+    if let Some(p) = profile {
+        if let Some(exact) = presets
+            .iter()
+            .find(|preset| preset.kind == kind && preset.profile.as_deref() == Some(p))
+        {
+            return Some(exact);
+        }
+    }
+    presets
+        .iter()
+        .find(|preset| preset.kind == kind && preset.profile.is_none())
+        .or_else(|| presets.iter().find(|preset| preset.kind == kind))
+}
+
+fn build_claude_preset_for_profile(
+    presets: &[AgentPreset],
+    profile: Option<&str>,
+) -> Option<AgentPreset> {
+    if let Some(exact) = presets
+        .iter()
+        .find(|p| p.kind == AgentKind::Claude && p.profile.as_deref() == profile)
+    {
+        return Some(exact.clone());
+    }
+    let mut base = presets.iter().find(|p| p.kind == AgentKind::Claude)?.clone();
+    match profile {
+        Some(p) => {
+            base.id = format!("claude-{p}");
+            base.profile = Some(p.to_string());
+            if let Some(home) = dirs::home_dir() {
+                base.env.insert(
+                    "CLAUDE_CONFIG_DIR".to_string(),
+                    home.join(format!(".claude-{p}"))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        None => {
+            base.id = "claude".to_string();
+            base.profile = None;
+            base.env.remove("CLAUDE_CONFIG_DIR");
+        }
+    }
+    Some(base)
+}
+
+fn paths_equal_ci(a: &str, b: &str) -> bool {
+    a.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .eq_ignore_ascii_case(b.trim().replace('/', "\\").trim_end_matches('\\'))
 }
 
 fn valid_hook_link_for_session(
     links_dir: &Path,
     record: &SessionRecord,
     min_updated_at_ms: Option<i64>,
+    is_agy_subagent: impl Fn(&str) -> bool,
 ) -> Option<AgentLinkRecord> {
-    let expected_agent = expected_link_agent(record.agent_kind)?;
     let link = read_agent_link_from(links_dir, &record.id)?;
-    if link.agent != expected_agent || !is_uuid(&link.agent_session_id) {
+    let link_kind = agent_kind_from_link(&link.agent)?;
+    if !is_uuid(&link.agent_session_id) {
+        return None;
+    }
+    if link_kind == AgentKind::Agy && is_agy_subagent(&link.agent_session_id) {
+        return None;
+    }
+    let allowed = record.agent_kind == link_kind
+        || record.agent_kind == AgentKind::Shell
+        || record.active_agent == Some(link_kind);
+    if !allowed {
         return None;
     }
     if let Some(min_ms) = min_updated_at_ms {
@@ -1345,6 +1611,114 @@ fn valid_hook_link_for_session(
     Some(link)
 }
 
+fn apply_hook_link_to_record(
+    record: &mut SessionRecord,
+    link: &AgentLinkRecord,
+    presets: &[AgentPreset],
+) -> bool {
+    let Some(link_kind) = agent_kind_from_link(&link.agent) else {
+        return false;
+    };
+
+    let mut changed = false;
+    let was_shell = record.agent_kind == AgentKind::Shell;
+    let kind_changed = record.agent_kind != link_kind;
+    if kind_changed {
+        record.agent_kind = link_kind;
+        changed = true;
+    }
+
+    // Claude profiles are per-process (`CLAUDE_CONFIG_DIR` / transcript path), whereas AGY's
+    // `.active` file is global across tabs, so never clobber an existing AGY tab's profile.
+    let next_profile: Option<Option<String>> = match link_kind {
+        AgentKind::Claude => {
+            if let Some(p) = link.profile.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(Some(p.trim().to_string()))
+            } else if let Some(tp) = link.transcript_path.as_deref() {
+                Some(claude_profile_from_transcript_path(tp))
+            } else if kind_changed {
+                Some(None)
+            } else {
+                None
+            }
+        }
+        AgentKind::Agy => {
+            if kind_changed || record.profile.is_none() {
+                link.profile
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|p| Some(p.trim().to_string()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if let Some(profile) = next_profile {
+        if record.profile != profile {
+            record.profile = profile;
+            changed = true;
+        }
+    }
+
+    let target_preset_id = find_preset_for_agent(presets, link_kind, record.profile.as_deref())
+        .filter(|p| p.profile == record.profile)
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| match (link_kind, record.profile.as_deref()) {
+            (AgentKind::Claude, Some(p)) => format!("claude-{p}"),
+            (AgentKind::Claude, None) => "claude".to_string(),
+            (AgentKind::Agy, Some(p)) => format!("agy-{p}"),
+            (AgentKind::Agy, None) => "agy".to_string(),
+            _ => record.preset_id.clone(),
+        });
+    let current_preset_matches = presets
+        .iter()
+        .find(|p| p.id == record.preset_id)
+        .is_some_and(|p| p.kind == link_kind && p.profile == record.profile);
+    if !current_preset_matches && record.preset_id != target_preset_id {
+        record.preset_id = target_preset_id;
+        changed = true;
+    }
+
+    let id_changed = record.agent_session_id.as_deref() != Some(link.agent_session_id.as_str());
+    if id_changed {
+        let old = record.agent_session_id.clone();
+        record.set_agent_session_id_preserving(Some(link.agent_session_id.clone()));
+        tracing::info!(
+            session_id = %record.id,
+            agent = ?link_kind,
+            profile = ?record.profile,
+            old = ?old,
+            new = %link.agent_session_id,
+            source = ?link.source,
+            "Updated agent session from hook link"
+        );
+        changed = true;
+    }
+
+    if was_shell || (link_kind == AgentKind::Claude && id_changed) {
+        if let Some(cwd) = link.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !paths_equal_ci(&record.cwd, cwd) && Path::new(cwd).is_dir() {
+                record.cwd = cwd.to_string();
+                changed = true;
+            }
+        }
+    }
+
+    // Only clear wake_as_shell when the link introduced a change, so an older already-applied link
+    // never overrides an intentional exit back to PowerShell.
+    if changed {
+        if record.wake_as_shell {
+            record.wake_as_shell = false;
+        }
+        if !matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited) {
+            record.active_agent = Some(link_kind);
+        }
+    }
+
+    changed
+}
+
 fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(raw)
         .ok()
@@ -1352,28 +1726,73 @@ fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
 }
 
 /// On startup, adopt any `agent-links/<velox_id>.json` written after `last_active_at` (or when
-/// `agent_session_id` is still empty), recovering conversation switches even after an unexpected
-/// power loss between periodic saves.
-fn adopt_newer_agent_links(sessions: &mut [SessionRecord], links_dir: &Path) {
+/// `agent_session_id` is still empty), recovering conversation switches and shell-launched agents
+/// even after an unexpected power loss between periodic saves.
+fn adopt_newer_agent_links(
+    sessions: &mut [SessionRecord],
+    links_dir: &Path,
+    presets: &[AgentPreset],
+    is_agy_subagent: impl Fn(&str) -> bool,
+) {
     for s in sessions.iter_mut() {
         let min_ms = if s.agent_session_id.is_none() {
             None
         } else {
             parse_rfc3339_ms(&s.last_active_at)
         };
-        if let Some(link) = valid_hook_link_for_session(links_dir, s, min_ms) {
-            if s.agent_session_id.as_deref() != Some(link.agent_session_id.as_str()) {
-                let old = s.agent_session_id.clone();
-                s.set_agent_session_id_preserving(Some(link.agent_session_id.clone()));
-                tracing::info!(
-                    session_id = %s.id,
-                    old = ?old,
-                    new = %link.agent_session_id,
-                    source = ?link.source,
-                    "Recovered newer agent session ID from hook link on startup"
-                );
-            }
+        if let Some(link) = valid_hook_link_for_session(links_dir, s, min_ms, &is_agy_subagent) {
+            apply_hook_link_to_record(s, &link, presets);
         }
+    }
+}
+
+/// If an AGY tab's stored `agent_session_id` was hijacked by a subagent conversation, restore the
+/// most recent non-subagent, unclaimed conversation from `previous_agent_session_ids` (or clear it).
+fn heal_subagent_agy_sessions(
+    sessions: &mut [SessionRecord],
+    is_agy_subagent: impl Fn(&str) -> bool,
+    agy_conv_exists: impl Fn(&str) -> bool,
+) {
+    let poisoned_indices: Vec<usize> = sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| {
+            (s.agent_kind == AgentKind::Agy
+                && s.agent_session_id.as_deref().is_some_and(&is_agy_subagent))
+            .then_some(idx)
+        })
+        .collect();
+
+    for idx in poisoned_indices {
+        let claimed: HashSet<String> = sessions
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != idx)
+            .filter_map(|(_, s)| s.agent_session_id.clone())
+            .collect();
+        let bad_id = sessions[idx].agent_session_id.clone();
+        let restored = sessions[idx]
+            .previous_agent_session_ids
+            .iter()
+            .rev()
+            .find(|cand| {
+                !claimed.contains(cand.as_str())
+                    && !is_agy_subagent(cand)
+                    && agy_conv_exists(cand)
+            })
+            .cloned();
+        sessions[idx].agent_session_id = restored.clone();
+        if let Some(ref good_id) = restored {
+            sessions[idx]
+                .previous_agent_session_ids
+                .retain(|id| id != good_id);
+        }
+        tracing::warn!(
+            session_id = %sessions[idx].id,
+            subagent_id = ?bad_id,
+            restored_id = ?restored,
+            "Healed AGY tab whose resume ID pointed to a subagent conversation"
+        );
     }
 }
 
@@ -1381,14 +1800,16 @@ fn recover_from_agent_link(
     links_dir: &Path,
     record: &SessionRecord,
     claimed: &HashSet<String>,
+    is_agy_subagent: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let link = valid_hook_link_for_session(links_dir, record, None)?;
+    let link = valid_hook_link_for_session(links_dir, record, None, is_agy_subagent)?;
     if claimed.contains(&link.agent_session_id) {
         return None;
     }
     Some(link.agent_session_id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_single_session_id(
     record: &SessionRecord,
     started_at: DateTime<Utc>,
@@ -1397,9 +1818,10 @@ fn resolve_single_session_id(
     links_dir: &Path,
     agy_history: Option<&[AgyHistoryEntry]>,
     agy_conv_exists: impl Fn(&str) -> bool,
+    is_agy_subagent: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let min_ms = Some(started_at.timestamp_millis().saturating_sub(2_000));
-    if let Some(link) = valid_hook_link_for_session(links_dir, record, min_ms) {
+    if let Some(link) = valid_hook_link_for_session(links_dir, record, min_ms, &is_agy_subagent) {
         return Some(link.agent_session_id);
     }
     if record.agent_kind == AgentKind::Agy && record.agent_session_id.is_none() {
@@ -1409,8 +1831,9 @@ fn resolve_single_session_id(
                 started_at_ms: started_at.timestamp_millis(),
                 enter_timestamps_ms: enters.iter().copied().collect(),
             };
-            let matched =
-                match_agy_history_entries(history, &[candidate], claimed, agy_conv_exists);
+            let matched = match_agy_history_entries(history, &[candidate], claimed, |id| {
+                agy_conv_exists(id) && !is_agy_subagent(id)
+            });
             return matched.get(&record.id).cloned();
         }
     }
@@ -1418,49 +1841,57 @@ fn resolve_single_session_id(
 }
 
 /// Core deterministic refresh logic extracted for unit testing.
+#[allow(clippy::too_many_arguments)]
 fn refresh_live_sessions_with(
     sessions: &mut [SessionRecord],
+    presets: &[AgentPreset],
     started_at: &HashMap<String, DateTime<Utc>>,
     enter_timestamps: &HashMap<String, VecDeque<i64>>,
     links_dir: &Path,
     agy_history: Option<&[AgyHistoryEntry]>,
     agy_conv_exists: impl Fn(&str) -> bool,
+    is_agy_subagent: impl Fn(&str) -> bool,
 ) -> Vec<SessionRecord> {
     let mut changed = Vec::new();
-    let mut unlinked_agy = Vec::new();
+    let mut live_agy_candidates = Vec::new();
+    let mut has_unlinked_agy = false;
 
     for record in sessions.iter_mut() {
-        if matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited)
-            || !matches!(record.agent_kind, AgentKind::Claude | AgentKind::Agy)
-        {
+        if matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited) {
             continue;
         }
         let Some(started) = started_at.get(&record.id).copied() else {
             continue;
         };
         let min_ms = Some(started.timestamp_millis().saturating_sub(2_000));
-        if let Some(link) = valid_hook_link_for_session(links_dir, record, min_ms) {
-            if record.agent_session_id.as_deref() != Some(link.agent_session_id.as_str()) {
-                let old = record.agent_session_id.clone();
-                record.set_agent_session_id_preserving(Some(link.agent_session_id.clone()));
-                tracing::info!(
-                    session_id = %record.id,
-                    old = ?old,
-                    new = %link.agent_session_id,
-                    source = ?link.source,
-                    "Updated agent session ID from hook link"
-                );
+        if let Some(link) = valid_hook_link_for_session(links_dir, record, min_ms, &is_agy_subagent)
+        {
+            if apply_hook_link_to_record(record, &link, presets) {
                 changed.push(record.clone());
+            }
+            if record.agent_kind == AgentKind::Agy {
+                let enters = enter_timestamps
+                    .get(&record.id)
+                    .map(|q| q.iter().copied().collect())
+                    .unwrap_or_default();
+                live_agy_candidates.push(AgyMatchCandidate {
+                    velox_session_id: record.id.clone(),
+                    started_at_ms: started.timestamp_millis(),
+                    enter_timestamps_ms: enters,
+                });
             }
             continue;
         }
 
-        if record.agent_kind == AgentKind::Agy && record.agent_session_id.is_none() {
+        if record.agent_kind == AgentKind::Agy {
+            if record.agent_session_id.is_none() {
+                has_unlinked_agy = true;
+            }
             let enters = enter_timestamps
                 .get(&record.id)
                 .map(|q| q.iter().copied().collect())
                 .unwrap_or_default();
-            unlinked_agy.push(AgyMatchCandidate {
+            live_agy_candidates.push(AgyMatchCandidate {
                 velox_session_id: record.id.clone(),
                 started_at_ms: started.timestamp_millis(),
                 enter_timestamps_ms: enters,
@@ -1468,14 +1899,15 @@ fn refresh_live_sessions_with(
         }
     }
 
-    if !unlinked_agy.is_empty() {
+    if has_unlinked_agy {
         if let Some(history) = agy_history {
             let claimed: HashSet<String> = sessions
                 .iter()
                 .filter_map(|s| s.agent_session_id.clone())
                 .collect();
-            let matches =
-                match_agy_history_entries(history, &unlinked_agy, &claimed, agy_conv_exists);
+            let matches = match_agy_history_entries(history, &live_agy_candidates, &claimed, |id| {
+                agy_conv_exists(id) && !is_agy_subagent(id)
+            });
             for (tab_id, conv_id) in matches {
                 if let Some(record) = sessions.iter_mut().find(|s| s.id == tab_id) {
                     if record.agent_session_id.is_none() {
@@ -1589,9 +2021,16 @@ pub fn select_wake_preset_and_resume<'a>(
 
     let preset = presets
         .iter()
-        .find(|p| p.id == existing.preset_id)
-        .or_else(|| presets.iter().find(|p| p.kind == existing.agent_kind))
+        .find(|p| p.id == existing.preset_id && p.kind == existing.agent_kind)
         .cloned()
+        .or_else(|| {
+            if existing.agent_kind == AgentKind::Claude {
+                build_claude_preset_for_profile(presets, existing.profile.as_deref())
+            } else {
+                find_preset_for_agent(presets, existing.agent_kind, existing.profile.as_deref())
+                    .cloned()
+            }
+        })
         .ok_or_else(|| {
             VeloxError::InvalidInput(format!("No preset found for {}", existing.preset_id))
         })?;
@@ -1769,7 +2208,7 @@ mod tests {
         );
         // After grace window expires, report "shell"
         assert_eq!(
-            resolve_next_active_agent(&session, Some(AgentKind::Shell), 7),
+            resolve_next_active_agent(&session, Some(AgentKind::Shell), SPAWN_GRACE_SECS + 1),
             Some(AgentKind::Shell)
         );
         // If agent was already observed and then exited early, report "shell" immediately
@@ -1828,13 +2267,16 @@ mod tests {
             conversation_id: Some(other_agy_id.to_string()),
         }];
 
+        let presets = build_default_presets();
         let changed = refresh_live_sessions_with(
             &mut sessions,
+            &presets,
             &started_at,
             &enters,
             &links_dir,
             Some(&history),
             |_| true,
+            |_| false,
         );
         let _ = std::fs::remove_dir_all(&links_dir);
 
@@ -1866,6 +2308,7 @@ mod tests {
             agent_session_id: new_id.to_string(),
             transcript_path: None,
             cwd: Some(r"D:\Workspace".to_string()),
+            profile: None,
             source: Some("clear".to_string()),
             updated_at_ms: now.timestamp_millis(),
         };
@@ -1882,12 +2325,15 @@ mod tests {
             now - chrono::Duration::seconds(10),
         );
 
+        let presets = build_default_presets();
         let changed = refresh_live_sessions_with(
             &mut sessions,
+            &presets,
             &started_at,
             &HashMap::new(),
             &links_dir,
             None,
+            |_| false,
             |_| false,
         );
         let _ = std::fs::remove_dir_all(&links_dir);
@@ -1917,6 +2363,7 @@ mod tests {
             agent_session_id: stale_id.to_string(),
             transcript_path: None,
             cwd: None,
+            profile: None,
             source: Some("pre-invocation".to_string()),
             updated_at_ms: now.timestamp_millis() - 60_000,
         };
@@ -1944,13 +2391,16 @@ mod tests {
             conversation_id: Some(agy_conv.to_string()),
         }];
 
+        let presets = build_default_presets();
         let changed = refresh_live_sessions_with(
             &mut sessions,
+            &presets,
             &started_at,
             &enters,
             &links_dir,
             Some(&history),
             |id| id == agy_conv,
+            |_| false,
         );
         let _ = std::fs::remove_dir_all(&links_dir);
 
@@ -1979,6 +2429,7 @@ mod tests {
             agent_session_id: newer_id.to_string(),
             transcript_path: None,
             cwd: None,
+            profile: None,
             source: Some("resume".to_string()),
             updated_at_ms: base_time.timestamp_millis() + 1_500,
         };
@@ -1988,8 +2439,9 @@ mod tests {
         )
         .unwrap();
 
+        let presets = build_default_presets();
         let mut sessions = vec![s];
-        adopt_newer_agent_links(&mut sessions, &links_dir);
+        adopt_newer_agent_links(&mut sessions, &links_dir, &presets, |_| false);
         let _ = std::fs::remove_dir_all(&links_dir);
 
         assert_eq!(sessions[0].agent_session_id.as_deref(), Some(newer_id));
@@ -2008,5 +2460,169 @@ mod tests {
         assert_eq!(dups[0].agent_session_id.as_deref(), Some("dup"));
         assert_eq!(dups[1].agent_session_id, None);
         assert_eq!(dups[1].previous_agent_session_ids, vec!["dup".to_string()]);
+    }
+
+    #[test]
+    fn shell_tab_promotes_to_claude_profile_via_hook_and_wakes_resuming() {
+        let tmp_root =
+            std::env::temp_dir().join(format!("velox-shell-promote-{}", uuid::Uuid::new_v4()));
+        let links_dir = tmp_root.join("links");
+        let proj_dir = tmp_root.join("my-project");
+        std::fs::create_dir_all(&links_dir).expect("create links dir");
+        std::fs::create_dir_all(&proj_dir).expect("create proj dir");
+
+        let now = Utc::now();
+        let conv_id = "88888888-8888-4888-8888-888888888888";
+
+        let mut tab = dummy_session("tab-shell");
+        tab.agent_kind = AgentKind::Shell;
+        tab.preset_id = "shell".to_string();
+        tab.status = SessionStatus::Running;
+        tab.wake_as_shell = true;
+        tab.cwd = tmp_root.to_string_lossy().into_owned();
+
+        let link = AgentLinkRecord {
+            velox_session_id: "tab-shell".to_string(),
+            agent: "claude".to_string(),
+            agent_session_id: conv_id.to_string(),
+            transcript_path: Some(format!(
+                r"C:\Users\Test\.claude-personal\projects\my-project\{conv_id}.jsonl"
+            )),
+            cwd: Some(proj_dir.to_string_lossy().into_owned()),
+            profile: Some("personal".to_string()),
+            source: Some("startup".to_string()),
+            updated_at_ms: now.timestamp_millis(),
+        };
+        std::fs::write(
+            links_dir.join("tab-shell.json"),
+            serde_json::to_string(&link).unwrap(),
+        )
+        .unwrap();
+
+        let presets = build_default_presets();
+        let mut sessions = vec![tab];
+        let mut started_at = HashMap::new();
+        started_at.insert("tab-shell".to_string(), now - chrono::Duration::seconds(5));
+
+        let changed = refresh_live_sessions_with(
+            &mut sessions,
+            &presets,
+            &started_at,
+            &HashMap::new(),
+            &links_dir,
+            None,
+            |_| false,
+            |_| false,
+        );
+
+        assert_eq!(changed.len(), 1);
+        assert_eq!(sessions[0].agent_kind, AgentKind::Claude);
+        assert_eq!(sessions[0].profile.as_deref(), Some("personal"));
+        assert_eq!(sessions[0].preset_id, "claude-personal");
+        assert_eq!(sessions[0].agent_session_id.as_deref(), Some(conv_id));
+        assert_eq!(sessions[0].cwd, proj_dir.to_string_lossy());
+        assert!(!sessions[0].wake_as_shell);
+
+        let (wake_preset, wake_resume, is_shell) =
+            select_wake_preset_and_resume(&presets, &sessions[0]).expect("wake preset");
+        assert_eq!(wake_preset.kind, AgentKind::Claude);
+        assert_eq!(wake_preset.profile.as_deref(), Some("personal"));
+        assert_eq!(wake_resume, Some(conv_id));
+        assert!(!is_shell);
+
+        // If the user later exits Claude back to PowerShell, re-reading the same link must not
+        // clobber `wake_as_shell = true`.
+        sessions[0].active_agent = Some(AgentKind::Shell);
+        sessions[0].wake_as_shell = true;
+        let second_pass = refresh_live_sessions_with(
+            &mut sessions,
+            &presets,
+            &started_at,
+            &HashMap::new(),
+            &links_dir,
+            None,
+            |_| false,
+            |_| false,
+        );
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        assert!(second_pass.is_empty());
+        assert!(sessions[0].wake_as_shell);
+    }
+
+    #[test]
+    fn agy_subagent_hook_link_is_rejected_and_does_not_overwrite_parent() {
+        let links_dir =
+            std::env::temp_dir().join(format!("velox-subagent-reject-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&links_dir).expect("create links dir");
+
+        let now = Utc::now();
+        let parent_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let subagent_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+        let mut tab = dummy_session("tab-agy");
+        tab.agent_kind = AgentKind::Agy;
+        tab.preset_id = "agy-personal".to_string();
+        tab.profile = Some("personal".to_string());
+        tab.status = SessionStatus::Running;
+        tab.agent_session_id = Some(parent_id.to_string());
+
+        let sub_link = AgentLinkRecord {
+            velox_session_id: "tab-agy".to_string(),
+            agent: "agy".to_string(),
+            agent_session_id: subagent_id.to_string(),
+            transcript_path: None,
+            cwd: None,
+            profile: Some("trabajo".to_string()),
+            source: Some("pre-invocation".to_string()),
+            updated_at_ms: now.timestamp_millis(),
+        };
+        std::fs::write(
+            links_dir.join("tab-agy.json"),
+            serde_json::to_string(&sub_link).unwrap(),
+        )
+        .unwrap();
+
+        let presets = build_default_presets();
+        let mut sessions = vec![tab];
+        let mut started_at = HashMap::new();
+        started_at.insert("tab-agy".to_string(), now - chrono::Duration::seconds(10));
+
+        let changed = refresh_live_sessions_with(
+            &mut sessions,
+            &presets,
+            &started_at,
+            &HashMap::new(),
+            &links_dir,
+            None,
+            |_| true,
+            |id| id == subagent_id,
+        );
+        let _ = std::fs::remove_dir_all(&links_dir);
+
+        assert!(changed.is_empty());
+        assert_eq!(sessions[0].agent_session_id.as_deref(), Some(parent_id));
+        assert_eq!(sessions[0].profile.as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn heal_subagent_agy_sessions_restores_parent_from_history() {
+        let parent_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let sub_1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let sub_2 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+        let mut tab = dummy_session("tab-videos");
+        tab.agent_kind = AgentKind::Agy;
+        tab.agent_session_id = Some(sub_2.to_string());
+        tab.previous_agent_session_ids = vec![parent_id.to_string(), sub_1.to_string()];
+
+        let mut sessions = vec![tab];
+        heal_subagent_agy_sessions(
+            &mut sessions,
+            |id| id == sub_1 || id == sub_2,
+            |id| id == parent_id,
+        );
+
+        assert_eq!(sessions[0].agent_session_id.as_deref(), Some(parent_id));
+        assert_eq!(sessions[0].previous_agent_session_ids, vec![sub_1.to_string()]);
     }
 }

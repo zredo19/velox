@@ -125,13 +125,14 @@ impl ProcessJobObject {
                 self.terminated.store(true, Ordering::SeqCst);
                 // SAFETY: TerminateJobObject with valid handle and exit code 1.
                 let result = unsafe { TerminateJobObject(handle, 1) };
+                // SAFETY: Always close the job handle even if TerminateJobObject failed so
+                // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE still runs and no kernel handle leaks.
+                unsafe { CloseHandle(handle) };
                 if result == 0 {
                     return Err(crate::domain::error::VeloxError::Pty(
                         "TerminateJobObject failed".to_string(),
                     ));
                 }
-                // SAFETY: Close handle after termination.
-                unsafe { CloseHandle(handle) };
             }
             Ok(())
         }

@@ -4,6 +4,11 @@ use crate::domain::session::{SessionRecord, SessionStatus};
 use chrono::Utc;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+static STORE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static NEXT_STORE_TMP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Path to persisted Velox sessions (`%APPDATA%/velox/sessions.json`).
 pub fn sessions_file_path() -> PathBuf {
@@ -19,8 +24,11 @@ fn normalize_restored_sessions(mut sessions: Vec<SessionRecord>) -> Vec<SessionR
     for session in &mut sessions {
         if session.active_agent == Some(crate::domain::agent::AgentKind::Shell) {
             session.wake_as_shell = true;
-        } else if session.active_agent.is_some() {
+        } else if let Some(active) = session.active_agent {
             session.wake_as_shell = false;
+            if session.agent_kind == crate::domain::agent::AgentKind::Shell {
+                session.agent_kind = active;
+            }
         }
         session.active_agent = None;
         session.status = SessionStatus::Sleeping;
@@ -35,13 +43,24 @@ fn write_synced_atomic(path: &Path, bytes: &[u8]) -> VeloxResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-    {
+    let seq = NEXT_STORE_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = PathBuf::from(format!(
+        "{}.{}.{seq}.tmp",
+        path.display(),
+        std::process::id()
+    ));
+    let res = (|| -> std::io::Result<()> {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if let Err(err) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
     }
-    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -202,6 +221,11 @@ pub fn save_sessions(sessions: &[SessionRecord]) -> VeloxResult<()> {
 /// Atomically persist sessions to an explicit path via `sync_all` + rename, keeping
 /// `<path>.bak` updated with the last known good snapshot.
 pub fn save_sessions_to(path: &Path, sessions: &[SessionRecord]) -> VeloxResult<()> {
+    let _write_guard = STORE_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -369,6 +393,34 @@ mod tests {
             });
         assert!(has_corrupt_archive);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_do_not_corrupt_sessions_file() {
+        let dir = std::env::temp_dir().join(format!("velox-store-race-{}", uuid::Uuid::new_v4()));
+        let file = dir.join("sessions.json");
+
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let file_clone = file.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..10 {
+                    let s = vec![sample_session(
+                        &format!("t{t}-i{i}"),
+                        AgentKind::Claude,
+                        Some("11111111-2222-3333-4444-555555555555"),
+                    )];
+                    save_sessions_to(&file_clone, &s).expect("concurrent save should succeed");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("save thread must not panic");
+        }
+
+        let loaded = load_sessions_from(&file).expect("saved file must remain valid JSON");
+        assert_eq!(loaded.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

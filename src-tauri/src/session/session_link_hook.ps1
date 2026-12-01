@@ -1,5 +1,10 @@
 param([string]$AgentKind = "")
 
+try {
+    [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch {}
+
 function Exit-Hook {
     if ($AgentKind -eq "agy") {
         Write-Output "{}"
@@ -12,7 +17,17 @@ if ([string]::IsNullOrWhiteSpace($veloxSessionId)) { Exit-Hook }
 $safeVeloxId = ($veloxSessionId.Trim() -replace '[^A-Za-z0-9_-]', '')
 if ([string]::IsNullOrWhiteSpace($safeVeloxId)) { Exit-Hook }
 
-$inputText = [Console]::In.ReadToEnd()
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+try {
+    $stdinReader = [System.IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8NoBom, $true)
+    try {
+        $inputText = $stdinReader.ReadToEnd()
+    } finally {
+        $stdinReader.Dispose()
+    }
+} catch {
+    $inputText = [Console]::In.ReadToEnd()
+}
 if ([string]::IsNullOrWhiteSpace($inputText)) { Exit-Hook }
 
 try {
@@ -26,21 +41,80 @@ $agentSessionId = $null
 $transcriptPath = $null
 $cwd = $null
 $source = $null
+$profile = $null
+
+function Get-NonEmptyStringProp {
+    param($Obj, [string[]]$Names)
+    foreach ($name in $Names) {
+        $prop = $Obj.PSObject.Properties[$name]
+        if ($null -ne $prop -and $prop.Value -is [string] -and -not [string]::IsNullOrWhiteSpace($prop.Value)) {
+            return $prop.Value.Trim()
+        }
+    }
+    return $null
+}
 
 if ($AgentKind -eq "claude") {
-    if ($payload.agent_id -is [string] -and -not [string]::IsNullOrWhiteSpace($payload.agent_id)) { Exit-Hook }
-    if ($payload.hook_event_name -eq "SubagentStop") { Exit-Hook }
-    if ($payload.session_id -is [string]) { $agentSessionId = $payload.session_id.Trim() }
-    if ($payload.transcript_path -is [string]) { $transcriptPath = $payload.transcript_path }
-    if ($payload.cwd -is [string]) { $cwd = $payload.cwd }
-    if ($payload.source -is [string]) { $source = $payload.source }
+    if ($null -ne (Get-NonEmptyStringProp $payload @("agent_id", "agentId"))) { Exit-Hook }
+    $hookEvent = Get-NonEmptyStringProp $payload @("hook_event_name", "hookEventName")
+    if ($hookEvent -and $hookEvent -ne "SessionStart") { Exit-Hook }
+    $agentSessionId = Get-NonEmptyStringProp $payload @("session_id", "sessionId")
+    $transcriptPath = Get-NonEmptyStringProp $payload @("transcript_path", "transcriptPath")
+    $cwd = Get-NonEmptyStringProp $payload @("cwd")
+    $source = Get-NonEmptyStringProp $payload @("source")
+
+    if (-not [string]::IsNullOrWhiteSpace($env:CLAUDE_CONFIG_DIR)) {
+        $leaf = Split-Path -Path $env:CLAUDE_CONFIG_DIR.TrimEnd('\', '/') -Leaf
+        if ($leaf -match '^\.claude-([A-Za-z0-9_-]+)$') {
+            $profile = $Matches[1]
+        }
+    }
+    if (-not $profile -and $transcriptPath -and $transcriptPath -match '[\\/]\.claude-([A-Za-z0-9_-]+)[\\/]') {
+        $profile = $Matches[1]
+    }
 } elseif ($AgentKind -eq "agy") {
-    if ($payload.conversationId -is [string]) { $agentSessionId = $payload.conversationId.Trim() }
-    if ($payload.transcriptPath -is [string]) { $transcriptPath = $payload.transcriptPath }
+    # Ignore AGY subagent conversations so invoke_subagent never hijacks the parent tab's resume ID.
+    if ($null -ne (Get-NonEmptyStringProp $payload @("parentConversationId", "parent_conversation_id"))) { Exit-Hook }
+    if ($null -ne (Get-NonEmptyStringProp $payload @("agentName", "agent_name"))) { Exit-Hook }
+    $agentSessionId = Get-NonEmptyStringProp $payload @("conversationId", "conversation_id")
+    $rootId = Get-NonEmptyStringProp $payload @("rootConversationId", "root_conversation_id")
+    if ($rootId -and $agentSessionId -and -not $rootId.Equals($agentSessionId, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Exit-Hook
+    }
+    $transcriptPath = Get-NonEmptyStringProp $payload @("transcriptPath", "transcript_path")
     if ($payload.workspacePaths -and $payload.workspacePaths.Count -gt 0 -and $payload.workspacePaths[0] -is [string]) {
         $cwd = $payload.workspacePaths[0]
     }
     $source = "pre-invocation"
+
+    # Defense-in-depth: AGY subagent transcripts start at step 0 with a SYSTEM_MESSAGE instead of USER_INPUT.
+    $probePath = $transcriptPath
+    if (-not $probePath -or -not (Test-Path -LiteralPath $probePath -PathType Leaf)) {
+        $probePath = Join-Path $HOME ".gemini\antigravity-cli\brain\$agentSessionId\.system_generated\logs\transcript.jsonl"
+    }
+    if ($probePath -and (Test-Path -LiteralPath $probePath -PathType Leaf)) {
+        try {
+            $reader = [System.IO.StreamReader]::new($probePath)
+            try {
+                $firstLine = $reader.ReadLine()
+            } finally {
+                $reader.Dispose()
+            }
+            if ($firstLine -and $firstLine.Contains('"step_index":0') -and $firstLine.Contains('"source":"SYSTEM"') -and $firstLine.Contains('"type":"SYSTEM_MESSAGE"')) {
+                Exit-Hook
+            }
+        } catch {}
+    }
+
+    $activeProfilePath = Join-Path $HOME ".gemini\antigravity-cli\profiles\.active"
+    if (Test-Path -LiteralPath $activeProfilePath -PathType Leaf) {
+        try {
+            $active = (Get-Content -LiteralPath $activeProfilePath -Raw -ErrorAction SilentlyContinue).Trim()
+            if ($active -match '^[A-Za-z0-9_-]+$') {
+                $profile = $active
+            }
+        } catch {}
+    }
 } else {
     Exit-Hook
 }
@@ -68,6 +142,7 @@ try {
         agentSessionId = $agentSessionId
         transcriptPath = $transcriptPath
         cwd = $cwd
+        profile = $profile
         source = $source
         updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }

@@ -43,22 +43,28 @@ pub fn last_osc_title(raw: &[u8]) -> String {
         if raw[i] == 0x1b && raw[i + 1] == b']' && (raw[i + 2] == b'0' || raw[i + 2] == b'2') && raw[i + 3] == b';' {
             let start = i + 4;
             let mut end = start;
-            let mut next_i = raw.len();
+            let mut next_i: Option<usize> = None;
             while end < raw.len() && end - start <= 512 {
                 if raw[end] == 0x07 {
-                    next_i = end + 1;
+                    next_i = Some(end + 1);
                     break;
                 }
                 if raw[end] == 0x1b && end + 1 < raw.len() && raw[end + 1] == b'\\' {
-                    next_i = end + 2;
+                    next_i = Some(end + 2);
                     break;
                 }
                 end += 1;
             }
-            if next_i <= raw.len() && end > start {
-                latest = String::from_utf8_lossy(&raw[start..end]).into_owned();
+            if let Some(after) = next_i {
+                if end > start {
+                    latest = String::from_utf8_lossy(&raw[start..end]).into_owned();
+                }
+                i = after;
+            } else {
+                // Unterminated or >512-byte OSC introducer: skip past it so subsequent valid
+                // OSC titles in scrollback are still discovered.
+                i = start;
             }
-            i = next_i.min(raw.len());
             continue;
         }
         i += 1;
@@ -503,25 +509,124 @@ fn inspect_claude_transcript(path: &Path) -> TranscriptCheck {
     }
 }
 
-/// Locate the transcript file for a Claude session ID in any project dir of the profile.
-pub fn find_claude_transcript(profile: Option<&str>, session_id: &str) -> Option<PathBuf> {
-    let file_name = format!("{session_id}.jsonl");
-    for base in claude_config_bases(profile) {
-        let Ok(entries) = std::fs::read_dir(base.join("projects")) else {
+/// Extract a Claude profile name (`personal`, `trabajo`, ...) from a config dir or transcript
+/// path containing a `.claude-<profile>` segment. Returns `None` for the default `.claude` dir.
+pub fn claude_profile_from_transcript_path(path: &str) -> Option<String> {
+    for component in Path::new(path).components() {
+        let Some(name) = component.as_os_str().to_str() else {
             continue;
         };
-        for entry in entries.flatten() {
-            let candidate = entry.path().join(&file_name);
-            if candidate.is_file() {
-                return Some(candidate);
+        if let Some(profile) = name.strip_prefix(".claude-") {
+            if !profile.is_empty()
+                && profile
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Some(profile.to_string());
             }
         }
     }
     None
 }
 
+/// Locate the transcript file for a Claude session ID, checking `profile` first and falling back
+/// to all Claude config directories so a profile switch inside a tab never loses its conversation.
+/// Returns `(transcript_path, owning_profile)`.
+pub fn find_claude_transcript_with_profile(
+    profile: Option<&str>,
+    session_id: &str,
+) -> Option<(PathBuf, Option<String>)> {
+    let file_name = format!("{session_id}.jsonl");
+    let mut bases = claude_config_bases(profile);
+    if profile.is_some() {
+        for fallback in claude_config_bases(None) {
+            if !bases.contains(&fallback) {
+                bases.push(fallback);
+            }
+        }
+    }
+    for base in bases {
+        let Ok(entries) = std::fs::read_dir(base.join("projects")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let candidate = entry.path().join(&file_name);
+            if candidate.is_file() {
+                let owner = base
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_prefix(".claude-"))
+                    .map(ToOwned::to_owned);
+                return Some((candidate, owner));
+            }
+        }
+    }
+    None
+}
+
+/// Locate the transcript file for a Claude session ID in any project dir of the profile.
+pub fn find_claude_transcript(profile: Option<&str>, session_id: &str) -> Option<PathBuf> {
+    find_claude_transcript_with_profile(profile, session_id).map(|(path, _)| path)
+}
+
 fn agy_root() -> Option<PathBuf> {
     Some(dirs::home_dir()?.join(".gemini").join("antigravity-cli"))
+}
+
+/// Read the active Antigravity credential profile name from `~/.gemini/antigravity-cli/profiles/.active`.
+pub fn read_active_agy_profile() -> Option<String> {
+    let raw = std::fs::read_to_string(agy_root()?.join("profiles").join(".active")).ok()?;
+    let trimmed = raw.trim();
+    if !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Whether an AGY transcript file belongs to a subagent conversation (whose step 0 is a
+/// `SYSTEM` / `SYSTEM_MESSAGE` dispatch from its parent instead of `USER_INPUT`).
+pub fn is_agy_subagent_transcript(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Some(Ok(first_line)) = BufReader::new(file).lines().next() else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&first_line) else {
+        return false;
+    };
+    val.get("step_index").and_then(|v| v.as_u64()) == Some(0)
+        && val.get("source").and_then(|v| v.as_str()) == Some("SYSTEM")
+        && val.get("type").and_then(|v| v.as_str()) == Some("SYSTEM_MESSAGE")
+}
+
+/// Whether `session_id` points at an AGY subagent conversation on disk.
+pub fn is_agy_subagent_conversation(session_id: &str) -> bool {
+    if !is_uuid(session_id) {
+        return false;
+    }
+    let Some(root) = agy_root() else {
+        return false;
+    };
+    let logs = root
+        .join("brain")
+        .join(session_id)
+        .join(".system_generated")
+        .join("logs");
+    let compact = logs.join("transcript.jsonl");
+    if compact.is_file() {
+        return is_agy_subagent_transcript(&compact);
+    }
+    let full = logs.join("transcript_full.jsonl");
+    if full.is_file() {
+        return is_agy_subagent_transcript(&full);
+    }
+    false
 }
 
 pub fn agy_conversation_exists(session_id: &str) -> bool {
@@ -642,6 +747,11 @@ pub fn check_agent_session_resumable(
         AgentKind::Agy => {
             if !is_uuid(session_id) {
                 return Resumability::NotResumable("invalid AGY UUID".to_string());
+            }
+            if is_agy_subagent_conversation(session_id) {
+                return Resumability::NotResumable(format!(
+                    "AGY conversation {session_id} belongs to a subagent"
+                ));
             }
             if agy_conversation_exists(session_id) {
                 Resumability::Resumable
@@ -916,5 +1026,67 @@ Do you trust the contents of this project?\n\
             matched_ambiguous.is_empty(),
             "ambiguous simultaneous prompts must not guess tab ownership"
         );
+    }
+
+    #[test]
+    fn claude_profile_from_transcript_path_extracts_profile_or_none() {
+        assert_eq!(
+            claude_profile_from_transcript_path(
+                r"C:\Users\Asus\.claude-personal\projects\D--Workspace\abc.jsonl"
+            ),
+            Some("personal".to_string())
+        );
+        assert_eq!(
+            claude_profile_from_transcript_path(
+                r"C:\Users\Asus\.claude-trabajo\projects\D--Workspace\abc.jsonl"
+            ),
+            Some("trabajo".to_string())
+        );
+        assert_eq!(
+            claude_profile_from_transcript_path(
+                r"C:\Users\Asus\.claude\projects\D--Workspace\abc.jsonl"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn is_agy_subagent_transcript_distinguishes_subagent_from_user_chat() {
+        let dir = std::env::temp_dir().join(format!("velox-agy-sub-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let sub_path = dir.join("sub.jsonl");
+        std::fs::write(
+            &sub_path,
+            "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[Message] sender=parent\"}\n",
+        )
+        .unwrap();
+        assert!(is_agy_subagent_transcript(&sub_path));
+
+        let user_path = dir.join("user.jsonl");
+        std::fs::write(
+            &user_path,
+            "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"hola\"}\n",
+        )
+        .unwrap();
+        assert!(!is_agy_subagent_transcript(&user_path));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_osc_title_skips_unterminated_and_oversized_sequences() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"\x1b]0;first-title\x07");
+        // Unterminated OSC title >512 bytes should NOT overwrite latest or abort scanning.
+        raw.extend_from_slice(b"\x1b]2;");
+        raw.extend_from_slice(&vec![b'x'; 600]);
+        // Subsequent valid OSC title MUST still be detected.
+        raw.extend_from_slice(b"\x1b]0;\xe2\x9c\xb3 Idle Title\x07");
+        assert_eq!(last_osc_title(&raw), "✳ Idle Title");
+
+        // Unterminated OSC at end of buffer must preserve previous valid title.
+        let raw2 = b"\x1b]0;good\x07\x1b]2;unterminated-tail";
+        assert_eq!(last_osc_title(raw2), "good");
     }
 }

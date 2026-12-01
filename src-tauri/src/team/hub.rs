@@ -28,7 +28,7 @@ use chrono::Utc;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -130,11 +130,41 @@ struct PeerRuntimeState {
 
 struct ConnectionEntry {
     tx: mpsc::Sender<ServerMsg>,
+    remote_ip: Option<IpAddr>,
     peer_name: Option<String>,
+    /// Canonical `PeerConfig.name` verified against `remote_ip` (never spoofable via `Hello.peerName`).
+    verified_peer: Option<String>,
     remote_full_control: bool,
     last_sent_full_control: Option<bool>,
     last_sent_include_sleeping: bool,
     task_timestamps: VecDeque<Instant>,
+}
+
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+async fn resolve_peer_ips(host: &str, port: u16) -> Vec<IpAddr> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return vec![canonical_ip(ip)];
+    }
+    let port = if port == 0 { 43120 } else { port };
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((trimmed, port)),
+    )
+    .await
+    {
+        Ok(Ok(addrs)) => addrs.map(|a| canonical_ip(a.ip())).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Mutual "Control total" rule: active ONLY when BOTH teammates have enabled it for each other.
@@ -213,6 +243,19 @@ struct TargetLocalQueue {
     worker_running: bool,
 }
 
+struct QueuedRemoteInput {
+    conn_id: u64,
+    tx: mpsc::Sender<ServerMsg>,
+    bytes: Vec<u8>,
+    enqueued_at: Instant,
+}
+
+#[derive(Default)]
+struct TargetRemoteInputQueue {
+    pending: VecDeque<QueuedRemoteInput>,
+    worker_running: bool,
+}
+
 enum TargetReadiness {
     Ready,
     Wait(String),
@@ -239,6 +282,10 @@ pub struct TeamHub {
     summary_cache: Mutex<HashMap<String, SummaryCacheEntry>>,
     last_emitted_snapshot: Mutex<Value>,
     local_queues: Mutex<HashMap<String, TargetLocalQueue>>,
+    remote_input_queues: Mutex<HashMap<String, TargetRemoteInputQueue>>,
+    /// Per-session async mutex serializing multi-chunk `write_prompt_to_pty` writes across the
+    /// 150 ms paste-then-Enter delay so concurrent messages never interleave.
+    pty_prompt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     shutting_down: AtomicBool,
     lifecycle: tokio::sync::Mutex<LifecycleHandles>,
 }
@@ -272,6 +319,8 @@ impl TeamHub {
             summary_cache: Mutex::new(HashMap::new()),
             last_emitted_snapshot: Mutex::new(Value::Null),
             local_queues: Mutex::new(HashMap::new()),
+            remote_input_queues: Mutex::new(HashMap::new()),
+            pty_prompt_locks: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
                 server: None,
@@ -293,13 +342,25 @@ impl TeamHub {
         let hub = Arc::clone(self);
         spawn_on_runtime(async move {
             hub.refresh_local_sessions().await;
-            hub.start_network_tasks().await;
-            hub.start_tick_task().await;
+            {
+                let mut lc = hub.lifecycle.lock().await;
+                if hub.shutting_down.load(Ordering::SeqCst) {
+                    return;
+                }
+                hub.restart_server_locked(&mut lc).await;
+                hub.restart_clients_locked(&mut lc).await;
+                hub.start_tick_task_locked(&mut lc).await;
+            }
             hub.emit_snapshot_if_changed(true);
         });
     }
 
     pub async fn apply_config(self: &Arc<Self>, next: TeamConfig) {
+        let mut lc = self.lifecycle.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+
         let prev = {
             let mut guard = self.config.write().unwrap_or_else(|e| e.into_inner());
             let prev = guard.clone();
@@ -319,13 +380,12 @@ impl TeamHub {
             || !peers_topology_eq(&prev.peers, &next.peers);
 
         if server_changed {
-            self.restart_server().await;
+            self.restart_server_locked(&mut lc).await;
         }
         if clients_changed {
-            self.restart_clients().await;
+            self.restart_clients_locked(&mut lc).await;
         } else {
             // Hot-toggle full_control over existing PeerClient sockets without tearing down mirrors.
-            let mut lc = self.lifecycle.lock().await;
             for (peer_cfg, client) in lc.peers.iter_mut() {
                 if let Some(updated) = next.peers.iter().find(|p| p.name == peer_cfg.name) {
                     if peer_cfg.full_control != updated.full_control {
@@ -334,6 +394,11 @@ impl TeamHub {
                     }
                 }
             }
+        }
+        drop(lc);
+
+        if clients_changed {
+            self.reverify_inbound_connections().await;
         }
 
         // Immediately propagate full_control changes to every connected inbound teammate.
@@ -353,27 +418,27 @@ impl TeamHub {
                 }
             }
         }
-        let (server, peers, tick_tx, tick_task) = {
-            let mut lc = self.lifecycle.lock().await;
-            (
-                lc.server.take(),
-                std::mem::take(&mut lc.peers),
-                lc.tick_shutdown.take(),
-                lc.tick_task.take(),
-            )
-        };
+        {
+            let mut rqueues = self
+                .remote_input_queues
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            rqueues.clear();
+        }
 
-        if let Some(tx) = tick_tx {
+        let mut lc = self.lifecycle.lock().await;
+        if let Some(tx) = lc.tick_shutdown.take() {
             let _ = tx.send(());
         }
-        if let Some(h) = tick_task {
+        if let Some(h) = lc.tick_task.take() {
             h.abort();
             let _ = h.await;
         }
-        if let Some(srv) = server {
+        if let Some(srv) = lc.server.take() {
             let _ = srv.shutdown_tx.send(());
             let _ = srv.task.await;
         }
+        let peers = std::mem::take(&mut lc.peers);
         for (_, client) in peers {
             client.shutdown().await;
         }
@@ -494,6 +559,10 @@ impl TeamHub {
                 return Ok(ticket);
             }
 
+            // Atomically claim the ticket before releasing `self.tickets` so concurrent
+            // Accept clicks or `expire_stale_tasks()` cannot double-deliver or race.
+            entry.ticket.state = TaskState::Accepted;
+            entry.ticket.updated_at = Utc::now().to_rfc3339();
             (
                 entry.ticket.session_id.clone(),
                 entry.ticket.text.clone(),
@@ -526,7 +595,6 @@ impl TeamHub {
             .map(|s| s.active_agent.unwrap_or(s.agent_kind))
             .unwrap_or(crate::domain::agent::AgentKind::Shell);
 
-        self.update_ticket_state(request_id, TaskState::Accepted, None);
         self.notify_requester(requester_conn_id, request_id, TaskState::Accepted, None);
         self.emit_tasks_updated();
 
@@ -552,19 +620,14 @@ impl TeamHub {
     // Internal & server/client coordination helpers
     // -----------------------------------------------------------------------
 
-    async fn start_network_tasks(self: &Arc<Self>) {
-        self.restart_server().await;
-        self.restart_clients().await;
-    }
-
-    async fn restart_server(self: &Arc<Self>) {
-        let old = {
-            let mut lc = self.lifecycle.lock().await;
-            lc.server.take()
-        };
-        if let Some(srv) = old {
+    async fn restart_server_locked(self: &Arc<Self>, lc: &mut LifecycleHandles) {
+        if let Some(srv) = lc.server.take() {
             let _ = srv.shutdown_tx.send(());
             let _ = srv.task.await;
+        }
+
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
         }
 
         let cfg = self.config_snapshot();
@@ -574,20 +637,20 @@ impl TeamHub {
         }
         let (tx, rx) = oneshot::channel();
         let task = spawn_server(Arc::clone(self), rx);
-        let mut lc = self.lifecycle.lock().await;
         lc.server = Some(ServerTaskHandle {
             shutdown_tx: tx,
             task,
         });
     }
 
-    async fn restart_clients(self: &Arc<Self>) {
-        let old_peers = {
-            let mut lc = self.lifecycle.lock().await;
-            std::mem::take(&mut lc.peers)
-        };
+    async fn restart_clients_locked(self: &Arc<Self>, lc: &mut LifecycleHandles) {
+        let old_peers = std::mem::take(&mut lc.peers);
         for (_, client) in old_peers {
             client.shutdown().await;
+        }
+
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
         }
 
         let cfg = self.config_snapshot();
@@ -614,21 +677,20 @@ impl TeamHub {
             started.push((peer, client));
         }
 
-        let mut lc = self.lifecycle.lock().await;
         lc.peers = started;
     }
 
-    async fn start_tick_task(self: &Arc<Self>) {
-        let (old_tx, old_task) = {
-            let mut lc = self.lifecycle.lock().await;
-            (lc.tick_shutdown.take(), lc.tick_task.take())
-        };
-        if let Some(tx) = old_tx {
+    async fn start_tick_task_locked(self: &Arc<Self>, lc: &mut LifecycleHandles) {
+        if let Some(tx) = lc.tick_shutdown.take() {
             let _ = tx.send(());
         }
-        if let Some(h) = old_task {
+        if let Some(h) = lc.tick_task.take() {
             h.abort();
             let _ = h.await;
+        }
+
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
         }
 
         let (tx, mut rx) = oneshot::channel();
@@ -648,7 +710,6 @@ impl TeamHub {
             }
         });
 
-        let mut lc = self.lifecycle.lock().await;
         lc.tick_shutdown = Some(tx);
         lc.tick_task = Some(task);
     }
@@ -726,6 +787,7 @@ impl TeamHub {
         }
 
         let live_ids: HashSet<String> = live.iter().map(|s| s.id.clone()).collect();
+        let active_ids: HashSet<String> = non_exited.iter().map(|s| s.id.clone()).collect();
         let mut next_local = Vec::with_capacity(live.len());
         let mut next_shared_live_ids = HashSet::new();
         let mut next_shared_all = Vec::new();
@@ -841,6 +903,12 @@ impl TeamHub {
                 all_changed.then_some(&next_shared_all),
             );
         }
+
+        // Prune idle per-session prompt locks for removed sessions.
+        self.pty_prompt_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id, lock| active_ids.contains(id) || Arc::strong_count(lock) > 1);
     }
 
     fn expire_stale_tasks(&self) {
@@ -954,47 +1022,64 @@ impl TeamHub {
             .collect()
     }
 
-    /// Resolves whether THIS machine enabled `full_control` for the peer identified by `incoming_name`
-    /// (matched case-insensitively against `PeerConfig.name` or the peer's learned `displayName`).
-    fn local_full_control_for_peer_name(&self, incoming_name: &str) -> bool {
+    /// Matches an incoming `Hello.peerName` against configured `PeerConfig` entries AND verifies
+    /// that the socket's `remote_ip` resolves to that peer's configured `host` so a teammate
+    /// sharing the team token cannot impersonate another peer to obtain Control total.
+    async fn verify_peer_for_connection(
+        &self,
+        incoming_name: &str,
+        remote_ip: Option<IpAddr>,
+    ) -> Option<String> {
         let cfg = self.config_snapshot();
-        if let Some(peer) = cfg
+        let learned_display_names: HashMap<String, String> = {
+            let ps = self.peer_states.read().unwrap_or_else(|e| e.into_inner());
+            ps.iter()
+                .filter_map(|(k, st)| st.display_name.as_ref().map(|dn| (k.clone(), dn.clone())))
+                .collect()
+        };
+
+        let mut candidates: Vec<PeerConfig> = cfg
             .peers
             .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(incoming_name))
-        {
-            return peer.full_control;
+            .filter(|p| p.name.eq_ignore_ascii_case(incoming_name))
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            candidates = cfg
+                .peers
+                .iter()
+                .filter(|p| {
+                    learned_display_names
+                        .get(&p.name)
+                        .is_some_and(|dn| dn.eq_ignore_ascii_case(incoming_name))
+                })
+                .cloned()
+                .collect();
         }
-        let ps = self.peer_states.read().unwrap_or_else(|e| e.into_inner());
-        for peer in &cfg.peers {
-            if ps
-                .get(&peer.name)
-                .and_then(|st| st.display_name.as_deref())
-                .is_some_and(|dn| dn.eq_ignore_ascii_case(incoming_name))
-            {
-                return peer.full_control;
+
+        let Some(remote_ip) = remote_ip.map(canonical_ip) else {
+            return candidates.into_iter().next().map(|p| p.name);
+        };
+
+        for peer in &candidates {
+            let allowed_ips = resolve_peer_ips(&peer.host, peer.port).await;
+            if allowed_ips.contains(&remote_ip) {
+                return Some(peer.name.clone());
             }
         }
-        false
+
+        if !candidates.is_empty() {
+            tracing::warn!(
+                claimed_peer = %incoming_name,
+                %remote_ip,
+                "Rejecting Control total peer identity: remote IP does not match configured peer host"
+            );
+        }
+        None
     }
 
-    fn is_conn_mutual_full_control(&self, conn_id: u64) -> bool {
-        let (peer_name, remote_fc) = {
-            let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            match conns.get(&conn_id) {
-                Some(c) => (c.peer_name.clone(), c.remote_full_control),
-                None => return false,
-            }
-        };
-        let Some(name) = peer_name else {
-            return false;
-        };
-        let local_fc = self.local_full_control_for_peer_name(&name);
-        is_mutual_full_control(local_fc, remote_fc)
-    }
-
-    fn sync_inbound_full_control(&self) {
-        let conn_peers: Vec<(u64, String, bool)> = {
+    async fn reverify_inbound_connections(&self) {
+        let snapshot: Vec<(u64, String, Option<IpAddr>)> = {
             self.connections
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1002,16 +1087,65 @@ impl TeamHub {
                 .filter_map(|(&cid, c)| {
                     c.peer_name
                         .as_ref()
-                        .map(|n| (cid, n.clone(), c.remote_full_control))
+                        .map(|n| (cid, n.clone(), c.remote_ip))
                 })
+                .collect()
+        };
+
+        for (cid, name, remote_ip) in snapshot {
+            let verified = self.verify_peer_for_connection(&name, remote_ip).await;
+            let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = conns.get_mut(&cid) {
+                if entry.peer_name.as_deref() == Some(name.as_str()) {
+                    entry.verified_peer = verified;
+                }
+            }
+        }
+    }
+
+    /// Resolves whether THIS machine enabled `full_control` for a verified `PeerConfig.name`.
+    fn local_full_control_for_verified_peer(&self, verified_peer: &str) -> bool {
+        let cfg = self.config_snapshot();
+        cfg.peers
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(verified_peer))
+            .is_some_and(|p| p.full_control)
+    }
+
+    fn is_conn_mutual_full_control(&self, conn_id: u64) -> bool {
+        let (verified_peer, remote_fc) = {
+            let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+            match conns.get(&conn_id) {
+                Some(c) => (c.verified_peer.clone(), c.remote_full_control),
+                None => return false,
+            }
+        };
+        let Some(name) = verified_peer else {
+            return false;
+        };
+        let local_fc = self.local_full_control_for_verified_peer(&name);
+        is_mutual_full_control(local_fc, remote_fc)
+    }
+
+    fn sync_inbound_full_control(&self) {
+        let conn_peers: Vec<(u64, Option<String>, bool)> = {
+            self.connections
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(_, c)| c.peer_name.is_some())
+                .map(|(&cid, c)| (cid, c.verified_peer.clone(), c.remote_full_control))
                 .collect()
         };
 
         let mut to_notify: Vec<(mpsc::Sender<ServerMsg>, bool, Option<bool>)> = Vec::new();
         let mut drop_sleeping_conns: Vec<u64> = Vec::new();
 
-        for (cid, name, remote_fc) in conn_peers {
-            let local_fc = self.local_full_control_for_peer_name(&name);
+        for (cid, verified_peer, remote_fc) in conn_peers {
+            let local_fc = verified_peer
+                .as_deref()
+                .map(|n| self.local_full_control_for_verified_peer(n))
+                .unwrap_or(false);
             let mutual = is_mutual_full_control(local_fc, remote_fc);
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = conns.get_mut(&cid) {
@@ -1076,7 +1210,11 @@ impl TeamHub {
         }
     }
 
-    pub(crate) fn register_connection(&self, tx: mpsc::Sender<ServerMsg>) -> u64 {
+    pub(crate) fn register_connection(
+        &self,
+        tx: mpsc::Sender<ServerMsg>,
+        remote_ip: Option<IpAddr>,
+    ) -> u64 {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         self.connections
             .lock()
@@ -1085,7 +1223,9 @@ impl TeamHub {
                 conn_id,
                 ConnectionEntry {
                     tx,
+                    remote_ip: remote_ip.map(canonical_ip),
                     peer_name: None,
+                    verified_peer: None,
                     remote_full_control: false,
                     last_sent_full_control: None,
                     last_sent_include_sleeping: false,
@@ -1118,13 +1258,26 @@ impl TeamHub {
         }
     }
 
-    pub(crate) fn handle_client_hello(
+    pub(crate) async fn handle_client_hello(
         &self,
         conn_id: u64,
         peer_name: String,
         remote_full_control: bool,
     ) {
-        let local_fc = self.local_full_control_for_peer_name(&peer_name);
+        let remote_ip = {
+            let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+            match conns.get(&conn_id) {
+                Some(entry) => entry.remote_ip,
+                None => return,
+            }
+        };
+        let verified_peer = self
+            .verify_peer_for_connection(&peer_name, remote_ip)
+            .await;
+        let local_fc = verified_peer
+            .as_deref()
+            .map(|n| self.local_full_control_for_verified_peer(n))
+            .unwrap_or(false);
         let mutual = is_mutual_full_control(local_fc, remote_full_control);
         let tx = {
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
@@ -1132,6 +1285,7 @@ impl TeamHub {
                 return;
             };
             entry.peer_name = Some(peer_name);
+            entry.verified_peer = verified_peer;
             entry.remote_full_control = remote_full_control;
             entry.last_sent_full_control = Some(local_fc);
             entry.last_sent_include_sleeping = mutual;
@@ -1148,13 +1302,15 @@ impl TeamHub {
     }
 
     pub(crate) fn handle_client_full_control(&self, conn_id: u64, remote_full_control: bool) {
-        let peer_name = {
+        let verified_peer = {
             let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            conns.get(&conn_id).and_then(|c| c.peer_name.clone())
+            conns
+                .get(&conn_id)
+                .and_then(|c| c.verified_peer.clone())
         };
-        let local_fc = peer_name
+        let local_fc = verified_peer
             .as_deref()
-            .map(|n| self.local_full_control_for_peer_name(n))
+            .map(|n| self.local_full_control_for_verified_peer(n))
             .unwrap_or(false);
         let mutual = is_mutual_full_control(local_fc, remote_full_control);
 
@@ -1501,6 +1657,7 @@ impl TeamHub {
     ) {
         let preview = make_message_preview(&text);
         let mut woke_up = false;
+        let mut emitted_queued = false;
 
         if session.status == SessionStatus::Sleeping {
             match self
@@ -1509,6 +1666,8 @@ impl TeamHub {
             {
                 Ok(_) => {
                     woke_up = true;
+                    emitted_queued = true;
+                    self.sync_local_sessions_now();
                     self.emit_local_message(
                         &request_id,
                         None,
@@ -1540,22 +1699,52 @@ impl TeamHub {
                     return;
                 }
             }
+        }
 
-            // Wait until the woken target session is ready for input (same readiness logic as local messaging).
-            let started_wait = Instant::now();
-            loop {
-                if self.shutting_down.load(Ordering::SeqCst) {
-                    let msg = "Velox is shutting down".to_string();
+        // Always verify readiness before writing (covers freshly woken, Starting, and Blocked tabs).
+        let started_wait = Instant::now();
+        loop {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                let msg = "Velox is shutting down".to_string();
+                self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
+                self.notify_requester(Some(conn_id), &request_id, TaskState::Failed, Some(msg));
+                self.emit_tasks_updated();
+                return;
+            }
+            // Re-check mutual full control and shared flag before writing.
+            if !self.is_conn_mutual_full_control(conn_id) {
+                let msg = "Control total was turned off before delivery".to_string();
+                self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
+                self.notify_requester(Some(conn_id), &request_id, TaskState::Failed, Some(msg));
+                self.emit_tasks_updated();
+                self.emit_local_message(
+                    &request_id,
+                    None,
+                    &from_name,
+                    &session.id,
+                    &session.title,
+                    LocalMessageStatus::Failed,
+                    woke_up,
+                    &preview,
+                    true,
+                );
+                return;
+            }
+            let current = self
+                .sessions
+                .list_sessions()
+                .into_iter()
+                .find(|s| s.id == session.id && s.shared);
+            match current {
+                None => {
+                    let msg = "Target session is unavailable or no longer shared".to_string();
                     self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
-                    self.notify_requester(Some(conn_id), &request_id, TaskState::Failed, Some(msg));
-                    self.emit_tasks_updated();
-                    return;
-                }
-                // Re-check mutual full control and shared flag before writing after wake.
-                if !self.is_conn_mutual_full_control(conn_id) {
-                    let msg = "Control total was turned off before delivery".to_string();
-                    self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
-                    self.notify_requester(Some(conn_id), &request_id, TaskState::Failed, Some(msg));
+                    self.notify_requester(
+                        Some(conn_id),
+                        &request_id,
+                        TaskState::Failed,
+                        Some(msg),
+                    );
                     self.emit_tasks_updated();
                     self.emit_local_message(
                         &request_id,
@@ -1564,26 +1753,25 @@ impl TeamHub {
                         &session.id,
                         &session.title,
                         LocalMessageStatus::Failed,
-                        true,
+                        woke_up,
                         &preview,
                         true,
                     );
                     return;
                 }
-                let current = self
-                    .sessions
-                    .list_sessions()
-                    .into_iter()
-                    .find(|s| s.id == session.id && s.shared);
-                match current {
-                    None => {
-                        let msg = "Target session is unavailable or no longer shared".to_string();
-                        self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
+                Some(cur) => match self.check_local_target_readiness(&cur, woke_up) {
+                    TargetReadiness::Ready => break,
+                    TargetReadiness::Gone(reason) => {
+                        self.update_ticket_state(
+                            &request_id,
+                            TaskState::Failed,
+                            Some(reason.clone()),
+                        );
                         self.notify_requester(
                             Some(conn_id),
                             &request_id,
                             TaskState::Failed,
-                            Some(msg),
+                            Some(reason),
                         );
                         self.emit_tasks_updated();
                         self.emit_local_message(
@@ -1593,25 +1781,42 @@ impl TeamHub {
                             &session.id,
                             &session.title,
                             LocalMessageStatus::Failed,
-                            true,
+                            woke_up,
                             &preview,
                             true,
                         );
                         return;
                     }
-                    Some(cur) => match self.check_local_target_readiness(&cur, true) {
-                        TargetReadiness::Ready => break,
-                        TargetReadiness::Gone(reason) => {
+                    TargetReadiness::Wait(reason) => {
+                        if !emitted_queued {
+                            emitted_queued = true;
+                            self.emit_local_message(
+                                &request_id,
+                                None,
+                                &from_name,
+                                &session.id,
+                                &session.title,
+                                LocalMessageStatus::Queued,
+                                woke_up,
+                                &preview,
+                                true,
+                            );
+                        }
+                        if started_wait.elapsed() >= LOCAL_QUEUE_TIMEOUT {
+                            let msg = format!(
+                                "Timed out waiting for \"{}\": {reason}",
+                                session.title
+                            );
                             self.update_ticket_state(
                                 &request_id,
                                 TaskState::Failed,
-                                Some(reason.clone()),
+                                Some(msg.clone()),
                             );
                             self.notify_requester(
                                 Some(conn_id),
                                 &request_id,
                                 TaskState::Failed,
-                                Some(reason),
+                                Some(msg),
                             );
                             self.emit_tasks_updated();
                             self.emit_local_message(
@@ -1621,47 +1826,15 @@ impl TeamHub {
                                 &session.id,
                                 &session.title,
                                 LocalMessageStatus::Failed,
-                                true,
+                                woke_up,
                                 &preview,
                                 true,
                             );
                             return;
                         }
-                        TargetReadiness::Wait(reason) => {
-                            if started_wait.elapsed() >= LOCAL_QUEUE_TIMEOUT {
-                                let msg = format!(
-                                    "Timed out waiting for \"{}\": {reason}",
-                                    session.title
-                                );
-                                self.update_ticket_state(
-                                    &request_id,
-                                    TaskState::Failed,
-                                    Some(msg.clone()),
-                                );
-                                self.notify_requester(
-                                    Some(conn_id),
-                                    &request_id,
-                                    TaskState::Failed,
-                                    Some(msg),
-                                );
-                                self.emit_tasks_updated();
-                                self.emit_local_message(
-                                    &request_id,
-                                    None,
-                                    &from_name,
-                                    &session.id,
-                                    &session.title,
-                                    LocalMessageStatus::Failed,
-                                    true,
-                                    &preview,
-                                    true,
-                                );
-                                return;
-                            }
-                            tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
-                        }
-                    },
-                }
+                        tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
+                    }
+                },
             }
         }
 
@@ -1706,6 +1879,101 @@ impl TeamHub {
             &preview,
             true,
         );
+    }
+
+    async fn drain_remote_input_queue(self: Arc<Self>, session_id: String) {
+        const REMOTE_WAKE_TIMEOUT: Duration = Duration::from_secs(15);
+        const POLL: Duration = Duration::from_millis(50);
+
+        loop {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return;
+            }
+
+            let front_info = {
+                let mut map = self
+                    .remote_input_queues
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let Some(q) = map.get_mut(&session_id) else {
+                    return;
+                };
+                if let Some(front) = q.pending.front() {
+                    Some((front.conn_id, front.enqueued_at))
+                } else {
+                    q.worker_running = false;
+                    map.remove(&session_id);
+                    return;
+                }
+            };
+            let Some((conn_id, enqueued_at)) = front_info else {
+                return;
+            };
+
+            let session = self
+                .sessions
+                .list_sessions()
+                .into_iter()
+                .find(|s| s.id == session_id && s.shared && s.status != SessionStatus::Exited);
+
+            let wait_or_fail: Option<Result<(), String>> = match session {
+                None => Some(Err("Session is unavailable or no longer shared".to_string())),
+                Some(_) if !self.is_conn_mutual_full_control(conn_id) => Some(Err(
+                    "Control total is not active; remote terminal input rejected".to_string(),
+                )),
+                Some(s) if s.status == SessionStatus::Sleeping => Some(Err(
+                    "Session went back to sleep before remote input could be delivered".to_string(),
+                )),
+                Some(_) if self.sessions.is_pty_alive(&session_id) => Some(Ok(())),
+                Some(_) => {
+                    if enqueued_at.elapsed() >= REMOTE_WAKE_TIMEOUT {
+                        Some(Err("Timed out waiting for woken session PTY".to_string()))
+                    } else {
+                        None
+                    }
+                }
+            };
+
+            match wait_or_fail {
+                None => {
+                    tokio::time::sleep(POLL).await;
+                }
+                Some(Ok(())) => {
+                    let popped = {
+                        let mut map = self
+                            .remote_input_queues
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        map.get_mut(&session_id).and_then(|q| q.pending.pop_front())
+                    };
+                    if let Some(item) = popped {
+                        if !self.is_conn_mutual_full_control(item.conn_id) {
+                            let _ = item.tx.try_send(ServerMsg::Error {
+                                message: "Control total is not active; remote terminal input rejected".to_string(),
+                            });
+                            continue;
+                        }
+                        if let Err(err) = self.sessions.write_pty_bytes(&session_id, &item.bytes) {
+                            let _ = item.tx.try_send(ServerMsg::Error {
+                                message: format!("Failed to write terminal input: {err}"),
+                            });
+                        }
+                    }
+                }
+                Some(Err(err_msg)) => {
+                    let popped = {
+                        let mut map = self
+                            .remote_input_queues
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        map.get_mut(&session_id).and_then(|q| q.pending.pop_front())
+                    };
+                    if let Some(item) = popped {
+                        let _ = item.tx.try_send(ServerMsg::Error { message: err_msg });
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn handle_terminal_input(
@@ -1767,6 +2035,52 @@ impl TeamHub {
                 });
                 return;
             }
+            if let Some(hub) = self.self_weak.upgrade() {
+                hub.sync_local_sessions_now();
+            }
+        }
+
+        let has_pending_queue = {
+            let queues = self
+                .remote_input_queues
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            queues
+                .get(&session.id)
+                .is_some_and(|q| !q.pending.is_empty() || q.worker_running)
+        };
+
+        // If the session is waking/starting asynchronously (PTY not alive yet) or earlier wake
+        // keystrokes are still draining, buffer in FIFO order until the PTY comes alive.
+        if has_pending_queue || !self.sessions.is_pty_alive(&session.id) {
+            let should_spawn = {
+                let mut queues = self
+                    .remote_input_queues
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let q = queues.entry(session.id.clone()).or_default();
+                q.pending.push_back(QueuedRemoteInput {
+                    conn_id,
+                    tx,
+                    bytes,
+                    enqueued_at: Instant::now(),
+                });
+                if !q.worker_running {
+                    q.worker_running = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_spawn {
+                if let Some(hub) = self.self_weak.upgrade() {
+                    let sid = session.id;
+                    spawn_on_runtime(async move {
+                        hub.drain_remote_input_queue(sid).await;
+                    });
+                }
+            }
+            return;
         }
 
         // Under mutual full control, raw keyboard bytes (including Ctrl+C, arrows, ESC, Enter)
@@ -2179,6 +2493,19 @@ impl TeamHub {
         kind: AgentKind,
         text: &str,
     ) -> Result<(), String> {
+        let prompt_lock = {
+            let mut locks = self
+                .pty_prompt_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            Arc::clone(
+                locks
+                    .entry(session_id.to_string())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _guard = prompt_lock.lock().await;
+
         let chunks = build_task_input(kind, text);
         for (i, chunk) in chunks.iter().enumerate() {
             if i > 0 {
@@ -2503,6 +2830,9 @@ impl TeamHub {
                 .sessions
                 .wake_session(&target.id, DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS)?;
             woke_up = true;
+            if let Some(hub) = self.self_weak.upgrade() {
+                hub.sync_local_sessions_now();
+            }
             woken
         } else {
             target.clone()
@@ -2792,7 +3122,7 @@ impl TeamApi for TeamHub {
             .read()
             .unwrap_or_else(|e| e.into_inner());
 
-        let conn_snapshot: Vec<(String, bool)> = {
+        let conn_snapshot: Vec<(String, Option<String>, bool)> = {
             self.connections
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2800,7 +3130,7 @@ impl TeamApi for TeamHub {
                 .filter_map(|c| {
                     c.peer_name
                         .as_ref()
-                        .map(|n| (n.clone(), c.remote_full_control))
+                        .map(|n| (n.clone(), c.verified_peer.clone(), c.remote_full_control))
                 })
                 .collect()
         };
@@ -2820,12 +3150,10 @@ impl TeamApi for TeamHub {
             .iter()
             .map(|p| {
                 let st = peer_states.get(&p.name).cloned().unwrap_or_default();
-                let inbound_remote_fc = conn_snapshot.iter().any(|(cname, rfc)| {
-                    *rfc && (cname.eq_ignore_ascii_case(&p.name)
-                        || st
-                            .display_name
-                            .as_deref()
-                            .is_some_and(|dn| dn.eq_ignore_ascii_case(cname)))
+                let inbound_remote_fc = conn_snapshot.iter().any(|(_, verified, rfc)| {
+                    *rfc && verified
+                        .as_deref()
+                        .is_some_and(|vn| vn.eq_ignore_ascii_case(&p.name))
                 });
                 let remote_full_control = if st.online {
                     st.remote_full_control
@@ -2853,45 +3181,28 @@ impl TeamApi for TeamHub {
             })
             .collect();
 
+        // Always read live local sessions (joined with cached summaries) so newly created or woken
+        // tabs are immediately visible to `team_read_session`, `velox read`, and `team_send_task`.
         let local_sessions = {
-            let cached = self
-                .local_sessions
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
-            if !cached.is_empty() {
-                cached.clone()
-            } else {
-                drop(cached);
-                self.sessions
-                    .list_sessions()
-                    .into_iter()
-                    .filter(|s| is_live_status(s.status))
-                    .map(|s| {
-                        let (cols, rows) = self
-                            .sessions
-                            .pty_size(&s.id)
-                            .unwrap_or((DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS));
-                        LocalSessionInfo {
-                            info: RemoteSessionInfo {
-                                id: s.id,
-                                title: s.title,
-                                agent_kind: s.agent_kind,
-                                active_agent: s.active_agent,
-                                status: s.status,
-                                folder: cwd_basename(&s.cwd),
-                                last_active_at: s.last_active_at,
-                                summary: None,
-                                cols,
-                                rows,
-                            },
-                            shared: s.shared,
-                        }
-                    })
-                    .collect()
-            }
+            let cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let cached_summaries: HashMap<String, Option<String>> = cache
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.summary.clone()))
+                .collect();
+            drop(cache);
+
+            self.sessions
+                .list_sessions()
+                .into_iter()
+                .filter(|s| is_live_status(s.status))
+                .map(|s| {
+                    let summary = cached_summaries.get(&s.id).cloned().flatten();
+                    self.session_info_from_record(s, summary)
+                })
+                .collect()
         };
 
-        let watchers: Vec<String> = conn_snapshot.into_iter().map(|(n, _)| n).collect();
+        let watchers: Vec<String> = conn_snapshot.into_iter().map(|(n, _, _)| n).collect();
 
         TeamSnapshot {
             enabled: cfg.enabled,
@@ -3263,10 +3574,11 @@ mod render_tests {
             cfg.clone(),
         );
         let (tx, mut rx) = mpsc::channel::<ServerMsg>(32);
-        let conn_id = hub.register_connection(tx);
+        let conn_id = hub.register_connection(tx, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
 
         // (local=false, remote=false) -> inactive
-        hub.handle_client_hello(conn_id, "Benjamin".to_string(), false);
+        hub.handle_client_hello(conn_id, "Benjamin".to_string(), false)
+            .await;
         assert!(!hub.is_conn_mutual_full_control(conn_id));
         assert_eq!(rx.try_recv().ok(), Some(ServerMsg::FullControl { enabled: false }));
         assert!(hub.snapshot().full_control_peers.is_empty());
@@ -3312,6 +3624,300 @@ mod render_tests {
         assert_eq!(rx.try_recv().ok(), Some(ServerMsg::FullControl { enabled: false }));
         assert!(hub.snapshot().full_control_peers.is_empty());
 
+        hub.unregister_connection(conn_id);
+    }
+
+    #[tokio::test]
+    async fn spoofed_peer_name_from_wrong_ip_cannot_activate_full_control() {
+        let cfg = TeamConfig {
+            enabled: true,
+            display_name: "Rodolfo".to_string(),
+            listen_port: 0,
+            bind_host: "127.0.0.1".to_string(),
+            token: "shared-team-token".to_string(),
+            auto_approve_local: false,
+            peers: vec![
+                PeerConfig {
+                    name: "TrustedPeer".to_string(),
+                    host: "100.64.0.10".to_string(),
+                    port: 43220,
+                    full_control: true,
+                },
+                PeerConfig {
+                    name: "UntrustedPeer".to_string(),
+                    host: "100.64.0.20".to_string(),
+                    port: 43220,
+                    full_control: false,
+                },
+            ],
+        };
+
+        let hub = TeamHub::new_with_backends(
+            Arc::new(FixtureSessions(Vec::new())),
+            None,
+            cfg,
+        );
+
+        // UntrustedPeer connects from 100.64.0.20 claiming to be "TrustedPeer" with full_control=true.
+        let (tx, mut rx) = mpsc::channel::<ServerMsg>(32);
+        let spoof_conn = hub.register_connection(tx, Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 20))));
+        hub.handle_client_hello(spoof_conn, "TrustedPeer".to_string(), true)
+            .await;
+
+        assert!(
+            !hub.is_conn_mutual_full_control(spoof_conn),
+            "spoofed peerName from mismatched IP must NEVER gain Control total"
+        );
+        assert_eq!(
+            rx.try_recv().ok(),
+            Some(ServerMsg::FullControl { enabled: false })
+        );
+        assert!(hub.snapshot().full_control_peers.is_empty());
+
+        // Real TrustedPeer connecting from 100.64.0.10 MUST succeed.
+        let (tx2, mut rx2) = mpsc::channel::<ServerMsg>(32);
+        let legit_conn = hub.register_connection(tx2, Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10))));
+        hub.handle_client_hello(legit_conn, "TrustedPeer".to_string(), true)
+            .await;
+
+        assert!(hub.is_conn_mutual_full_control(legit_conn));
+        assert_eq!(
+            rx2.try_recv().ok(),
+            Some(ServerMsg::FullControl { enabled: true })
+        );
+        assert_eq!(
+            hub.snapshot().full_control_peers,
+            vec!["TrustedPeer".to_string()]
+        );
+
+        hub.unregister_connection(spoof_conn);
+        hub.unregister_connection(legit_conn);
+    }
+
+    #[tokio::test]
+    async fn concurrent_write_prompt_to_pty_is_serialized_per_session() {
+        struct RecordingSessions {
+            chunks: Mutex<Vec<Vec<u8>>>,
+        }
+        impl LocalSessions for RecordingSessions {
+            fn list_sessions(&self) -> Vec<SessionRecord> {
+                Vec::new()
+            }
+            fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
+                Some((100, 30))
+            }
+            fn get_scrollback_with_pos(&self, _: &str) -> (Vec<u8>, StreamPos) {
+                (Vec::new(), StreamPos { generation: 1, end_offset: 0 })
+            }
+            fn write_pty_bytes(&self, _: &str, data: &[u8]) -> VeloxResult<()> {
+                self.chunks.lock().unwrap().push(data.to_vec());
+                Ok(())
+            }
+            fn is_pty_alive(&self, _: &str) -> bool {
+                true
+            }
+            fn wake_session(&self, id: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+                Err(VeloxError::SessionNotFound(id.to_string()))
+            }
+        }
+
+        let rec = Arc::new(RecordingSessions {
+            chunks: Mutex::new(Vec::new()),
+        });
+        let hub = TeamHub::new_with_backends(rec.clone(), None, TeamConfig::default());
+
+        let (r1, r2) = tokio::join!(
+            hub.write_prompt_to_pty("s1", AgentKind::Claude, "FIRST_MSG"),
+            hub.write_prompt_to_pty("s1", AgentKind::Claude, "SECOND_MSG")
+        );
+        assert!(r1.is_ok() && r2.is_ok());
+
+        let chunks = rec.chunks.lock().unwrap();
+        // Each Claude prompt is 2 chunks: bracketed-paste text followed by "\r".
+        // Serialized execution must produce [textA, "\r", textB, "\r"], NEVER [textA, textB, "\r", "\r"].
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks[1], b"\r");
+        assert_eq!(chunks[3], b"\r");
+    }
+
+    #[tokio::test]
+    async fn respond_task_concurrent_accept_delivers_only_once() {
+        struct LiveSessions {
+            session: SessionRecord,
+            writes: Mutex<Vec<Vec<u8>>>,
+        }
+        impl LocalSessions for LiveSessions {
+            fn list_sessions(&self) -> Vec<SessionRecord> {
+                vec![self.session.clone()]
+            }
+            fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
+                Some((100, 30))
+            }
+            fn get_scrollback_with_pos(&self, _: &str) -> (Vec<u8>, StreamPos) {
+                (Vec::new(), StreamPos { generation: 1, end_offset: 0 })
+            }
+            fn write_pty_bytes(&self, _: &str, data: &[u8]) -> VeloxResult<()> {
+                self.writes.lock().unwrap().push(data.to_vec());
+                Ok(())
+            }
+            fn is_pty_alive(&self, _: &str) -> bool {
+                true
+            }
+            fn wake_session(&self, id: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+                Err(VeloxError::SessionNotFound(id.to_string()))
+            }
+        }
+
+        let live = Arc::new(LiveSessions {
+            session: SessionRecord {
+                id: "s-live".to_string(),
+                title: "Live".to_string(),
+                agent_kind: AgentKind::Claude,
+                active_agent: Some(AgentKind::Claude),
+                preset_id: "claude".to_string(),
+                profile: None,
+                cwd: ".".to_string(),
+                status: SessionStatus::Running,
+                agent_session_id: None,
+                previous_agent_session_ids: Vec::new(),
+                wake_as_shell: false,
+                pid: Some(1234),
+                memory_mb: 100.0,
+                created_at: Utc::now().to_rfc3339(),
+                last_active_at: Utc::now().to_rfc3339(),
+                exit_code: None,
+                shared: true,
+            },
+            writes: Mutex::new(Vec::new()),
+        });
+        let hub = TeamHub::new_with_backends(live.clone(), None, TeamConfig::default());
+        let ticket = hub
+            .send_task(SendTaskRequest {
+                peer: None,
+                session_id: "s-live".to_string(),
+                text: "RUN_ONCE".to_string(),
+                from_session: None,
+            })
+            .await
+            .expect("create pending task");
+
+        let (r1, r2) = tokio::join!(
+            hub.respond_task(&ticket.request_id, true),
+            hub.respond_task(&ticket.request_id, true)
+        );
+        assert!(
+            r1.is_ok() ^ r2.is_ok(),
+            "exactly one concurrent accept must succeed; got r1={r1:?}, r2={r2:?}"
+        );
+        // Only one delivery (2 chunks: bracketed paste + '\r')
+        assert_eq!(live.writes.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn remote_input_on_sleeping_session_waits_for_async_wake_in_order() {
+        struct AsyncWakeSessions {
+            status: Mutex<SessionStatus>,
+            alive: AtomicBool,
+            writes: Mutex<Vec<Vec<u8>>>,
+        }
+        impl LocalSessions for AsyncWakeSessions {
+            fn list_sessions(&self) -> Vec<SessionRecord> {
+                vec![SessionRecord {
+                    id: "s-sleep".to_string(),
+                    title: "Sleep".to_string(),
+                    agent_kind: AgentKind::Shell,
+                    active_agent: None,
+                    preset_id: "shell".to_string(),
+                    profile: None,
+                    cwd: ".".to_string(),
+                    status: *self.status.lock().unwrap(),
+                    agent_session_id: None,
+                    previous_agent_session_ids: Vec::new(),
+                    wake_as_shell: true,
+                    pid: None,
+                    memory_mb: 0.0,
+                    created_at: Utc::now().to_rfc3339(),
+                    last_active_at: Utc::now().to_rfc3339(),
+                    exit_code: None,
+                    shared: true,
+                }]
+            }
+            fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
+                Some((100, 30))
+            }
+            fn get_scrollback_with_pos(&self, _: &str) -> (Vec<u8>, StreamPos) {
+                (Vec::new(), StreamPos { generation: 1, end_offset: 0 })
+            }
+            fn write_pty_bytes(&self, _: &str, data: &[u8]) -> VeloxResult<()> {
+                if !self.alive.load(Ordering::SeqCst) {
+                    return Err(VeloxError::Pty("Session not found".to_string()));
+                }
+                self.writes.lock().unwrap().push(data.to_vec());
+                Ok(())
+            }
+            fn is_pty_alive(&self, _: &str) -> bool {
+                self.alive.load(Ordering::SeqCst)
+            }
+            fn wake_session(&self, _: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+                // Simulate async ConPTY startup: transition to Starting while PTY is not alive yet.
+                *self.status.lock().unwrap() = SessionStatus::Starting;
+                Ok(self.list_sessions().pop().unwrap())
+            }
+        }
+
+        let cfg = TeamConfig {
+            enabled: true,
+            display_name: "Host".to_string(),
+            listen_port: 0,
+            bind_host: "127.0.0.1".to_string(),
+            token: "tok".to_string(),
+            auto_approve_local: false,
+            peers: vec![PeerConfig {
+                name: "Benja".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 43220,
+                full_control: true,
+            }],
+        };
+        let sess = Arc::new(AsyncWakeSessions {
+            status: Mutex::new(SessionStatus::Sleeping),
+            alive: AtomicBool::new(false),
+            writes: Mutex::new(Vec::new()),
+        });
+        let hub = TeamHub::new_with_backends(sess.clone(), None, cfg);
+        let (tx, mut rx) = mpsc::channel::<ServerMsg>(32);
+        let conn_id = hub.register_connection(tx, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        hub.handle_client_hello(conn_id, "Benja".to_string(), true)
+            .await;
+        while rx.try_recv().is_ok() {}
+
+        // Send 3 keystrokes while the session is Sleeping / async Starting
+        hub.handle_terminal_input(conn_id, "s-sleep".to_string(), BASE64.encode(b"h"));
+        hub.handle_terminal_input(conn_id, "s-sleep".to_string(), BASE64.encode(b"i"));
+        hub.handle_terminal_input(conn_id, "s-sleep".to_string(), BASE64.encode(b"\r"));
+
+        // PTY comes alive 120 ms later
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        *sess.status.lock().unwrap() = SessionStatus::Running;
+        sess.alive.store(true, Ordering::SeqCst);
+
+        // Wait for queued keystrokes to flush in strict FIFO order with no ServerMsg::Error
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if sess.writes.lock().unwrap().len() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let combined: Vec<u8> = sess.writes.lock().unwrap().concat();
+        assert_eq!(combined, b"hi\r");
+        while let Ok(msg) = rx.try_recv() {
+            assert!(
+                !matches!(msg, ServerMsg::Error { .. }),
+                "waking remote input must not emit ServerMsg::Error, got {msg:?}"
+            );
+        }
         hub.unregister_connection(conn_id);
     }
 }

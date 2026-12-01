@@ -79,6 +79,7 @@ fn velox_config_toml_roundtrip_preserves_memory_defaults() {
     assert_eq!(decoded.scrollback_bytes, 2 * 1024 * 1024);
     assert_eq!(decoded.auto_hibernate_minutes, 20);
     assert!(decoded.lazy_restore_on_startup);
+    assert!(decoded.completion_sound);
     assert!(decoded.mcp_gateway_enabled);
     assert_eq!(decoded.mcp_gateway_port, 43111);
 }

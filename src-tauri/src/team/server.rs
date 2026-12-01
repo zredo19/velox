@@ -4,7 +4,7 @@ use crate::team::hub::TeamHub;
 use crate::team::protocol::{ClientMsg, ServerMsg, PROTOCOL_VERSION, WS_PATH};
 use crate::team::tailscale::detect_tailscale_ipv4;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -116,12 +116,15 @@ pub fn spawn_server(hub: Arc<TeamHub>, mut shutdown_rx: oneshot::Receiver<()>) -
                     conn_shutdown_rx,
                 });
 
-            let serve_res = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = shutdown_rx.await;
-                    let _ = conn_shutdown_tx.send(true);
-                })
-                .await;
+            let serve_res = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+                let _ = conn_shutdown_tx.send(true);
+            })
+            .await;
 
             if let Err(err) = serve_res {
                 tracing::warn!(%err, "Team WebSocket server exited with error");
@@ -140,6 +143,7 @@ struct ServerState {
 }
 
 async fn ws_handler(
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     State(state): State<ServerState>,
     ws: WebSocketUpgrade,
@@ -151,9 +155,10 @@ async fn ws_handler(
 
     let hub = state.hub;
     let shutdown_rx = state.conn_shutdown_rx;
+    let remote_ip = remote_addr.ip();
     ws.max_frame_size(MAX_CLIENT_FRAME_BYTES)
         .max_message_size(MAX_CLIENT_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, hub, shutdown_rx))
+        .on_upgrade(move |socket| handle_socket(socket, hub, shutdown_rx, remote_ip))
 }
 
 fn verify_bearer(headers: &HeaderMap, expected: &str) -> bool {
@@ -186,10 +191,11 @@ async fn handle_socket(
     socket: WebSocket,
     hub: Arc<TeamHub>,
     mut shutdown_rx: watch::Receiver<bool>,
+    remote_ip: IpAddr,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (tx, mut rx) = mpsc::channel::<ServerMsg>(CONN_CHANNEL_CAPACITY);
-    let conn_id = hub.register_connection(tx.clone());
+    let conn_id = hub.register_connection(tx.clone(), Some(remote_ip));
 
     let _ = tx.try_send(ServerMsg::Hello {
         protocol: PROTOCOL_VERSION,
@@ -290,7 +296,8 @@ async fn handle_socket(
                             });
                             break;
                         }
-                        hub.handle_client_hello(conn_id, peer_name, full_control);
+                        hub.handle_client_hello(conn_id, peer_name, full_control)
+                            .await;
                     }
                     Ok(ClientMsg::FullControl { enabled }) => {
                         hub.handle_client_full_control(conn_id, enabled);

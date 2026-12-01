@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_CAPTURED_STDERR_BYTES: usize = 64 * 1024;
 const STAGED_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -225,18 +226,47 @@ pub async fn upload(target: &SshTarget, extension: &str, data: &[u8]) -> VeloxRe
         .stdin
         .take()
         .ok_or_else(|| VeloxError::Pty("ssh upload has no stdin".into()))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| VeloxError::Pty("ssh upload has no stderr".into()))?;
 
     let transfer = async move {
-        // If ssh dies early the write fails; its stderr below explains why.
-        let written = stdin.write_all(data).await;
-        drop(stdin);
-        let output = child.wait_with_output().await?;
-        if output.status.success() {
+        // Drain stderr concurrently with writing stdin so verbose ssh output (>4 KiB on
+        // Windows pipes) cannot deadlock against a large image upload.
+        let write_fut = async {
+            let res = stdin.write_all(data).await;
+            let _ = stdin.shutdown().await;
+            drop(stdin);
+            res
+        };
+        let stderr_fut = async {
+            let mut captured = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stderr.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if captured.len() + n > MAX_CAPTURED_STDERR_BYTES {
+                            let keep_tail = MAX_CAPTURED_STDERR_BYTES.saturating_sub(n);
+                            let drop_count = captured.len().saturating_sub(keep_tail);
+                            captured.drain(..drop_count);
+                        }
+                        captured.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+            captured
+        };
+
+        let (written, stderr_bytes) = tokio::join!(write_fut, stderr_fut);
+        let status = child.wait().await?;
+        if status.success() {
             written?;
             return Ok(());
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = stderr
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes);
+        let reason = stderr_text
             .lines()
             .last()
             .unwrap_or("ssh failed")

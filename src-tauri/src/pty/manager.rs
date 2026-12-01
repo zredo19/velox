@@ -6,8 +6,11 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtyPair, PtySiz
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+const WRITER_QUEUE_CAPACITY: usize = 1024;
 
 /// Position of an output chunk in a PTY's byte stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,13 +27,34 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 pub type ExitCallback = Arc<dyn Fn(&str, Option<i32>) + Send + Sync>;
 
 struct SessionData {
-    master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    writer_tx: Option<SyncSender<Vec<u8>>>,
+    writer_closed: Arc<AtomicBool>,
     scrollback: Arc<Mutex<RingScrollback>>,
     generation: u64,
     job: Option<ProcessJobObject>,
     pid: Option<u32>,
     alive: Arc<AtomicBool>,
+}
+
+fn teardown_session(session_id: &str, mut session: SessionData) {
+    session.alive.store(false, Ordering::SeqCst);
+    session.writer_closed.store(true, Ordering::SeqCst);
+    // Close the writer channel first so the dedicated writer thread exits promptly.
+    drop(session.writer_tx.take());
+    // Terminate job object (kills entire process tree on Windows and unblocks any stuck pipe write).
+    if let Some(job) = session.job.take() {
+        if let Err(e) = job.terminate() {
+            tracing::warn!(session_id, %e, "Failed to terminate job object");
+        }
+    }
+    // Drop master handle outside the global sessions lock so the reader thread drains cleanly.
+    let master_opt = session
+        .master
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    drop(master_opt);
 }
 
 /// Manages active ConPTY terminals via `portable-pty`.
@@ -60,6 +84,20 @@ impl PtyManager {
         on_output: OutputCallback,
         on_exit: ExitCallback,
     ) -> VeloxResult<u32> {
+        self.spawn_with_generation(session_id, spec, cols, rows, on_output, on_exit)
+            .map(|(pid, _)| pid)
+    }
+
+    /// Spawns a new PTY session and returns `(pid, generation)`.
+    pub fn spawn_with_generation(
+        &self,
+        session_id: &str,
+        spec: &AgentSpawnSpec,
+        cols: u16,
+        rows: u16,
+        on_output: OutputCallback,
+        on_exit: ExitCallback,
+    ) -> VeloxResult<(u32, u64)> {
         let pty_system = native_pty_system();
 
         let size = PtySize {
@@ -157,14 +195,41 @@ impl PtyManager {
                 crate::domain::error::VeloxError::Pty(format!("spawn reader thread failed: {e}"))
             })?;
 
-        // Store writer and master for later operations BEFORE spawning waiter thread
-        let writer = pair.master.take_writer().map_err(|e| {
+        // Dedicated FIFO writer thread per session: preserves strict keystroke ordering without
+        // ever holding the global PtyManager lock or blocking the UI thread on a full ConPTY pipe.
+        let mut writer = pair.master.take_writer().map_err(|e| {
             crate::domain::error::VeloxError::Pty(format!("take_writer failed: {e}"))
         })?;
+        let (writer_tx, writer_rx) = mpsc::sync_channel::<Vec<u8>>(WRITER_QUEUE_CAPACITY);
+        let writer_closed = Arc::new(AtomicBool::new(false));
+        let writer_closed_thread = Arc::clone(&writer_closed);
+        let session_id_writer = session_id.to_string();
+
+        thread::Builder::new()
+            .name(format!("pty-writer-{}", session_id))
+            .spawn(move || {
+                while let Ok(chunk) = writer_rx.recv() {
+                    if let Err(err) = writer.write_all(&chunk).and_then(|()| writer.flush()) {
+                        tracing::debug!(
+                            session_id = %session_id_writer,
+                            %err,
+                            "PTY writer stopped on write error"
+                        );
+                        break;
+                    }
+                }
+                writer_closed_thread.store(true, Ordering::SeqCst);
+            })
+            .map_err(|e| {
+                crate::domain::error::VeloxError::Pty(format!("spawn writer thread failed: {e}"))
+            })?;
+
+        let master_arc = Arc::new(Mutex::new(Some(pair.master)));
 
         let session_data = SessionData {
-            master: Some(pair.master),
-            writer: Some(writer),
+            master: Arc::clone(&master_arc),
+            writer_tx: Some(writer_tx),
+            writer_closed,
             scrollback,
             generation,
             job,
@@ -172,10 +237,15 @@ impl PtyManager {
             alive: alive.clone(),
         };
 
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string(), session_data);
+        let replaced = {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(session_id.to_string(), session_data)
+        };
+        if let Some(old_session) = replaced {
+            teardown_session(session_id, old_session);
+        }
 
         // Wait on child exit separately: on Windows ConPTY, reader EOF does not fire until
         // master (HPCON) is closed via ClosePseudoConsole, so waiter drops master after exit.
@@ -186,19 +256,23 @@ impl PtyManager {
             .spawn(move || {
                 let exit_code = child.wait().ok().map(|s| s.exit_code() as i32);
 
-                let (writer_opt, master_opt, is_current_spawn) = {
+                let (writer_tx_opt, master_arc_opt, is_current_spawn) = {
                     let mut guard = sessions_waiter.lock().unwrap_or_else(|e| e.into_inner());
                     match guard.get_mut(&session_id_waiter) {
                         Some(s) if Arc::ptr_eq(&s.alive, &alive) => {
                             s.alive.store(false, Ordering::SeqCst);
-                            (s.writer.take(), s.master.take(), true)
+                            s.writer_closed.store(true, Ordering::SeqCst);
+                            (s.writer_tx.take(), Some(Arc::clone(&s.master)), true)
                         }
                         _ => (None, None, false),
                     }
                 };
                 // Drop handles outside lock while reader thread is still draining ConPTY output.
-                drop(writer_opt);
-                drop(master_opt);
+                drop(writer_tx_opt);
+                if let Some(m) = master_arc_opt {
+                    let master_opt = m.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    drop(master_opt);
+                }
 
                 let _ = reader_handle.join();
                 alive.store(false, Ordering::SeqCst);
@@ -210,54 +284,72 @@ impl PtyManager {
                 crate::domain::error::VeloxError::Pty(format!("spawn waiter thread failed: {e}"))
             })?;
 
-        Ok(pid)
+        Ok((pid, generation))
     }
 
-    /// Writes data to the PTY session.
+    /// Enqueues bytes onto the session's FIFO ConPTY writer without holding the global lock
+    /// across blocking pipe I/O.
     pub fn write(&self, session_id: &str, data: &[u8]) -> VeloxResult<()> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(session) = sessions.get_mut(session_id) {
-            let writer = session.writer.as_mut().ok_or_else(|| {
-                crate::domain::error::VeloxError::Pty(format!(
-                    "Session already exited: {session_id}"
-                ))
-            })?;
-            writer
-                .write_all(data)
-                .and_then(|()| writer.flush())
-                .map_err(|e| crate::domain::error::VeloxError::Pty(format!("write failed: {e}")))?;
-            Ok(())
-        } else {
-            Err(crate::domain::error::VeloxError::Pty(format!(
-                "Session not found: {session_id}"
-            )))
+        let (tx, closed) = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(session) = sessions.get(session_id) {
+                let tx = session.writer_tx.clone().ok_or_else(|| {
+                    crate::domain::error::VeloxError::Pty(format!(
+                        "Session already exited: {session_id}"
+                    ))
+                })?;
+                (tx, Arc::clone(&session.writer_closed))
+            } else {
+                return Err(crate::domain::error::VeloxError::Pty(format!(
+                    "Session not found: {session_id}"
+                )));
+            }
+        };
+
+        if closed.load(Ordering::SeqCst) {
+            return Err(crate::domain::error::VeloxError::Pty(format!(
+                "Session already exited: {session_id}"
+            )));
+        }
+
+        match tx.try_send(data.to_vec()) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(crate::domain::error::VeloxError::Pty(format!(
+                "PTY input queue full for session: {session_id}"
+            ))),
+            Err(TrySendError::Disconnected(_)) => Err(crate::domain::error::VeloxError::Pty(
+                format!("Session already exited: {session_id}"),
+            )),
         }
     }
 
-    /// Resizes the PTY session.
+    /// Resizes the PTY session outside the global `sessions` lock.
     pub fn resize(&self, session_id: &str, cols: u16, rows: u16) -> VeloxResult<()> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(session) = sessions.get_mut(session_id) {
-            let master = session.master.as_ref().ok_or_else(|| {
-                crate::domain::error::VeloxError::Pty(format!(
-                    "Session already exited: {session_id}"
-                ))
-            })?;
-            let size = PtySize {
-                rows: rows.max(2),
-                cols: cols.max(10),
-                pixel_width: 0,
-                pixel_height: 0,
-            };
-            master.resize(size).map_err(|e| {
-                crate::domain::error::VeloxError::Pty(format!("resize failed: {e}"))
-            })?;
-            Ok(())
-        } else {
-            Err(crate::domain::error::VeloxError::Pty(format!(
-                "Session not found: {session_id}"
-            )))
-        }
+        let master_arc = {
+            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions
+                .get(session_id)
+                .map(|s| Arc::clone(&s.master))
+                .ok_or_else(|| {
+                    crate::domain::error::VeloxError::Pty(format!(
+                        "Session not found: {session_id}"
+                    ))
+                })?
+        };
+        let master_guard = master_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let master = master_guard.as_ref().ok_or_else(|| {
+            crate::domain::error::VeloxError::Pty(format!("Session already exited: {session_id}"))
+        })?;
+        let size = PtySize {
+            rows: rows.max(2),
+            cols: cols.max(10),
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        master
+            .resize(size)
+            .map_err(|e| crate::domain::error::VeloxError::Pty(format!("resize failed: {e}")))?;
+        Ok(())
     }
 
     /// Kills a specific PTY session.
@@ -266,16 +358,8 @@ impl PtyManager {
             let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             sessions.remove(session_id)
         };
-        if let Some(mut session) = removed {
-            // Terminate job object (kills entire process tree on Windows)
-            if let Some(job) = session.job.take() {
-                if let Err(e) = job.terminate() {
-                    tracing::warn!(session_id, %e, "Failed to terminate job object");
-                }
-            }
-            // Drop writer and master outside lock so reader drains cleanly
-            drop(session.writer);
-            drop(session.master);
+        if let Some(session) = removed {
+            teardown_session(session_id, session);
             Ok(())
         } else {
             Err(crate::domain::error::VeloxError::Pty(format!(
@@ -284,20 +368,33 @@ impl PtyManager {
         }
     }
 
+    /// Kills a PTY session only if its active generation matches `expected_generation`.
+    pub fn kill_generation(&self, session_id: &str, expected_generation: u64) -> VeloxResult<()> {
+        let removed = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let matches = sessions
+                .get(session_id)
+                .is_some_and(|s| s.generation == expected_generation);
+            if matches {
+                sessions.remove(session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(session) = removed {
+            teardown_session(session_id, session);
+        }
+        Ok(())
+    }
+
     /// Kills all active PTY sessions.
     pub fn kill_all(&self) {
         let drained: Vec<(String, SessionData)> = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             sessions.drain().collect()
         };
-        for (session_id, mut session) in drained {
-            if let Some(job) = session.job.take() {
-                if let Err(e) = job.terminate() {
-                    tracing::warn!(%session_id, %e, "Failed to terminate job object");
-                }
-            }
-            drop(session.writer);
-            drop(session.master);
+        for (session_id, session) in drained {
+            teardown_session(&session_id, session);
         }
     }
 
