@@ -2,20 +2,23 @@
 
 use crate::domain::config::PeerConfig;
 use crate::domain::error::{VeloxError, VeloxResult};
+use crate::pty::scrollback::RingScrollback;
 use crate::team::api::{
     TeamPtyOutputEvent, TeamPtyResizeEvent, TeamPtySnapshotEvent, TeamSessionGoneEvent,
     EVT_TEAM_PTY_OUTPUT, EVT_TEAM_PTY_RESIZE, EVT_TEAM_PTY_SNAPSHOT, EVT_TEAM_SESSION_GONE,
 };
-use crate::team::hub::TeamHub;
+use crate::team::hub::{compact_snapshot_bytes, TeamHub, COMPACT_SNAPSHOT_THRESHOLD_BYTES};
 use crate::team::protocol::{ClientMsg, ServerMsg, PROTOCOL_VERSION, WS_PATH};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio_tungstenite::connect_async;
+use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{header::AUTHORIZATION, HeaderValue};
 use tokio_tungstenite::tungstenite::Message;
@@ -26,6 +29,51 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const OUT_CHANNEL_CAPACITY: usize = 64;
+/// How long a recently viewed remote mirror stays warm after closing its pane so switching back
+/// renders instantly (<1 ms) without a network roundtrip.
+const MIRROR_GRACE_PERIOD: Duration = Duration::from_secs(90);
+/// Per-session cap for the local warm mirror cache; overflows trigger in-place VT100 compaction.
+const MIRROR_CACHE_MAX_BYTES: usize = 128 * 1024;
+/// Maximum number of inactive remote sessions kept warm concurrently per peer.
+const MAX_CACHED_MIRRORS: usize = 6;
+
+struct CachedMirror {
+    generation: u64,
+    end_offset: u64,
+    cols: u16,
+    rows: u16,
+    scrollback: RingScrollback,
+    last_touched: Instant,
+}
+
+#[derive(Default)]
+struct MirrorRegistry {
+    /// Sessions currently displayed by an open `RemoteTerminalPane` (receive live UI events).
+    active_viewers: HashSet<String>,
+    /// Sessions subscribed on the remote server (`active_viewers` + warm grace-period sessions).
+    server_subscribed: HashSet<String>,
+    /// Bounded live mirror state kept warm during viewing and the grace window.
+    cache: HashMap<String, CachedMirror>,
+    /// Delayed unsubscribe handles keyed by session ID with a monotonic token to prevent races.
+    grace_timers: HashMap<String, (u64, JoinHandle<()>)>,
+    next_grace_token: u64,
+}
+
+impl MirrorRegistry {
+    fn clear_warm_state_for_disconnect(&mut self) {
+        for (_, (_, handle)) in self.grace_timers.drain() {
+            handle.abort();
+        }
+        self.cache.clear();
+        self.server_subscribed = self.active_viewers.clone();
+    }
+
+    fn cancel_grace(&mut self, session_id: &str) {
+        if let Some((_, handle)) = self.grace_timers.remove(session_id) {
+            handle.abort();
+        }
+    }
+}
 
 /// Manages the WebSocket connection to a single configured teammate.
 pub struct PeerClient {
@@ -33,7 +81,7 @@ pub struct PeerClient {
     hub: Weak<TeamHub>,
     local_full_control: AtomicBool,
     tx: Mutex<Option<mpsc::Sender<ClientMsg>>>,
-    active_mirrors: Mutex<HashSet<String>>,
+    mirrors: Mutex<MirrorRegistry>,
     pending_reads: Mutex<HashMap<String, oneshot::Sender<Result<String, String>>>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
@@ -54,7 +102,7 @@ impl PeerClient {
             hub: Arc::downgrade(&hub),
             local_full_control: AtomicBool::new(initial_fc),
             tx: Mutex::new(None),
-            active_mirrors: Mutex::new(HashSet::new()),
+            mirrors: Mutex::new(MirrorRegistry::default()),
             pending_reads: Mutex::new(HashMap::new()),
             shutdown_tx: Mutex::new(Some(shutdown_tx)),
             task: tokio::sync::Mutex::new(None),
@@ -71,6 +119,11 @@ impl PeerClient {
     }
 
     pub async fn shutdown(&self) {
+        {
+            let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+            m.active_viewers.clear();
+            m.clear_warm_state_for_disconnect();
+        }
         if let Some(tx) = self
             .shutdown_tx
             .lock()
@@ -89,26 +142,134 @@ impl PeerClient {
     }
 
     pub fn subscribe(&self, session_id: &str) {
-        self.active_mirrors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string());
-        if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let tx_opt = self.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let warm_hit = {
+            let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+            m.cancel_grace(session_id);
+            m.active_viewers.insert(session_id.to_string());
+            if tx_opt.is_some() && m.server_subscribed.contains(session_id) {
+                if let Some(entry) = m.cache.get_mut(session_id) {
+                    entry.last_touched = Instant::now();
+                    Some((
+                        entry.scrollback.snapshot(),
+                        entry.generation,
+                        entry.end_offset,
+                        entry.cols,
+                        entry.rows,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                m.server_subscribed.insert(session_id.to_string());
+                None
+            }
+        };
+
+        if let Some((raw, generation, end_offset, cols, rows)) = warm_hit {
+            if let Some(hub) = self.hub.upgrade() {
+                let compact = compact_snapshot_bytes(&raw, cols, rows);
+                hub.emit_event(
+                    EVT_TEAM_PTY_SNAPSHOT,
+                    &TeamPtySnapshotEvent {
+                        peer: self.peer.name.clone(),
+                        session_id: session_id.to_string(),
+                        generation,
+                        end_offset,
+                        data_b64: BASE64.encode(&compact),
+                        cols,
+                        rows,
+                    },
+                );
+            }
+            return;
+        }
+
+        if let Some(tx) = tx_opt {
             let _ = tx.try_send(ClientMsg::Subscribe {
                 session_id: session_id.to_string(),
             });
         }
     }
 
-    pub fn unsubscribe(&self, session_id: &str) {
-        self.active_mirrors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session_id);
-        if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let _ = tx.try_send(ClientMsg::Unsubscribe {
-                session_id: session_id.to_string(),
+    pub fn unsubscribe(self: &Arc<Self>, session_id: &str) {
+        let evicted = {
+            let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+            m.active_viewers.remove(session_id);
+            if !m.server_subscribed.contains(session_id) {
+                return;
+            }
+            m.cancel_grace(session_id);
+            if let Some(entry) = m.cache.get_mut(session_id) {
+                entry.last_touched = Instant::now();
+            }
+
+            m.next_grace_token = m.next_grace_token.wrapping_add(1);
+            let token = m.next_grace_token;
+            let weak_self = Arc::downgrade(self);
+            let sid = session_id.to_string();
+            let handle = tokio::spawn(async move {
+                tokio::time::sleep(MIRROR_GRACE_PERIOD).await;
+                let Some(client) = weak_self.upgrade() else {
+                    return;
+                };
+                let should_unsub = {
+                    let mut m = client.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                    let is_current = m
+                        .grace_timers
+                        .get(&sid)
+                        .is_some_and(|(tok, _)| *tok == token);
+                    if !is_current {
+                        false
+                    } else {
+                        m.grace_timers.remove(&sid);
+                        if !m.active_viewers.contains(&sid) && m.server_subscribed.remove(&sid) {
+                            m.cache.remove(&sid);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if should_unsub {
+                    if let Some(tx) = client.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        let _ = tx.try_send(ClientMsg::Unsubscribe { session_id: sid });
+                    }
+                }
             });
+            m.grace_timers.insert(session_id.to_string(), (token, handle));
+
+            // Keep inactive warm mirrors bounded per peer; evict the oldest inactive session first.
+            let mut evicted = Vec::new();
+            while m.grace_timers.len() > MAX_CACHED_MIRRORS {
+                let oldest = m
+                    .grace_timers
+                    .keys()
+                    .filter(|id| id.as_str() != session_id && !m.active_viewers.contains(*id))
+                    .min_by_key(|id| {
+                        m.cache
+                            .get(*id)
+                            .map(|c| c.last_touched)
+                            .unwrap_or_else(Instant::now)
+                    })
+                    .cloned();
+                let Some(victim) = oldest else {
+                    break;
+                };
+                m.cancel_grace(&victim);
+                m.server_subscribed.remove(&victim);
+                m.cache.remove(&victim);
+                evicted.push(victim);
+            }
+            evicted
+        };
+
+        if !evicted.is_empty() {
+            if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                for sid in evicted {
+                    let _ = tx.try_send(ClientMsg::Unsubscribe { session_id: sid });
+                }
+            }
         }
     }
 
@@ -256,7 +417,7 @@ impl PeerClient {
 
             let ws_stream = tokio::select! {
                 _ = &mut shutdown_rx => return,
-                res = connect_async(req) => match res {
+                res = connect_async_with_config(req, None, true) => match res {
                     Ok((stream, _)) => stream,
                     Err(err) => {
                         if let Some(hub) = self.hub.upgrade() {
@@ -282,13 +443,11 @@ impl PeerClient {
                 peer_name: display_name.clone(),
                 full_control: self.local_full_control.load(Ordering::SeqCst),
             });
-            let mirrors: Vec<String> = self
-                .active_mirrors
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .cloned()
-                .collect();
+            let mirrors: Vec<String> = {
+                let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                m.server_subscribed = m.active_viewers.clone();
+                m.active_viewers.iter().cloned().collect()
+            };
             for session_id in mirrors {
                 let _ = out_tx.try_send(ClientMsg::Subscribe { session_id });
             }
@@ -359,6 +518,10 @@ impl PeerClient {
             }
 
             *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            {
+                let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                m.clear_warm_state_for_disconnect();
+            }
             self.fail_all_pending_reads(
                 disconnect_reason
                     .as_deref()
@@ -404,22 +567,66 @@ impl PeerClient {
                 session_id,
                 generation,
                 end_offset,
-                data_b64,
+                mut data_b64,
                 cols,
                 rows,
             } => {
-                hub.emit_event(
-                    EVT_TEAM_PTY_SNAPSHOT,
-                    &TeamPtySnapshotEvent {
-                        peer: self.peer.name.clone(),
-                        session_id,
-                        generation,
-                        end_offset,
-                        data_b64,
-                        cols,
-                        rows,
-                    },
-                );
+                // Client-side compaction fallback if an older peer sends a huge raw snapshot.
+                let decoded = if data_b64.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    BASE64.decode(&data_b64).ok()
+                };
+                let cached_bytes = if let Some(raw) = decoded {
+                    if raw.len() > COMPACT_SNAPSHOT_THRESHOLD_BYTES {
+                        let compacted = compact_snapshot_bytes(&raw, cols, rows);
+                        data_b64 = BASE64.encode(&compacted);
+                        Some(compacted)
+                    } else {
+                        Some(raw)
+                    }
+                } else {
+                    None
+                };
+
+                let should_emit = {
+                    let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                    if m.server_subscribed.contains(&session_id) {
+                        if let Some(bytes) = cached_bytes {
+                            let mut scrollback = RingScrollback::new(MIRROR_CACHE_MAX_BYTES);
+                            scrollback.push(&bytes);
+                            m.cache.insert(
+                                session_id.clone(),
+                                CachedMirror {
+                                    generation,
+                                    end_offset,
+                                    cols,
+                                    rows,
+                                    scrollback,
+                                    last_touched: Instant::now(),
+                                },
+                            );
+                        }
+                        m.active_viewers.contains(&session_id)
+                    } else {
+                        false
+                    }
+                };
+
+                if should_emit {
+                    hub.emit_event(
+                        EVT_TEAM_PTY_SNAPSHOT,
+                        &TeamPtySnapshotEvent {
+                            peer: self.peer.name.clone(),
+                            session_id,
+                            generation,
+                            end_offset,
+                            data_b64,
+                            cols,
+                            rows,
+                        },
+                    );
+                }
             }
             ServerMsg::Output {
                 session_id,
@@ -427,37 +634,97 @@ impl PeerClient {
                 end_offset,
                 data_b64,
             } => {
-                hub.emit_event(
-                    EVT_TEAM_PTY_OUTPUT,
-                    &TeamPtyOutputEvent {
-                        peer: self.peer.name.clone(),
-                        session_id,
-                        generation,
-                        end_offset,
-                        data_b64,
-                    },
-                );
+                let should_emit = {
+                    let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = m.cache.get_mut(&session_id) {
+                        if generation >= entry.generation {
+                            if generation > entry.generation {
+                                entry.scrollback.clear();
+                                entry.generation = generation;
+                                entry.end_offset = 0;
+                            }
+                            if end_offset > entry.end_offset {
+                                if let Ok(bytes) = BASE64.decode(&data_b64) {
+                                    let start = end_offset.saturating_sub(bytes.len() as u64);
+                                    let slice = if start < entry.end_offset {
+                                        let skip = (entry.end_offset - start) as usize;
+                                        &bytes[skip.min(bytes.len())..]
+                                    } else {
+                                        &bytes[..]
+                                    };
+                                    if !slice.is_empty() {
+                                        // Compact in-place before the ring evicts earlier screen
+                                        // state (e.g. long spinner bursts on alt-screen).
+                                        if entry.scrollback.len() + slice.len()
+                                            > MIRROR_CACHE_MAX_BYTES
+                                        {
+                                            let prev = entry.scrollback.snapshot();
+                                            let compacted = compact_snapshot_bytes(
+                                                &prev,
+                                                entry.cols,
+                                                entry.rows,
+                                            );
+                                            entry.scrollback.clear();
+                                            entry.scrollback.push(&compacted);
+                                        }
+                                        entry.scrollback.push(slice);
+                                    }
+                                    entry.end_offset = end_offset;
+                                    entry.last_touched = Instant::now();
+                                }
+                            }
+                        }
+                    }
+                    m.active_viewers.contains(&session_id)
+                };
+
+                if should_emit {
+                    hub.emit_event(
+                        EVT_TEAM_PTY_OUTPUT,
+                        &TeamPtyOutputEvent {
+                            peer: self.peer.name.clone(),
+                            session_id,
+                            generation,
+                            end_offset,
+                            data_b64,
+                        },
+                    );
+                }
             }
             ServerMsg::Resize {
                 session_id,
                 cols,
                 rows,
             } => {
-                hub.emit_event(
-                    EVT_TEAM_PTY_RESIZE,
-                    &TeamPtyResizeEvent {
-                        peer: self.peer.name.clone(),
-                        session_id,
-                        cols,
-                        rows,
-                    },
-                );
+                let should_emit = {
+                    let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = m.cache.get_mut(&session_id) {
+                        entry.cols = cols;
+                        entry.rows = rows;
+                        entry.last_touched = Instant::now();
+                    }
+                    m.active_viewers.contains(&session_id)
+                };
+                if should_emit {
+                    hub.emit_event(
+                        EVT_TEAM_PTY_RESIZE,
+                        &TeamPtyResizeEvent {
+                            peer: self.peer.name.clone(),
+                            session_id,
+                            cols,
+                            rows,
+                        },
+                    );
+                }
             }
             ServerMsg::SessionGone { session_id } => {
-                self.active_mirrors
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&session_id);
+                {
+                    let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                    m.active_viewers.remove(&session_id);
+                    m.server_subscribed.remove(&session_id);
+                    m.cache.remove(&session_id);
+                    m.cancel_grace(&session_id);
+                }
                 hub.emit_event(
                     EVT_TEAM_SESSION_GONE,
                     &TeamSessionGoneEvent {
