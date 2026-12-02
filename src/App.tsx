@@ -4,6 +4,7 @@ import { useSessions } from "./hooks/useSessions";
 import { useSystemTelemetry } from "./hooks/useSystemTelemetry";
 import { useTeam } from "./hooks/useTeam";
 import {
+  findMatchingWorkspace,
   getFolderBasename,
   getOrderedVisibleSessions,
   normalizeWorkspacePath,
@@ -481,6 +482,35 @@ export function App() {
     [moveSessionCwd, showToast],
   );
 
+  const canMoveToOther = useMemo(
+    () => Boolean(defaultCwd) && !findMatchingWorkspace(defaultCwd, workspaces),
+    [defaultCwd, workspaces],
+  );
+
+  const handleMoveSessionToOther = useCallback(
+    (session: SessionRecord) => {
+      if (!defaultCwd) return;
+      const folderLabel = getFolderBasename(defaultCwd);
+      void moveSessionCwd(session.id, defaultCwd)
+        .then((updated) => {
+          const isAsleep = updated.status === "sleeping" || updated.status === "exited";
+          const effective = updated.activeAgent ?? updated.agentKind;
+          if (isAsleep) {
+            showToast(`Moved to Other (${folderLabel})`, 2400);
+          } else if (effective === "shell") {
+            showToast(`Moved to Other (${folderLabel}) · folder switched`, 2600);
+          } else {
+            showToast(
+              `Moved to Other (${folderLabel}) · sleep & wake to restart agent there`,
+              3600,
+            );
+          }
+        })
+        .catch(() => {});
+    },
+    [defaultCwd, moveSessionCwd, showToast],
+  );
+
   const handleReorderSessions = useCallback(
     (ids: string[]) => {
       void reorderSessions(ids);
@@ -757,6 +787,8 @@ export function App() {
           <Sidebar
             sessions={sessions}
             workspaces={workspaces}
+            defaultCwd={defaultCwd}
+            canMoveToOther={canMoveToOther}
             activity={activity}
             completedSessions={completedSessions}
             activeSessionId={selectedRemote ? null : activeSessionId}
@@ -772,6 +804,7 @@ export function App() {
             onCloseSession={handleCloseSession}
             onRenameSession={handleRenameSession}
             onMoveSessionToWorkspace={handleMoveSessionToWorkspace}
+            onMoveSessionToOther={handleMoveSessionToOther}
             onDuplicateSession={handleDuplicateSession}
             onCopyPath={handleCopyPath}
             onReorderSessions={handleReorderSessions}

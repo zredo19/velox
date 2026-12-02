@@ -44,11 +44,16 @@ import {
 const DRAG_THRESHOLD_PX = 5;
 const SLEEPING_CLICK_DELAY_MS = 220;
 const COLLAPSED_WORKSPACES_KEY = "velox.collapsedWorkspaces";
+const OTHER_DROP_TARGET = "__other__";
 
 export interface SidebarProps {
   sessions: SessionRecord[];
   /** Saved project workspace folders pinned in the sidebar. */
   workspaces?: WorkspaceConfig[];
+  /** Default workspace directory used when moving a session out of a workspace into Other. */
+  defaultCwd?: string;
+  /** Whether moving a session into Other (defaultCwd) places it outside all configured workspaces. */
+  canMoveToOther?: boolean;
   /** What each awake agent is doing, read from its screen. */
   activity: Record<string, AgentActivity | null>;
   /** Awake sessions that finished a work turn and haven't been viewed yet. */
@@ -66,6 +71,7 @@ export interface SidebarProps {
   onCloseSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
   onMoveSessionToWorkspace?: (session: SessionRecord, workspace: WorkspaceConfig) => void;
+  onMoveSessionToOther?: (session: SessionRecord) => void;
   onDuplicateSession: (session: SessionRecord) => void;
   onCopyPath: (path: string) => void;
   onReorderSessions: (sessionIds: string[]) => void;
@@ -181,6 +187,8 @@ type ContextMenuState =
 export const Sidebar = memo(function Sidebar({
   sessions,
   workspaces = [],
+  defaultCwd = "",
+  canMoveToOther = false,
   activity,
   completedSessions = {},
   activeSessionId,
@@ -196,6 +204,7 @@ export const Sidebar = memo(function Sidebar({
   onCloseSession,
   onRenameSession,
   onMoveSessionToWorkspace,
+  onMoveSessionToOther,
   onDuplicateSession,
   onCopyPath,
   onReorderSessions,
@@ -234,6 +243,7 @@ export const Sidebar = memo(function Sidebar({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const workspaceDropRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const otherDropRef = useRef<HTMLDivElement | null>(null);
   const groupListsRef = useRef<Map<string, SessionRecord[]>>(new Map());
   const sessionsRef = useRef<SessionRecord[]>(sessions);
   sessionsRef.current = sessions;
@@ -241,6 +251,10 @@ export const Sidebar = memo(function Sidebar({
   workspacesRef.current = workspaces;
   const onMoveToWorkspaceRef = useRef(onMoveSessionToWorkspace);
   onMoveToWorkspaceRef.current = onMoveSessionToWorkspace;
+  const onMoveToOtherRef = useRef(onMoveSessionToOther);
+  onMoveToOtherRef.current = onMoveSessionToOther;
+  const canMoveToOtherRef = useRef(canMoveToOther);
+  canMoveToOtherRef.current = canMoveToOther;
   const suppressClickRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const pendingSleepSelectRef = useRef<number | undefined>(undefined);
@@ -522,7 +536,7 @@ export const Sidebar = memo(function Sidebar({
         document.body.style.cursor = "grabbing";
       }
 
-      // Check whether the pointer is hovering over a DIFFERENT workspace drop zone.
+      // Check whether the pointer is hovering over a DIFFERENT workspace drop zone or Other.
       let hoveredWorkspaceId: string | null = null;
       if (canMoveBetweenWorkspaces) {
         for (const [wsId, el] of workspaceDropRefs.current.entries()) {
@@ -536,6 +550,22 @@ export const Sidebar = memo(function Sidebar({
           ) {
             hoveredWorkspaceId = wsId;
             break;
+          }
+        }
+        if (
+          !hoveredWorkspaceId &&
+          sourceWorkspaceId !== null &&
+          canMoveToOtherRef.current &&
+          onMoveToOtherRef.current &&
+          otherDropRef.current
+        ) {
+          const otherRect = otherDropRef.current.getBoundingClientRect();
+          const asideRect = asideRef.current?.getBoundingClientRect();
+          const withinX = asideRect
+            ? ev.clientX >= asideRect.left && ev.clientX <= asideRect.right
+            : ev.clientX >= otherRect.left && ev.clientX <= otherRect.right;
+          if (withinX && ev.clientY >= otherRect.top && ev.clientY <= Math.max(otherRect.bottom, otherRect.top + 80)) {
+            hoveredWorkspaceId = OTHER_DROP_TARGET;
           }
         }
       }
@@ -573,7 +603,9 @@ export const Sidebar = memo(function Sidebar({
           suppressClickRef.current = false;
         }, 0);
         if (commit) {
-          if (lastTargetWorkspaceId && onMoveToWorkspaceRef.current) {
+          if (lastTargetWorkspaceId === OTHER_DROP_TARGET && onMoveToOtherRef.current) {
+            onMoveToOtherRef.current(session);
+          } else if (lastTargetWorkspaceId && onMoveToWorkspaceRef.current) {
             const targetWs = workspacesRef.current.find(
               (w) => w.id === lastTargetWorkspaceId,
             );
@@ -1056,39 +1088,74 @@ export const Sidebar = memo(function Sidebar({
               })}
             </div>
 
-            {/* Ungrouped ("Other") sessions outside configured workspaces */}
-            {workspaceView.ungrouped.visible.length > 0 && (
-              <div className="pt-2.5 mt-2 border-t border-white/[0.06] space-y-1">
-                <div className="px-1.5 pb-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-                  Other
+            {/* Ungrouped ("Other") sessions outside configured workspaces — also acts as a drop target */}
+            {(workspaceView.ungrouped.visible.length > 0 ||
+              (dragState !== null &&
+                dragState.groupKey.startsWith("ws:") &&
+                canMoveToOther &&
+                Boolean(onMoveSessionToOther))) && (
+              <div
+                ref={otherDropRef}
+                className={`pt-2.5 mt-2 border-t border-white/[0.06] space-y-1 rounded-lg transition-all duration-150 ${
+                  dragState?.targetWorkspaceId === OTHER_DROP_TARGET
+                    ? "ring-1 ring-[var(--velox-accent)] bg-[var(--velox-accent)]/[0.11] p-1.5 -mx-0.5"
+                    : ""
+                }`}
+              >
+                <div className="px-1.5 pb-0.5 flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
+                    Other
+                  </span>
+                  {dragState?.targetWorkspaceId === OTHER_DROP_TARGET ? (
+                    <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--velox-accent)]/25 text-[var(--velox-accent-soft)]">
+                      Drop here
+                    </span>
+                  ) : (
+                    defaultCwd &&
+                    dragState !== null &&
+                    dragState.groupKey.startsWith("ws:") &&
+                    canMoveToOther && (
+                      <span className="truncate text-[10px] font-mono text-[var(--velox-ink-faint)]">
+                        {getFolderBasename(defaultCwd)}
+                      </span>
+                    )
+                  )}
                 </div>
-                {renderGroupRows("other:awake", workspaceView.ungrouped.awake)}
-                {workspaceView.ungrouped.sleeping.length > 0 && (
-                  <div
-                    className={
-                      workspaceView.ungrouped.awake.length > 0
-                        ? "pt-2 mt-1.5 border-t border-white/[0.05]"
-                        : ""
-                    }
-                  >
-                    <div className="px-2 pb-1 flex items-center justify-between text-[10.5px] text-[var(--velox-ink-muted)]">
-                      <span>Sleeping</span>
-                      <span className="font-mono text-[10px]">0 MB</span>
-                    </div>
-                    <div className="space-y-1">
-                      {renderGroupRows("other:sleeping", workspaceView.ungrouped.sleeping)}
-                    </div>
+                {workspaceView.ungrouped.visible.length === 0 ? (
+                  <div className="px-2 py-2 rounded-md border border-dashed border-white/[0.12] text-center text-[11px] text-[var(--velox-ink-muted)]">
+                    Drop here to move out of workspace
                   </div>
-                )}
-                {workspaceView.ungrouped.exited.length > 0 && (
-                  <div className="pt-2 mt-1.5 border-t border-white/[0.05]">
-                    <div className="px-2 pb-1 text-[10.5px] text-[var(--velox-ink-muted)]">
-                      Exited
-                    </div>
-                    <div className="space-y-1">
-                      {renderGroupRows("other:exited", workspaceView.ungrouped.exited)}
-                    </div>
-                  </div>
+                ) : (
+                  <>
+                    {renderGroupRows("other:awake", workspaceView.ungrouped.awake)}
+                    {workspaceView.ungrouped.sleeping.length > 0 && (
+                      <div
+                        className={
+                          workspaceView.ungrouped.awake.length > 0
+                            ? "pt-2 mt-1.5 border-t border-white/[0.05]"
+                            : ""
+                        }
+                      >
+                        <div className="px-2 pb-1 flex items-center justify-between text-[10.5px] text-[var(--velox-ink-muted)]">
+                          <span>Sleeping</span>
+                          <span className="font-mono text-[10px]">0 MB</span>
+                        </div>
+                        <div className="space-y-1">
+                          {renderGroupRows("other:sleeping", workspaceView.ungrouped.sleeping)}
+                        </div>
+                      </div>
+                    )}
+                    {workspaceView.ungrouped.exited.length > 0 && (
+                      <div className="pt-2 mt-1.5 border-t border-white/[0.05]">
+                        <div className="px-2 pb-1 text-[10.5px] text-[var(--velox-ink-muted)]">
+                          Exited
+                        </div>
+                        <div className="space-y-1">
+                          {renderGroupRows("other:exited", workspaceView.ungrouped.exited)}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -1256,7 +1323,9 @@ export const Sidebar = memo(function Sidebar({
                 (() => {
                   const currentWs = findMatchingWorkspace(menuSession.cwd, workspaces);
                   const targets = workspaces.filter((w) => w.id !== currentWs?.id);
-                  if (targets.length === 0) return null;
+                  const showMoveToOther =
+                    Boolean(currentWs) && canMoveToOther && Boolean(onMoveSessionToOther);
+                  if (targets.length === 0 && !showMoveToOther) return null;
                   return (
                     <>
                       <div className="my-1 border-t border-white/[0.07]" />
@@ -1279,6 +1348,22 @@ export const Sidebar = memo(function Sidebar({
                           <span className="truncate">{ws.name}</span>
                         </button>
                       ))}
+                      {showMoveToOther && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setContextMenu(null);
+                            onMoveSessionToOther?.(menuSession);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Folder className="w-3.5 h-3.5 text-[var(--velox-ink-muted)] shrink-0" />
+                          <span className="truncate">
+                            Other{defaultCwd ? ` (${getFolderBasename(defaultCwd)})` : ""}
+                          </span>
+                        </button>
+                      )}
                     </>
                   );
                 })()}
