@@ -256,6 +256,12 @@ body,
   width: 100% !important;
 }
 
+/* Keep the text I-beam cursor even when TUI agents (Claude Code, Agy) enable mouse tracking,
+ * since left-drag always selects & copies text (hold Alt for raw TUI mouse events). */
+.xterm.enable-mouse-events .xterm-screen {
+  cursor: text;
+}
+
 /* ---- Animated wallpaper behind the sidebar ------------------------------------------- */
 
 /* ThemeBackground marks the row (sidebar + main) and <main> while a scene is running: the

@@ -11,6 +11,11 @@ import { AgentIcon } from "./icons/AgentIcons";
 import type { AgentTheme } from "../themes/types";
 import { useAgentActivity, type ReportActivity } from "../lib/useAgentActivity";
 import { useTerminalPaste } from "../lib/useTerminalPaste";
+import {
+  attachTerminalSelectionCopy,
+  copyTextToClipboard,
+  formatCopiedNotice,
+} from "../lib/terminalSelectionCopy";
 import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
 
@@ -67,7 +72,7 @@ export const TerminalPane = memo(function TerminalPane({
   const copyNoticeTimerRef = useRef<number | undefined>(undefined);
   const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const lastHandledClearRef = useRef(0);
-  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useState<{ message: string; seq: number } | null>(null);
 
   const isSleeping = session.status === "sleeping";
   const effectiveKind = session.activeAgent ?? session.agentKind;
@@ -90,11 +95,15 @@ export const TerminalPane = memo(function TerminalPane({
     containerRef,
     termRef,
   );
-  const paneNotice = pasteNotice ?? copyNotice;
+  const paneNotice = pasteNotice
+    ? { message: pasteNotice, key: `paste:${pasteNotice}` }
+    : copyNotice
+      ? { message: copyNotice.message, key: `copy:${copyNotice.seq}` }
+      : null;
 
   const showCopyNotice = useCallback((message: string) => {
     window.clearTimeout(copyNoticeTimerRef.current);
-    setCopyNotice(message);
+    setCopyNotice((prev) => ({ message, seq: (prev?.seq ?? 0) + 1 }));
     copyNoticeTimerRef.current = window.setTimeout(() => {
       setCopyNotice(null);
     }, 1800);
@@ -214,27 +223,33 @@ export const TerminalPane = memo(function TerminalPane({
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== "keydown") return true;
 
-      if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "c") {
+      const isKeyC = ev.key.toLowerCase() === "c" || ev.code === "KeyC";
+
+      if (ev.ctrlKey && ev.shiftKey && !ev.altKey && isKeyC) {
         const selection = term.getSelection();
         if (selection) {
-          void navigator.clipboard.writeText(selection).catch(() => {});
-          showCopyNotice("Copied to clipboard");
+          ev.preventDefault();
+          void copyTextToClipboard(selection).then((ok) => {
+            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection));
+          });
         }
         return false;
       }
 
       // Not forwarded to the PTY: the browser then raises a native paste event, which
       // xterm handles for text and useTerminalPaste handles for images.
-      if (ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === "v") {
+      if (ev.ctrlKey && !ev.altKey && (ev.key.toLowerCase() === "v" || ev.code === "KeyV")) {
         return false;
       }
 
-      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "c") {
+      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && isKeyC) {
         const selection = term.getSelection();
         if (selection) {
-          void navigator.clipboard.writeText(selection).catch(() => {});
+          ev.preventDefault();
+          void copyTextToClipboard(selection).then((ok) => {
+            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection));
+          });
           term.clearSelection();
-          showCopyNotice("Copied to clipboard");
           return false;
         }
         return true;
@@ -277,65 +292,11 @@ export const TerminalPane = memo(function TerminalPane({
       void veloxApi.writePty(session.id, data);
     });
 
-    let mouseDragging = false;
-    let selectionChangedDuringDrag = false;
-    let copiedOnMouseUp = false;
-
-    const copySelection = () => {
-      if (disposed) return;
-      const selection = term.getSelection();
-      if (!selection) return;
-      const count = [...selection.replace(/\r\n/g, "\n")].length;
-      void navigator.clipboard
-        .writeText(selection)
-        .then(() => {
-          if (disposed) return;
-          showCopyNotice(count === 1 ? "Copied 1 char" : `Copied ${count} chars`);
-        })
-        .catch(() => {});
-    };
-
-    const onContainerMouseDown = (ev: MouseEvent) => {
-      if (ev.button !== 0) return;
-      mouseDragging = true;
-      selectionChangedDuringDrag = false;
-      copiedOnMouseUp = false;
-    };
-
-    const onWindowMouseUpCapture = (ev: MouseEvent) => {
-      if (ev.button !== 0 || !mouseDragging) return;
-      mouseDragging = false;
-    };
-
-    const onWindowMouseUpBubble = (ev: MouseEvent) => {
-      if (ev.button !== 0) return;
-      if (selectionChangedDuringDrag && !copiedOnMouseUp) {
-        copySelection();
-      }
-      selectionChangedDuringDrag = false;
-      copiedOnMouseUp = false;
-    };
-
-    const onWindowBlur = () => {
-      mouseDragging = false;
-      selectionChangedDuringDrag = false;
-      copiedOnMouseUp = false;
-    };
-
-    container.addEventListener("mousedown", onContainerMouseDown, true);
-    window.addEventListener("mouseup", onWindowMouseUpCapture, true);
-    window.addEventListener("mouseup", onWindowMouseUpBubble);
-    window.addEventListener("blur", onWindowBlur);
-
-    const selectionDisposable = term.onSelectionChange(() => {
-      if (mouseDragging) {
-        selectionChangedDuringDrag = true;
-        return;
-      }
-      if (!term.getSelection()) return;
-      copiedOnMouseUp = true;
-      copySelection();
-    });
+    const detachSelectionCopy = attachTerminalSelectionCopy(
+      term,
+      container,
+      showCopyNotice,
+    );
 
     // Subscribe to live ConPTY output FIRST, then hydrate scrollback, merging both by stream
     // offset. Coalesce high-frequency streaming bursts within a single animation frame so
@@ -442,11 +403,7 @@ export const TerminalPane = memo(function TerminalPane({
         window.clearTimeout(resizeTimerRef.current);
       }
       unlistenOutput?.();
-      container.removeEventListener("mousedown", onContainerMouseDown, true);
-      window.removeEventListener("mouseup", onWindowMouseUpCapture, true);
-      window.removeEventListener("mouseup", onWindowMouseUpBubble);
-      window.removeEventListener("blur", onWindowBlur);
-      selectionDisposable.dispose();
+      detachSelectionCopy();
       dataDisposable.dispose();
       window.clearTimeout(copyNoticeTimerRef.current);
       setCopyNotice(null);
@@ -545,9 +502,10 @@ export const TerminalPane = memo(function TerminalPane({
       if (!term) return;
       const selection = term.getSelection();
       if (selection) {
-        void navigator.clipboard.writeText(selection).catch(() => {});
+        void copyTextToClipboard(selection).then((ok) => {
+          if (ok) showCopyNotice(formatCopiedNotice(selection));
+        });
         term.clearSelection();
-        showCopyNotice("Copied to clipboard");
       } else {
         void navigator.clipboard
           .readText()
@@ -642,10 +600,11 @@ export const TerminalPane = memo(function TerminalPane({
       />
       {paneNotice && (
         <div
+          key={paneNotice.key}
           role="status"
           className="pointer-events-none absolute right-3.5 top-3 max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-white/[0.12] text-[12px] text-[var(--velox-ink)] shadow-xl animate-velox-toast-in"
         >
-          {paneNotice}
+          {paneNotice.message}
         </div>
       )}
     </div>

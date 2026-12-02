@@ -31,7 +31,8 @@ const GROUPS = [
   {
     title: "Terminal & Zoom",
     items: [
-      { keys: ["Ctrl", "Shift", "C"], label: "Copy selection" },
+      { keys: ["Select"], label: "Auto-copy text (works in Claude, Agy & TUIs)" },
+      { keys: ["Ctrl", "C"], label: "Copy selection (or interrupt if empty)" },
       { keys: ["Ctrl", "V"], label: "Paste text or clipboard images" },
       { keys: ["Ctrl", "="], label: "Increase terminal font size" },
       { keys: ["Ctrl", "-"], label: "Decrease terminal font size" },
