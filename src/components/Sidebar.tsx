@@ -1,9 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
+  ChevronDown,
+  ChevronRight,
   ClipboardCopy,
   Copy,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   Moon,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
@@ -12,9 +18,21 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { AgentKind, LocalMessageEvent, SessionRecord, TeamSnapshot } from "../types/ipc";
+import type {
+  AgentKind,
+  LocalMessageEvent,
+  SessionRecord,
+  TeamSnapshot,
+  WorkspaceConfig,
+} from "../types/ipc";
 import type { AgentActivity } from "../lib/agentActivity";
 import { partitionSessions } from "../hooks/useSessions";
+import {
+  getFolderBasename,
+  getOrderedVisibleSessions,
+  getWorkspaceRelativeSubpath,
+  groupSessionsByWorkspace,
+} from "../lib/workspaces";
 import { AgentIcon } from "./icons/AgentIcons";
 import { AgentCrew } from "./icons/AgentCrew";
 import {
@@ -22,13 +40,14 @@ import {
   type SelectedRemoteTarget,
 } from "./team/TeamSidebarSection";
 
-type SessionGroup = "awake" | "sleeping" | "exited";
-
 const DRAG_THRESHOLD_PX = 5;
 const SLEEPING_CLICK_DELAY_MS = 220;
+const COLLAPSED_WORKSPACES_KEY = "velox.collapsedWorkspaces";
 
 export interface SidebarProps {
   sessions: SessionRecord[];
+  /** Saved project workspace folders pinned in the sidebar. */
+  workspaces?: WorkspaceConfig[];
   /** What each awake agent is doing, read from its screen. */
   activity: Record<string, AgentActivity | null>;
   /** Awake sessions that finished a work turn and haven't been viewed yet. */
@@ -50,43 +69,111 @@ export interface SidebarProps {
   onReorderSessions: (sessionIds: string[]) => void;
   onSleepIdleSessions: () => void;
   onOpenLauncher: () => void;
+  onOpenLauncherForWorkspace?: (workspace: WorkspaceConfig) => void;
+  onAddWorkspace?: () => void;
+  onRemoveWorkspace?: (id: string) => void;
+  onRenameWorkspace?: (id: string, name: string) => void;
   onLaunchAgentKind?: (kind: AgentKind) => void;
   onOpenSettings?: () => void;
 }
 
-const ANIMATION_STEP_MS = 100;
-const SPIN_FRAME_MS = 300;
-const FLOAT_PERIOD_MS = 1400;
+const ANIMATION_STEP_MS = 125;
+const PULSE_PERIOD_MS = 1200;
+
+const WORKING_ACCENT: Record<AgentKind, string> = {
+  claude: "#F08F69",
+  agy: "#60A5FA",
+  codex: "#19C37D",
+  opencode: "#F4F2F0",
+  shell: "#94A3B8",
+};
 
 /**
- * Moves the icons of working agents, like herdr: Claude's mark turns in steps, the others
- * hover and breathe. Done from a timer because a CSS animation recomposites the whole window
- * at the display's refresh rate.
+ * Animates working agent icons, orbital rings, and status dots from a single low-frequency
+ * timer (8 Hz) that pauses when hidden and stops completely when idle. Avoiding 60/144 Hz CSS
+ * infinite animations keeps WebView2 compositor work near zero while making active work
+ * unmistakable at a glance:
+ * - Claude's 12-spoke mark rotates in 15° half-spoke steps (breaking 30° symmetry) + breathes.
+ * - Other agents visibly bob and breathe.
+ * - An orbital arc rotates cleanly around every working icon in 30° clock steps.
  */
 function useIconAnimation(rootRef: React.RefObject<HTMLElement | null>, active: boolean) {
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+
+    let step = 0;
+    const tick = () => {
       if (document.hidden) return;
+      const root = rootRef.current;
+      if (!root) return;
+
+      step = (step + 1) % 24;
       const now = performance.now();
-      const turn = (Math.floor(now / SPIN_FRAME_MS) % 12) * 30;
-      const phase = ((now % FLOAT_PERIOD_MS) / FLOAT_PERIOD_MS) * Math.PI * 2;
-      rootRef.current?.querySelectorAll<HTMLElement>("[data-anim]").forEach((icon) => {
+      const phase = ((now % PULSE_PERIOD_MS) / PULSE_PERIOD_MS) * Math.PI * 2;
+      const sinP = Math.sin(phase);
+      const cosP = Math.cos(phase);
+
+      // Half-spoke 15° steps break Claude's 12-fold symmetry so every tick clearly reads as spin.
+      const claudeDeg = step * 15;
+      const claudeScale = (1 + 0.06 * sinP).toFixed(3);
+      const floatY = (sinP * 2.2).toFixed(1);
+      const floatScale = (1 + 0.055 * cosP).toFixed(3);
+      const floatOpacity = (0.76 + 0.24 * cosP).toFixed(2);
+      const orbitDeg = (step % 12) * 30;
+      const dotOpacity = (0.35 + 0.65 * (0.5 + 0.5 * cosP)).toFixed(2);
+      const dotScale = (0.82 + 0.3 * (0.5 + 0.5 * cosP)).toFixed(2);
+
+      root.querySelectorAll<HTMLElement>("[data-anim]").forEach((icon) => {
         if (icon.dataset.anim === "spin") {
-          icon.style.transform = `rotate(${turn}deg)`;
+          icon.style.transform = `rotate(${claudeDeg}deg) scale(${claudeScale})`;
         } else {
-          icon.style.transform = `translateY(${(Math.sin(phase) * 1.6).toFixed(1)}px)`;
-          icon.style.opacity = (0.87 + 0.13 * Math.cos(phase)).toFixed(2);
+          icon.style.transform = `translateY(${floatY}px) scale(${floatScale})`;
+          icon.style.opacity = floatOpacity;
         }
       });
-    }, ANIMATION_STEP_MS);
+
+      root.querySelectorAll<HTMLElement | SVGElement>("[data-anim-orbit]").forEach((ring) => {
+        ring.style.transform = `rotate(${orbitDeg}deg)`;
+      });
+
+      root.querySelectorAll<HTMLElement>("[data-anim-dot]").forEach((dot) => {
+        dot.style.opacity = dotOpacity;
+        dot.style.transform = `scale(${dotScale})`;
+      });
+    };
+
+    tick();
+    const timer = window.setInterval(tick, ANIMATION_STEP_MS);
     return () => window.clearInterval(timer);
   }, [rootRef, active]);
 }
 
-function getCwdBasename(cwd: string): string {
-  const parts = cwd.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? cwd;
+function loadCollapsedWorkspaces(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_WORKSPACES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      return parsed as Record<string, boolean>;
+    }
+  } catch {
+    // Ignore storage read failures
+  }
+  return {};
+}
+
+function saveCollapsedWorkspaces(map: Record<string, boolean>) {
+  try {
+    localStorage.setItem(COLLAPSED_WORKSPACES_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage write failures
+  }
 }
 
 function formatMemory(mb: number): string {
@@ -94,8 +181,13 @@ function formatMemory(mb: number): string {
   return `${Math.round(mb)} MB`;
 }
 
+type ContextMenuState =
+  | { kind: "session"; sessionId: string; x: number; y: number }
+  | { kind: "workspace"; workspaceId: string; x: number; y: number };
+
 export const Sidebar = memo(function Sidebar({
   sessions,
+  workspaces = [],
   activity,
   completedSessions = {},
   activeSessionId,
@@ -115,31 +207,40 @@ export const Sidebar = memo(function Sidebar({
   onReorderSessions,
   onSleepIdleSessions,
   onOpenLauncher,
+  onOpenLauncherForWorkspace,
+  onAddWorkspace,
+  onRemoveWorkspace,
+  onRenameWorkspace,
   onLaunchAgentKind,
   onOpenSettings,
 }: SidebarProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
+  const [renameWorkspaceValue, setRenameWorkspaceValue] = useState("");
+  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>(() =>
+    loadCollapsedWorkspaces(),
+  );
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
-  const [contextMenu, setContextMenu] = useState<{
-    sessionId: string;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [dragState, setDragState] = useState<{
     sessionId: string;
-    group: SessionGroup;
+    groupKey: string;
     dragIndex: number;
     insertSlot: number;
   } | null>(null);
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameWorkspaceInputRef = useRef<HTMLInputElement | null>(null);
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const asideRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const groupListsRef = useRef<Map<string, SessionRecord[]>>(new Map());
+  const sessionsRef = useRef<SessionRecord[]>(sessions);
+  sessionsRef.current = sessions;
   const suppressClickRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const pendingSleepSelectRef = useRef<number | undefined>(undefined);
@@ -157,35 +258,75 @@ export const Sidebar = memo(function Sidebar({
   );
   useIconAnimation(asideRef, anyWorking);
 
+  const hasWorkspaces = workspaces.length > 0;
+  const trimmedFilter = filterQuery.trim().toLowerCase();
+
   const filteredSessions = useMemo(() => {
-    const q = filterQuery.trim().toLowerCase();
-    if (!q) return sessions;
+    if (!trimmedFilter) return sessions;
     return sessions.filter((s) => {
       const kind = s.activeAgent ?? s.agentKind;
       return (
-        s.title.toLowerCase().includes(q) ||
-        s.cwd.toLowerCase().includes(q) ||
-        kind.toLowerCase().includes(q) ||
-        (s.profile && s.profile.toLowerCase().includes(q))
+        s.title.toLowerCase().includes(trimmedFilter) ||
+        s.cwd.toLowerCase().includes(trimmedFilter) ||
+        kind.toLowerCase().includes(trimmedFilter) ||
+        (s.profile && s.profile.toLowerCase().includes(trimmedFilter))
       );
     });
-  }, [sessions, filterQuery]);
+  }, [sessions, trimmedFilter]);
 
-  const groups = useMemo(() => partitionSessions(filteredSessions), [filteredSessions]);
-  const { awake: awakeSessions, sleeping: sleepingSessions, exited: exitedSessions } = groups;
+  const totalAwakeCount = useMemo(
+    () => sessions.filter((s) => s.status !== "sleeping" && s.status !== "exited").length,
+    [sessions],
+  );
 
-  // Map each session to its global 1-9 shortcut index from the unfiltered list
+  const flatGroups = useMemo(() => partitionSessions(filteredSessions), [filteredSessions]);
+
+  const workspaceView = useMemo(() => {
+    if (!hasWorkspaces) return null;
+    const grouped = groupSessionsByWorkspace(filteredSessions, workspaces);
+    const visibleWorkspaceGroups = trimmedFilter
+      ? grouped.workspaceGroups.filter(
+          (g) =>
+            g.sessions.length > 0 ||
+            g.workspace.name.toLowerCase().includes(trimmedFilter) ||
+            g.workspace.path.toLowerCase().includes(trimmedFilter),
+        )
+      : grouped.workspaceGroups;
+    const ungroupedPartition = partitionSessions(grouped.ungrouped);
+    return {
+      workspaceGroups: visibleWorkspaceGroups,
+      ungrouped: ungroupedPartition,
+    };
+  }, [hasWorkspaces, filteredSessions, workspaces, trimmedFilter]);
+
+  // Populate bucket lookup map for drag-reorder before render handlers fire.
+  const nextGroupLists = new Map<string, SessionRecord[]>();
+  if (workspaceView) {
+    for (const g of workspaceView.workspaceGroups) {
+      nextGroupLists.set(`ws:${g.workspace.id}:awake`, g.awake);
+      nextGroupLists.set(`ws:${g.workspace.id}:sleeping`, g.sleeping);
+      nextGroupLists.set(`ws:${g.workspace.id}:exited`, g.exited);
+    }
+    nextGroupLists.set("other:awake", workspaceView.ungrouped.awake);
+    nextGroupLists.set("other:sleeping", workspaceView.ungrouped.sleeping);
+    nextGroupLists.set("other:exited", workspaceView.ungrouped.exited);
+  } else {
+    nextGroupLists.set("awake", flatGroups.awake);
+    nextGroupLists.set("sleeping", flatGroups.sleeping);
+    nextGroupLists.set("exited", flatGroups.exited);
+  }
+  groupListsRef.current = nextGroupLists;
+
+  // Map each session to its global 1-9 shortcut index matching top-to-bottom sidebar order
   const shortcutIndexById = useMemo(() => {
     const map = new Map<string, number>();
-    const visible = partitionSessions(sessions).visible;
+    const visible = getOrderedVisibleSessions(sessions, workspaces);
     for (let i = 0; i < Math.min(9, visible.length); i++) {
       map.set(visible[i].id, i + 1);
     }
     return map;
-  }, [sessions]);
+  }, [sessions, workspaces]);
 
-  const groupsRef = useRef(groups);
-  groupsRef.current = groups;
   const onReorderRef = useRef(onReorderSessions);
   onReorderRef.current = onReorderSessions;
 
@@ -203,6 +344,13 @@ export const Sidebar = memo(function Sidebar({
       renameInputRef.current.select();
     }
   }, [renamingId]);
+
+  useEffect(() => {
+    if (renamingWorkspaceId && renameWorkspaceInputRef.current) {
+      renameWorkspaceInputRef.current.focus();
+      renameWorkspaceInputRef.current.select();
+    }
+  }, [renamingWorkspaceId]);
 
   useEffect(() => {
     if (filterOpen) {
@@ -255,9 +403,29 @@ export const Sidebar = memo(function Sidebar({
     };
   }, [contextMenu]);
 
+  const toggleWorkspaceCollapsed = (id: string) => {
+    setCollapsedWorkspaces((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      if (!next[id]) delete next[id];
+      saveCollapsedWorkspaces(next);
+      return next;
+    });
+  };
+
+  const expandWorkspace = (id: string) => {
+    setCollapsedWorkspaces((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      saveCollapsedWorkspaces(next);
+      return next;
+    });
+  };
+
   const handleRenameStart = (session: SessionRecord) => {
     cancelPendingSleepSelect();
     setContextMenu(null);
+    setRenamingWorkspaceId(null);
     setRenamingId(session.id);
     setRenameValue(session.title);
   };
@@ -277,16 +445,38 @@ export const Sidebar = memo(function Sidebar({
     setRenameValue("");
   };
 
+  const handleWorkspaceRenameStart = (ws: WorkspaceConfig) => {
+    setContextMenu(null);
+    setRenamingId(null);
+    setRenamingWorkspaceId(ws.id);
+    setRenameWorkspaceValue(ws.name);
+  };
+
+  const handleWorkspaceRenameConfirm = (id: string) => {
+    const trimmed = renameWorkspaceValue.trim();
+    const existing = workspaces.find((w) => w.id === id);
+    if (trimmed && existing && trimmed !== existing.name) {
+      onRenameWorkspace?.(id, trimmed);
+    }
+    setRenamingWorkspaceId(null);
+    setRenameWorkspaceValue("");
+  };
+
+  const handleWorkspaceRenameCancel = () => {
+    setRenamingWorkspaceId(null);
+    setRenameWorkspaceValue("");
+  };
+
   const handleRowPointerDown = (
     e: React.PointerEvent<HTMLDivElement>,
     session: SessionRecord,
-    group: SessionGroup,
+    groupKey: string,
     index: number,
   ) => {
-    if (filterQuery.trim()) return; // Disable drag-reorder while filtered
+    if (trimmedFilter) return; // Disable drag-reorder while filtered
     if (e.button !== 0 || renamingId === session.id) return;
     if ((e.target as HTMLElement).closest("button, input")) return;
-    if (groupsRef.current[group].length <= 1) return;
+    if ((groupListsRef.current.get(groupKey)?.length ?? 0) <= 1) return;
 
     cleanupDragRef.current?.();
 
@@ -315,7 +505,7 @@ export const Sidebar = memo(function Sidebar({
         document.body.style.cursor = "grabbing";
       }
 
-      const list = groupsRef.current[group];
+      const list = groupListsRef.current.get(groupKey) ?? [];
       let slot = list.length;
       for (let i = 0; i < list.length; i += 1) {
         const el = rowRefs.current.get(list[i].id);
@@ -331,7 +521,7 @@ export const Sidebar = memo(function Sidebar({
       if (currentDragIdx < 0) return;
       setDragState({
         sessionId: session.id,
-        group,
+        groupKey,
         dragIndex: currentDragIdx,
         insertSlot: slot,
       });
@@ -344,19 +534,20 @@ export const Sidebar = memo(function Sidebar({
           suppressClickRef.current = false;
         }, 0);
         if (commit) {
-          const currentGroups = groupsRef.current;
-          const list = currentGroups[group];
+          const list = groupListsRef.current.get(groupKey) ?? [];
           const curIdx = list.findIndex((s) => s.id === session.id);
           if (curIdx >= 0 && lastSlot !== curIdx && lastSlot !== curIdx + 1) {
-            const nextGroup = [...list];
-            const [moved] = nextGroup.splice(curIdx, 1);
+            const nextBucket = [...list];
+            const [moved] = nextBucket.splice(curIdx, 1);
             const targetIdx = lastSlot > curIdx ? lastSlot - 1 : lastSlot;
-            nextGroup.splice(targetIdx, 0, moved);
-            const allIds = [
-              ...(group === "awake" ? nextGroup : currentGroups.awake),
-              ...(group === "sleeping" ? nextGroup : currentGroups.sleeping),
-              ...(group === "exited" ? nextGroup : currentGroups.exited),
-            ].map((s) => s.id);
+            nextBucket.splice(targetIdx, 0, moved);
+
+            // Splice the reordered bucket back into the full session order in-place.
+            const bucketIdSet = new Set(list.map((s) => s.id));
+            let bucketCursor = 0;
+            const allIds = sessionsRef.current.map((s) =>
+              bucketIdSet.has(s.id) ? nextBucket[bucketCursor++].id : s.id,
+            );
             onReorderRef.current(allIds);
           }
         }
@@ -378,9 +569,13 @@ export const Sidebar = memo(function Sidebar({
     cleanupDragRef.current = cleanup;
   };
 
-  const renderGroupRows = (group: SessionGroup, list: SessionRecord[]) =>
+  const renderGroupRows = (
+    groupKey: string,
+    list: SessionRecord[],
+    workspacePath?: string,
+  ) =>
     list.map((session, index) => {
-      const isActiveDragGroup = dragState?.group === group;
+      const isActiveDragGroup = dragState?.groupKey === groupKey;
       const showBefore =
         isActiveDragGroup &&
         dragState.insertSlot === index &&
@@ -401,6 +596,7 @@ export const Sidebar = memo(function Sidebar({
             else rowRefs.current.delete(session.id);
           }}
           session={session}
+          workspacePath={workspacePath}
           shortcutIndex={shortcutIndexById.get(session.id)}
           activity={activity[session.id] ?? null}
           isCompleted={Boolean(completedSessions[session.id])}
@@ -412,13 +608,13 @@ export const Sidebar = memo(function Sidebar({
           renameInputRef={renameInputRef}
           onPointerDown={(e) => {
             if (e.detail >= 2) cancelPendingSleepSelect();
-            handleRowPointerDown(e, session, group, index);
+            handleRowPointerDown(e, session, groupKey, index);
           }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
             if (renamingId === session.id) return;
-            setContextMenu({ sessionId: session.id, x: e.clientX, y: e.clientY });
+            setContextMenu({ kind: "session", sessionId: session.id, x: e.clientX, y: e.clientY });
           }}
           onSelect={(id, clickDetail) => {
             if (suppressClickRef.current) {
@@ -452,31 +648,42 @@ export const Sidebar = memo(function Sidebar({
       );
     });
 
-  const menuSession = contextMenu
-    ? sessions.find((s) => s.id === contextMenu.sessionId) ?? null
-    : null;
+  const menuSession =
+    contextMenu?.kind === "session"
+      ? (sessions.find((s) => s.id === contextMenu.sessionId) ?? null)
+      : null;
+
+  const menuWorkspace =
+    contextMenu?.kind === "workspace"
+      ? (workspaces.find((w) => w.id === contextMenu.workspaceId) ?? null)
+      : null;
+
+  const noFilterMatches =
+    Boolean(trimmedFilter) &&
+    filteredSessions.length === 0 &&
+    (!workspaceView || workspaceView.workspaceGroups.length === 0);
 
   return (
     <aside
       ref={asideRef}
       className="velox-sidebar w-[256px] shrink-0 flex flex-col h-full select-none overflow-hidden"
     >
-      {/* Header with filter toggle & "+" launcher button */}
+      {/* Header with filter toggle, Add Workspace & "+ New" launcher button */}
       <div className="flex items-center justify-between h-11 px-3 border-b border-white/[0.06]">
         <span className="text-[12.5px] font-medium text-[var(--velox-ink-secondary)]">
           Sessions
           {sessions.length > 0 && (
             <span className="ml-1.5 font-mono text-[11px] text-[var(--velox-ink-muted)] tabular-nums">
-              {awakeSessions.length}/{sessions.length}
+              {totalAwakeCount}/{sessions.length}
             </span>
           )}
         </span>
         <div className="flex items-center gap-1">
-          {sessions.length > 1 && (
+          {(sessions.length > 1 || hasWorkspaces) && (
             <button
               type="button"
               onClick={() => setFilterOpen((v) => !v)}
-              title="Filter sessions"
+              title="Filter sessions & workspaces"
               aria-label="Filter sessions"
               className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition-colors cursor-pointer ${
                 filterOpen || filterQuery
@@ -485,6 +692,17 @@ export const Sidebar = memo(function Sidebar({
               }`}
             >
               <Search className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onAddWorkspace && (
+            <button
+              type="button"
+              onClick={onAddWorkspace}
+              title="Add workspace folder"
+              aria-label="Add workspace folder"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] active:scale-[0.95] transition-all cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
             </button>
           )}
           <button
@@ -533,33 +751,324 @@ export const Sidebar = memo(function Sidebar({
         </div>
       )}
 
-      {/* Session list */}
+      {/* Session & Workspace list */}
       <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
-        {renderGroupRows("awake", awakeSessions)}
+        {workspaceView ? (
+          <>
+            {/* Workspaces section */}
+            <div className="space-y-1.5">
+              <div className="px-1.5 pb-0.5 flex items-center justify-between">
+                <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
+                  Workspaces
+                </span>
+                {onAddWorkspace && (
+                  <button
+                    type="button"
+                    onClick={onAddWorkspace}
+                    title="Add workspace folder"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
+                  >
+                    <FolderPlus className="w-3 h-3" />
+                    <span>Add</span>
+                  </button>
+                )}
+              </div>
 
-        {sleepingSessions.length > 0 && (
-          <div className={awakeSessions.length > 0 ? "pt-2.5 mt-2 border-t border-white/[0.06]" : ""}>
-            <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] text-[var(--velox-ink-muted)]">
-              <span>Sleeping</span>
-              <span className="font-mono text-[10.5px]">0 MB</span>
+              {workspaceView.workspaceGroups.map((group) => {
+                const { workspace } = group;
+                const isCollapsed = !trimmedFilter && Boolean(collapsedWorkspaces[workspace.id]);
+                const hasActiveChild = group.sessions.some((s) => s.id === activeSessionId);
+                const hasBlockedChild = group.awake.some((s) => activity[s.id] === "blocked");
+                const hasWorkingChild = group.awake.some((s) => activity[s.id] === "working");
+                const hasDoneChild = group.awake.some(
+                  (s) =>
+                    completedSessions[s.id] &&
+                    activity[s.id] !== "working" &&
+                    activity[s.id] !== "blocked",
+                );
+                const isRenamingWs = renamingWorkspaceId === workspace.id;
+
+                return (
+                  <div key={workspace.id} className="space-y-1">
+                    {/* Workspace folder header */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      title={`${workspace.name} — ${workspace.path}`}
+                      onClick={() => {
+                        if (!isRenamingWs) toggleWorkspaceCollapsed(workspace.id);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setContextMenu({
+                          kind: "workspace",
+                          workspaceId: workspace.id,
+                          x: e.clientX,
+                          y: e.clientY,
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if (!isRenamingWs && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          toggleWorkspaceCollapsed(workspace.id);
+                        }
+                      }}
+                      className={`group flex items-center gap-1.5 px-1.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                        hasActiveChild && isCollapsed
+                          ? "bg-[var(--velox-active)]/75 text-[var(--velox-ink)]"
+                          : "hover:bg-[var(--velox-hover)]/75 text-[var(--velox-ink-secondary)]"
+                      }`}
+                    >
+                      <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-[var(--velox-ink-muted)]">
+                        {isCollapsed ? (
+                          <ChevronRight className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </span>
+
+                      {isCollapsed ? (
+                        <Folder
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            hasActiveChild
+                              ? "text-[var(--velox-accent-soft)]"
+                              : "text-[var(--velox-ink-muted)]"
+                          }`}
+                        />
+                      ) : (
+                        <FolderOpen
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            hasActiveChild
+                              ? "text-[var(--velox-accent-soft)]"
+                              : "text-[var(--velox-ink-soft)]"
+                          }`}
+                        />
+                      )}
+
+                      {isRenamingWs ? (
+                        <input
+                          ref={renameWorkspaceInputRef}
+                          autoFocus
+                          type="text"
+                          value={renameWorkspaceValue}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRenameWorkspaceValue(e.target.value)}
+                          onBlur={() => handleWorkspaceRenameConfirm(workspace.id)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleWorkspaceRenameConfirm(workspace.id);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              handleWorkspaceRenameCancel();
+                            }
+                          }}
+                          className="flex-1 min-w-0 bg-[var(--velox-canvas)] border border-[var(--velox-accent)]/55 rounded px-1.5 py-0.5 text-[12px] text-[var(--velox-ink)] outline-none"
+                        />
+                      ) : (
+                        <span
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            handleWorkspaceRenameStart(workspace);
+                          }}
+                          className="flex-1 min-w-0 truncate text-[12px] font-medium text-[var(--velox-ink)]"
+                        >
+                          {workspace.name}
+                        </span>
+                      )}
+
+                      {/* Compact status dots when collapsed so finished/working/blocked agents never hide */}
+                      {isCollapsed && (hasBlockedChild || hasWorkingChild || hasDoneChild) && (
+                        <span className="flex items-center gap-1 shrink-0">
+                          {hasBlockedChild && (
+                            <span
+                              title="Session waiting for input"
+                              className="w-1.5 h-1.5 rounded-full bg-rose-500"
+                            />
+                          )}
+                          {hasWorkingChild && (
+                            <span
+                              title="Session working"
+                              data-anim-dot
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--velox-accent-soft)]"
+                            />
+                          )}
+                          {hasDoneChild && (
+                            <span
+                              title="Session finished"
+                              className="w-1.5 h-1.5 rounded-full bg-[#22C55E]"
+                            />
+                          )}
+                        </span>
+                      )}
+
+                      {group.sessions.length > 0 && (
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--velox-ink-muted)] tabular-nums group-hover:hidden">
+                          {group.sessions.length}
+                        </span>
+                      )}
+
+                      {/* Hover menu button + always-visible "+" launch button for this workspace */}
+                      <div className="shrink-0 flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setContextMenu({
+                              kind: "workspace",
+                              workspaceId: workspace.id,
+                              x: rect.right,
+                              y: rect.bottom + 4,
+                            });
+                          }}
+                          title="Workspace options"
+                          aria-label={`Workspace options for ${workspace.name}`}
+                          className="hidden group-hover:flex h-5 w-5 items-center justify-center rounded text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-white/[0.08] transition-colors cursor-pointer"
+                        >
+                          <MoreHorizontal className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            expandWorkspace(workspace.id);
+                            onOpenLauncherForWorkspace?.(workspace);
+                          }}
+                          title={`New session in ${workspace.name}`}
+                          aria-label={`New session in ${workspace.name}`}
+                          className="h-5 w-5 flex items-center justify-center rounded bg-white/[0.04] hover:bg-[var(--velox-accent)]/25 text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] border border-white/[0.06] hover:border-[var(--velox-accent)]/40 active:scale-90 transition-all cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Workspace sessions */}
+                    {!isCollapsed && (
+                      <div className="ml-2 pl-1.5 border-l border-white/[0.06] space-y-1">
+                        {group.sessions.length > 0 ? (
+                          <>
+                            {renderGroupRows(
+                              `ws:${workspace.id}:awake`,
+                              group.awake,
+                              workspace.path,
+                            )}
+                            {renderGroupRows(
+                              `ws:${workspace.id}:sleeping`,
+                              group.sleeping,
+                              workspace.path,
+                            )}
+                            {renderGroupRows(
+                              `ws:${workspace.id}:exited`,
+                              group.exited,
+                              workspace.path,
+                            )}
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onOpenLauncherForWorkspace?.(workspace)}
+                            className="w-full px-2 py-1 rounded-md text-left text-[11px] text-[var(--velox-ink-faint)] hover:text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)]/60 flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3 shrink-0" />
+                            <span className="truncate">Open session in {workspace.name}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            <div className="space-y-1">
-              {renderGroupRows("sleeping", sleepingSessions)}
-            </div>
-          </div>
+
+            {/* Ungrouped ("Other") sessions outside configured workspaces */}
+            {workspaceView.ungrouped.visible.length > 0 && (
+              <div className="pt-2.5 mt-2 border-t border-white/[0.06] space-y-1">
+                <div className="px-1.5 pb-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
+                  Other
+                </div>
+                {renderGroupRows("other:awake", workspaceView.ungrouped.awake)}
+                {workspaceView.ungrouped.sleeping.length > 0 && (
+                  <div
+                    className={
+                      workspaceView.ungrouped.awake.length > 0
+                        ? "pt-2 mt-1.5 border-t border-white/[0.05]"
+                        : ""
+                    }
+                  >
+                    <div className="px-2 pb-1 flex items-center justify-between text-[10.5px] text-[var(--velox-ink-muted)]">
+                      <span>Sleeping</span>
+                      <span className="font-mono text-[10px]">0 MB</span>
+                    </div>
+                    <div className="space-y-1">
+                      {renderGroupRows("other:sleeping", workspaceView.ungrouped.sleeping)}
+                    </div>
+                  </div>
+                )}
+                {workspaceView.ungrouped.exited.length > 0 && (
+                  <div className="pt-2 mt-1.5 border-t border-white/[0.05]">
+                    <div className="px-2 pb-1 text-[10.5px] text-[var(--velox-ink-muted)]">
+                      Exited
+                    </div>
+                    <div className="space-y-1">
+                      {renderGroupRows("other:exited", workspaceView.ungrouped.exited)}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {renderGroupRows("awake", flatGroups.awake)}
+
+            {flatGroups.sleeping.length > 0 && (
+              <div
+                className={
+                  flatGroups.awake.length > 0 ? "pt-2.5 mt-2 border-t border-white/[0.06]" : ""
+                }
+              >
+                <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] text-[var(--velox-ink-muted)]">
+                  <span>Sleeping</span>
+                  <span className="font-mono text-[10.5px]">0 MB</span>
+                </div>
+                <div className="space-y-1">
+                  {renderGroupRows("sleeping", flatGroups.sleeping)}
+                </div>
+              </div>
+            )}
+
+            {flatGroups.exited.length > 0 && (
+              <div className="pt-2.5 mt-2 border-t border-white/[0.06]">
+                <div className="px-2 pb-1.5 text-[11px] text-[var(--velox-ink-muted)]">
+                  Exited
+                </div>
+                <div className="space-y-1">
+                  {renderGroupRows("exited", flatGroups.exited)}
+                </div>
+              </div>
+            )}
+
+            {onAddWorkspace && !trimmedFilter && (
+              <div className={sessions.length > 0 ? "pt-2.5 mt-2 border-t border-white/[0.06]" : "pt-2"}>
+                <button
+                  type="button"
+                  onClick={onAddWorkspace}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-dashed border-white/[0.1] hover:border-[var(--velox-accent)]/40 bg-transparent hover:bg-[var(--velox-hover)]/60 text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] flex items-center gap-2 transition-all cursor-pointer"
+                >
+                  <FolderPlus className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
+                  <span className="truncate">Add workspace folder</span>
+                </button>
+              </div>
+            )}
+          </>
         )}
 
-        {exitedSessions.length > 0 && (
-          <div className="pt-2.5 mt-2 border-t border-white/[0.06]">
-            <div className="px-2 pb-1.5 text-[11px] text-[var(--velox-ink-muted)]">Exited</div>
-            <div className="space-y-1">
-              {renderGroupRows("exited", exitedSessions)}
-            </div>
-          </div>
-        )}
-
-        {sessions.length === 0 && (
-          <div className="py-12 px-3 text-center">
+        {sessions.length === 0 && !hasWorkspaces && (
+          <div className="py-10 px-3 text-center">
             <p className="text-[12.5px] text-[var(--velox-ink-muted)]">No active sessions</p>
             <button
               type="button"
@@ -571,10 +1080,10 @@ export const Sidebar = memo(function Sidebar({
           </div>
         )}
 
-        {sessions.length > 0 && filteredSessions.length === 0 && (
+        {noFilterMatches && (
           <div className="py-10 px-3 text-center">
             <p className="text-[12px] text-[var(--velox-ink-muted)]">
-              No sessions match "{filterQuery}"
+              No sessions match &ldquo;{filterQuery}&rdquo;
             </p>
             <button
               type="button"
@@ -594,94 +1103,154 @@ export const Sidebar = memo(function Sidebar({
         />
       </div>
 
-      {/* Rich context menu */}
-      {contextMenu && menuSession && (
+      {/* Rich context menu (session or workspace) */}
+      {contextMenu && (menuSession || menuWorkspace) && (
         <div
           ref={menuRef}
           role="menu"
-          className="fixed z-50 min-w-[176px] py-1 rounded-xl bg-[var(--velox-elevated)] border border-white/[0.11] shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)] animate-velox-pop-in"
+          className="fixed z-50 min-w-[180px] py-1 rounded-xl bg-[var(--velox-elevated)] border border-white/[0.11] shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)] animate-velox-pop-in"
           style={{
             left: menuPos?.left ?? contextMenu.x,
             top: menuPos?.top ?? contextMenu.y,
             visibility: menuPos ? "visible" : "hidden",
           }}
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => handleRenameStart(menuSession)}
-            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <Pencil className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-            <span>Rename</span>
-          </button>
+          {menuSession && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleRenameStart(menuSession)}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+                <span>Rename</span>
+              </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              if (menuSession.status === "sleeping" || menuSession.status === "exited") {
-                onWakeSession(menuSession.id);
-              } else {
-                onSleepSession(menuSession.id);
-              }
-            }}
-            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            {menuSession.status === "sleeping" || menuSession.status === "exited" ? (
-              <>
-                <Play className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
-                <span>Wake session</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                <span>Sleep (free RAM)</span>
-              </>
-            )}
-          </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  if (menuSession.status === "sleeping" || menuSession.status === "exited") {
+                    onWakeSession(menuSession.id);
+                  } else {
+                    onSleepSession(menuSession.id);
+                  }
+                }}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {menuSession.status === "sleeping" || menuSession.status === "exited" ? (
+                  <>
+                    <Play className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
+                    <span>Wake session</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+                    <span>Sleep (free RAM)</span>
+                  </>
+                )}
+              </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              onDuplicateSession(menuSession);
-            }}
-            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-            <span>Duplicate session</span>
-          </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onDuplicateSession(menuSession);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+                <span>Duplicate session</span>
+              </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              onCopyPath(menuSession.cwd);
-            }}
-            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <ClipboardCopy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-            <span>Copy folder path</span>
-          </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onCopyPath(menuSession.cwd);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+                <span>Copy folder path</span>
+              </button>
 
-          <div className="my-1 border-t border-white/[0.07]" />
+              <div className="my-1 border-t border-white/[0.07]" />
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              onCloseSession(menuSession.id);
-            }}
-            className="w-full px-3 py-1.5 text-left text-[12px] text-rose-300 hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Close session</span>
-          </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onCloseSession(menuSession.id);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-rose-300 hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Close session</span>
+              </button>
+            </>
+          )}
+
+          {menuWorkspace && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  expandWorkspace(menuWorkspace.id);
+                  onOpenLauncherForWorkspace?.(menuWorkspace);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
+                <span className="truncate">New session here</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleWorkspaceRenameStart(menuWorkspace)}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+                <span>Rename workspace</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onCopyPath(menuWorkspace.path);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+                <span>Copy folder path</span>
+              </button>
+
+              <div className="my-1 border-t border-white/[0.07]" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onRemoveWorkspace?.(menuWorkspace.id);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[12px] text-rose-300 hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Remove workspace</span>
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -760,7 +1329,7 @@ export const Sidebar = memo(function Sidebar({
       )}
 
       {/* Footer quick hibernate action */}
-      {awakeSessions.length > 1 && (
+      {totalAwakeCount > 1 && (
         <div className="p-2 border-t border-white/[0.06]">
           <button
             type="button"
@@ -782,6 +1351,7 @@ export const Sidebar = memo(function Sidebar({
 interface SessionRowProps {
   rowRef: (el: HTMLDivElement | null) => void;
   session: SessionRecord;
+  workspacePath?: string;
   shortcutIndex?: number;
   activity: AgentActivity | null;
   isCompleted: boolean;
@@ -808,6 +1378,7 @@ interface SessionRowProps {
 const SessionRow = memo(function SessionRow({
   rowRef,
   session,
+  workspacePath,
   shortcutIndex,
   activity,
   isCompleted,
@@ -834,10 +1405,15 @@ const SessionRow = memo(function SessionRow({
   const isAsleep = isSleeping || session.status === "exited";
   const effectiveKind = session.activeAgent ?? session.agentKind;
   const state = isAsleep ? session.status : (activity ?? "idle");
+  const isWorking = state === "working";
   const showCompleted =
-    isCompleted && !isAsleep && state !== "working" && state !== "blocked";
-  const animation =
-    state === "working" ? (effectiveKind === "claude" ? "spin" : "float") : undefined;
+    isCompleted && !isAsleep && !isWorking && state !== "blocked";
+  const animation = isWorking ? (effectiveKind === "claude" ? "spin" : "float") : undefined;
+  const workingColor = WORKING_ACCENT[effectiveKind];
+
+  const folderLabel = workspacePath
+    ? (getWorkspaceRelativeSubpath(session.cwd, workspacePath) ?? getFolderBasename(session.cwd))
+    : getFolderBasename(session.cwd);
 
   return (
     <div
@@ -859,25 +1435,34 @@ const SessionRow = memo(function SessionRow({
           onSelect(session.id, 0);
         }
       }}
-      className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-all duration-150 cursor-pointer ${
+      className={`group relative flex items-center gap-2 px-2 py-2 rounded-lg transition-all duration-150 cursor-pointer ${
         isDragging ? "opacity-45 scale-[0.98]" : ""
       } ${
         isActive
           ? "velox-row-active bg-[var(--velox-active)] border border-white/[0.1]"
           : showCompleted
             ? "velox-row bg-[#22C55E]/[0.07] border border-[#22C55E]/25 hover:bg-[#22C55E]/[0.12]"
-            : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
+            : isWorking
+              ? "velox-row bg-[var(--velox-accent)]/[0.05] border border-[var(--velox-accent)]/20 hover:bg-[var(--velox-accent)]/[0.1]"
+              : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
       }`}
     >
-      {/* Left vertical status rail: glowing green when finished, theme accent when active */}
+      {/* Left vertical status rail: green when finished, agent accent when working, theme accent when active */}
       <span
         aria-hidden="true"
+        style={
+          !showCompleted && isWorking
+            ? { backgroundColor: workingColor, boxShadow: `0 0 8px ${workingColor}` }
+            : undefined
+        }
         className={`pointer-events-none absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full transition-all duration-200 ${
           showCompleted
             ? "bg-[#22C55E] opacity-100 scale-y-100 shadow-[0_0_10px_#22C55E]"
-            : isActive
-              ? "bg-[var(--velox-accent)] opacity-100 scale-y-100 shadow-[0_0_8px_var(--velox-accent)]"
-              : "bg-[var(--velox-accent)] opacity-0 scale-y-50"
+            : isWorking
+              ? "opacity-95 scale-y-100"
+              : isActive
+                ? "bg-[var(--velox-accent)] opacity-100 scale-y-100 shadow-[0_0_8px_var(--velox-accent)]"
+                : "bg-[var(--velox-accent)] opacity-0 scale-y-50"
         }`}
       />
 
@@ -894,20 +1479,49 @@ const SessionRow = memo(function SessionRow({
         />
       )}
 
-      {/* Agent icon: moves while working, red while it waits for an answer */}
+      {/* Agent icon with lightweight orbital activity ring while working */}
       <div
-        className="relative shrink-0"
+        className="relative w-6 h-6 flex items-center justify-center shrink-0"
         title={state === "blocked" ? "Waiting for your input" : state}
       >
+        {isWorking && (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className="pointer-events-none absolute inset-0 w-6 h-6"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="10.75"
+              fill="none"
+              stroke={workingColor}
+              strokeOpacity="0.2"
+              strokeWidth="1.5"
+            />
+            <g data-anim-orbit style={{ transformBox: "view-box", transformOrigin: "12px 12px" }}>
+              <circle
+                cx="12"
+                cy="12"
+                r="10.75"
+                fill="none"
+                stroke={workingColor}
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeDasharray="20 48"
+              />
+            </g>
+          </svg>
+        )}
         <span
-          // Remounted on every state change, which also drops the animation styles.
+          // Remounted on every state change, which also drops stale inline animation styles.
           key={state}
           data-anim={animation}
-          className="flex w-[18px] h-[18px]"
+          className="flex w-[17px] h-[17px] items-center justify-center"
         >
           <AgentIcon
             kind={effectiveKind}
-            className="w-[18px] h-[18px]"
+            className="w-[17px] h-[17px]"
             active={!isAsleep}
             blocked={state === "blocked"}
           />
@@ -915,7 +1529,7 @@ const SessionRow = memo(function SessionRow({
         {state === "blocked" && (
           <span
             aria-hidden="true"
-            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[var(--velox-surface)] animate-pulse"
+            className="absolute top-0 right-0 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[var(--velox-surface)] animate-pulse"
           />
         )}
       </div>
@@ -966,17 +1580,35 @@ const SessionRow = memo(function SessionRow({
           </div>
         )}
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="truncate text-[11px] font-mono text-[var(--velox-ink-muted)]">
-            {getCwdBasename(session.cwd)}
+          <span
+            title={session.cwd}
+            className="truncate text-[11px] font-mono text-[var(--velox-ink-muted)]"
+          >
+            {folderLabel}
           </span>
+          {isSleeping && workspacePath && (
+            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-white/[0.05] text-[var(--velox-ink-faint)]">
+              sleep
+            </span>
+          )}
           {state === "blocked" && (
             <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-rose-500/18 text-rose-300">
               input
             </span>
           )}
-          {state === "working" && (
-            <span className="shrink-0 text-[9.5px] font-medium text-[var(--velox-accent-soft)] opacity-85">
-              working
+          {isWorking && (
+            <span
+              style={{
+                color: workingColor,
+                backgroundColor: `color-mix(in srgb, ${workingColor} 16%, transparent)`,
+              }}
+              className="shrink-0 inline-flex items-center gap-1 text-[9.5px] font-semibold px-1.5 py-[0.5px] rounded"
+            >
+              <span
+                data-anim-dot
+                className="w-1.5 h-1.5 rounded-full bg-current shrink-0"
+              />
+              <span>working</span>
             </span>
           )}
           {showCompleted && (

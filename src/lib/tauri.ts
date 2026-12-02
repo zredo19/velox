@@ -148,6 +148,10 @@ function createDevMockApi() {
       "C:\\Users\\dev\\Projects\\api-gateway",
       "C:\\Users\\dev\\Projects\\design-system",
     ],
+    workspaces: [
+      { id: "ws-velox", name: "velox", path: "C:\\Users\\dev\\Projects\\velox" },
+      { id: "ws-api", name: "api-gateway", path: "C:\\Users\\dev\\Projects\\api-gateway" },
+    ],
     team: {
       enabled: false,
       displayName: "Dev",

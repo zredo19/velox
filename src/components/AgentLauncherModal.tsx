@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, X } from "lucide-react";
+import { Folder, FolderOpen, X } from "lucide-react";
 import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
-import type { AgentKind, AgentPreset } from "../types/ipc";
+import { normalizeWorkspacePath } from "../lib/workspaces";
+import type { AgentKind, AgentPreset, WorkspaceConfig } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
 
 export interface AgentLauncherModalProps {
@@ -10,7 +11,9 @@ export interface AgentLauncherModalProps {
   onClose: () => void;
   presets: AgentPreset[];
   recentDirs: string[];
+  workspaces?: WorkspaceConfig[];
   defaultCwd: string;
+  workspaceName?: string | null;
   initialKind?: AgentKind | null;
   onLaunch: (presetId: string, cwd: string, title?: string) => void;
 }
@@ -34,7 +37,9 @@ export function AgentLauncherModal({
   onClose,
   presets,
   recentDirs,
+  workspaces = [],
   defaultCwd,
+  workspaceName = null,
   initialKind = null,
   onLaunch,
 }: AgentLauncherModalProps) {
@@ -156,13 +161,24 @@ export function AgentLauncherModal({
       <div className="w-full max-w-[556px] bg-[var(--velox-surface)] border border-white/[0.1] rounded-xl shadow-[0_28px_70px_-20px_rgba(0,0,0,0.85)] overflow-hidden animate-velox-pop-in">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/[0.07]">
-          <div>
-            <h2
-              id="velox-launcher-title"
-              className="text-[14.5px] font-medium text-[var(--velox-ink)]"
-            >
-              Launch agent
-            </h2>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2
+                id="velox-launcher-title"
+                className="text-[14.5px] font-medium text-[var(--velox-ink)]"
+              >
+                Launch agent
+              </h2>
+              {workspaceName && (
+                <span
+                  title={defaultCwd}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--velox-accent)]/15 border border-[var(--velox-accent)]/30 text-[11px] font-medium text-[var(--velox-accent-soft)] truncate max-w-[220px]"
+                >
+                  <Folder className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{workspaceName}</span>
+                </span>
+              )}
+            </div>
             <p className="text-[12px] text-[var(--velox-ink-soft)] mt-0.5">
               Pick an agent and project folder — press 1–{sortedPresets.length} or Enter
             </p>
@@ -285,23 +301,52 @@ export function AgentLauncherModal({
               </p>
             )}
 
-            {recentDirs.length > 0 && (
+            {(workspaces.length > 0 || recentDirs.length > 0) && (
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {recentDirs.slice(0, 5).map((dir) => (
-                  <button
-                    key={dir}
-                    type="button"
-                    onClick={() => setCwd(dir)}
-                    title={dir}
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
-                      cwd.toLowerCase() === dir.toLowerCase()
-                        ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/45 text-[var(--velox-accent-soft)]"
-                        : "bg-[var(--velox-canvas)]/70 border-white/[0.06] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:border-white/[0.14]"
-                    }`}
-                  >
-                    {getShortPath(dir)}
-                  </button>
-                ))}
+                {workspaces.map((ws) => {
+                  const selected =
+                    normalizeWorkspacePath(cwd) === normalizeWorkspacePath(ws.path);
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      onClick={() => setCwd(ws.path)}
+                      title={ws.path}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                        selected
+                          ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/55 text-[var(--velox-accent-soft)]"
+                          : "bg-[var(--velox-elevated)]/80 border-white/[0.09] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:border-white/[0.18]"
+                      }`}
+                    >
+                      <Folder className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                      <span>{ws.name}</span>
+                    </button>
+                  );
+                })}
+                {recentDirs
+                  .filter(
+                    (dir) =>
+                      !workspaces.some(
+                        (ws) =>
+                          normalizeWorkspacePath(ws.path) === normalizeWorkspacePath(dir),
+                      ),
+                  )
+                  .slice(0, 5)
+                  .map((dir) => (
+                    <button
+                      key={dir}
+                      type="button"
+                      onClick={() => setCwd(dir)}
+                      title={dir}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                        normalizeWorkspacePath(cwd) === normalizeWorkspacePath(dir)
+                          ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/45 text-[var(--velox-accent-soft)]"
+                          : "bg-[var(--velox-canvas)]/70 border-white/[0.06] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:border-white/[0.14]"
+                      }`}
+                    >
+                      {getShortPath(dir)}
+                    </button>
+                  ))}
               </div>
             )}
           </div>

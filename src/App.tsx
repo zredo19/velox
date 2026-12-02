@@ -1,8 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { partitionSessions, useSessions } from "./hooks/useSessions";
+import { useSessions } from "./hooks/useSessions";
 import { useSystemTelemetry } from "./hooks/useSystemTelemetry";
 import { useTeam } from "./hooks/useTeam";
+import {
+  getFolderBasename,
+  getOrderedVisibleSessions,
+  normalizeWorkspacePath,
+} from "./lib/workspaces";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { TerminalPane } from "./components/TerminalPane";
@@ -26,7 +31,13 @@ import {
   unlockCompletionSound,
 } from "./lib/completionSound";
 import { veloxApi } from "./lib/tauri";
-import type { AgentKind, LocalMessageEvent, SessionRecord, VeloxConfig } from "./types/ipc";
+import type {
+  AgentKind,
+  LocalMessageEvent,
+  SessionRecord,
+  VeloxConfig,
+  WorkspaceConfig,
+} from "./types/ipc";
 
 // Lazily code-split overlay modals & drawers to keep initial startup bundle lean
 const AgentLauncherModal = lazy(() =>
@@ -79,6 +90,10 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherKind, setLauncherKind] = useState<AgentKind | null>(null);
+  const [launcherTarget, setLauncherTarget] = useState<{
+    cwd: string;
+    workspaceName: string;
+  } | null>(null);
   const [mcpDrawerOpen, setMcpDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -255,6 +270,7 @@ export function App() {
       (selectedPeerObj.online && !selectedRemoteSession));
 
   const defaultCwd = config?.defaultCwd ?? "";
+  const workspaces = useMemo(() => config?.workspaces ?? [], [config?.workspaces]);
   const fontFamily =
     config?.fontFamily ??
     "'JetBrains Mono', 'Cascadia Code', Consolas, monospace";
@@ -270,9 +286,9 @@ export function App() {
     themePreference,
   );
 
-  const { visible: visibleSessions } = useMemo(
-    () => partitionSessions(sessions),
-    [sessions],
+  const visibleSessions = useMemo(
+    () => getOrderedVisibleSessions(sessions, workspaces),
+    [sessions, workspaces],
   );
 
   const { blockedCount, workingCount, completedCount } = useMemo(() => {
@@ -296,16 +312,90 @@ export function App() {
     !!activeSession &&
     activeSession.status !== "sleeping";
 
-  const openLauncher = useCallback((kind: AgentKind | null = null) => {
-    setLauncherKind(kind);
-    setLauncherOpen(true);
-  }, []);
+  const openLauncher = useCallback(
+    (
+      kind: AgentKind | null = null,
+      target: { cwd: string; workspaceName: string } | null = null,
+    ) => {
+      setLauncherKind(kind);
+      setLauncherTarget(target);
+      setLauncherOpen(true);
+    },
+    [],
+  );
 
-  const handleOpenDefaultLauncher = useCallback(() => openLauncher(null), [openLauncher]);
+  const handleOpenDefaultLauncher = useCallback(() => openLauncher(null, null), [openLauncher]);
+
+  const handleOpenLauncherForWorkspace = useCallback(
+    (workspace: WorkspaceConfig) => {
+      openLauncher(null, { cwd: workspace.path, workspaceName: workspace.name });
+    },
+    [openLauncher],
+  );
+
+  const handleAddWorkspace = useCallback(async () => {
+    if (!config) return;
+    try {
+      const picked = await veloxApi.pickDirectory(defaultCwd || undefined);
+      if (!picked) return;
+      const normalized = normalizeWorkspacePath(picked);
+      const existing = workspaces.find(
+        (w) => normalizeWorkspacePath(w.path) === normalized,
+      );
+      if (existing) {
+        showToast(`Workspace already added · ${existing.name}`);
+        return;
+      }
+      const name = getFolderBasename(picked);
+      const id =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const nextWorkspaces: WorkspaceConfig[] = [
+        ...workspaces,
+        { id, name, path: picked },
+      ];
+      await updateConfig({ ...config, recentDirs, workspaces: nextWorkspaces });
+      showToast(`Workspace added · ${name}`);
+    } catch {
+      showToast("Failed to add workspace folder");
+    }
+  }, [config, defaultCwd, recentDirs, workspaces, updateConfig, showToast]);
+
+  const handleRemoveWorkspace = useCallback(
+    (id: string) => {
+      if (!config) return;
+      const target = workspaces.find((w) => w.id === id);
+      if (!target) return;
+      const nextWorkspaces = workspaces.filter((w) => w.id !== id);
+      void updateConfig({ ...config, recentDirs, workspaces: nextWorkspaces }).then(() => {
+        showToast(`Workspace removed · ${target.name}`);
+      });
+    },
+    [config, recentDirs, workspaces, updateConfig, showToast],
+  );
+
+  const handleRenameWorkspace = useCallback(
+    (id: string, name: string) => {
+      if (!config) return;
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const nextWorkspaces = workspaces.map((w) =>
+        w.id === id ? { ...w, name: trimmed } : w,
+      );
+      void updateConfig({ ...config, recentDirs, workspaces: nextWorkspaces });
+    },
+    [config, recentDirs, workspaces, updateConfig],
+  );
+
+  const handleAddWorkspaceClick = useCallback(() => {
+    void handleAddWorkspace();
+  }, [handleAddWorkspace]);
 
   const closeLauncher = useCallback(() => {
     setLauncherOpen(false);
     setLauncherKind(null);
+    setLauncherTarget(null);
   }, []);
 
   const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
@@ -539,7 +629,7 @@ export function App() {
       };
 
       if (e.shiftKey) {
-        if (key === "n") run(() => setLauncherOpen((v) => !v));
+        if (key === "n") run(() => { setLauncherTarget(null); setLauncherOpen((v) => !v); });
         else if (key === "b") run(() => setSidebarOpen((v) => !v));
         else if (key === "m") run(() => setMcpDrawerOpen((v) => !v));
         else if (key === "p") run(() => setPaletteOpen((v) => !v));
@@ -549,7 +639,7 @@ export function App() {
       }
 
       // Plain Ctrl+N opens launcher, Ctrl+K opens Command Palette, Ctrl+/ opens Shortcuts
-      if (key === "n") run(() => setLauncherOpen((v) => !v));
+      if (key === "n") run(() => { setLauncherTarget(null); setLauncherOpen((v) => !v); });
       else if (key === "k") run(() => setPaletteOpen((v) => !v));
       else if (key === "/") run(() => setShortcutsOpen((v) => !v));
       else if (key === ",") run(() => setSettingsOpen((v) => !v));
@@ -643,6 +733,7 @@ export function App() {
         >
           <Sidebar
             sessions={sessions}
+            workspaces={workspaces}
             activity={activity}
             completedSessions={completedSessions}
             activeSessionId={selectedRemote ? null : activeSessionId}
@@ -662,6 +753,10 @@ export function App() {
             onReorderSessions={handleReorderSessions}
             onSleepIdleSessions={handleSleepIdleSessions}
             onOpenLauncher={handleOpenDefaultLauncher}
+            onOpenLauncherForWorkspace={handleOpenLauncherForWorkspace}
+            onAddWorkspace={handleAddWorkspaceClick}
+            onRemoveWorkspace={handleRemoveWorkspace}
+            onRenameWorkspace={handleRenameWorkspace}
             onLaunchAgentKind={handleLaunchAgentKind}
             onOpenSettings={handleOpenSettings}
           />
@@ -763,7 +858,9 @@ export function App() {
             onClose={closeLauncher}
             presets={presets}
             recentDirs={recentDirs}
-            defaultCwd={defaultCwd}
+            workspaces={workspaces}
+            defaultCwd={launcherTarget?.cwd ?? defaultCwd}
+            workspaceName={launcherTarget?.workspaceName ?? null}
             initialKind={launcherKind}
             onLaunch={handleLaunch}
           />

@@ -176,6 +176,7 @@ export function SettingsModal({
         ...draft,
         mcpGatewayPort: parsedMcpPort,
         recentDirs: config?.recentDirs ?? draft.recentDirs,
+        workspaces: config?.workspaces ?? draft.workspaces,
         team: normalizedTeam,
       });
       onClose();
@@ -193,6 +194,7 @@ export function SettingsModal({
     teamValidation.summaryError,
     teamDraft,
     config?.recentDirs,
+    config?.workspaces,
     onSave,
     onClose,
   ]);

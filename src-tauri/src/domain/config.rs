@@ -60,10 +60,27 @@ pub struct VeloxConfig {
     #[serde(default)]
     pub recent_dirs: Vec<String>,
 
+    /// Saved project workspaces shown in the sidebar for grouping & quick session launch.
+    /// Kept after plain values because TOML emits arrays of tables after scalars.
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceConfig>,
+
     /// Velox Online: share sessions with teammates over Tailscale (see docs/online/PLAN.md).
-    /// Must stay the LAST field: TOML emits tables after plain values.
+    /// Must stay after plain values: TOML emits tables after scalars.
     #[serde(default)]
     pub team: TeamConfig,
+}
+
+/// One pinned project folder ("Workspace") in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceConfig {
+    /// Stable identifier for UI collapse/rename/delete operations.
+    pub id: String,
+    /// Display name shown in the sidebar (defaults to folder basename, e.g. "CIG", "ficha0qa").
+    pub name: String,
+    /// Absolute directory path used as the working directory for sessions launched in it.
+    pub path: String,
 }
 
 /// Velox Online settings (`[team]` table in config.toml).
@@ -201,6 +218,7 @@ impl Default for VeloxConfig {
             animated_backgrounds: true,
             completion_sound: true,
             recent_dirs: vec![default_cwd()],
+            workspaces: Vec::new(),
             team: TeamConfig::default(),
         }
     }
@@ -334,6 +352,50 @@ mod tests {
 
         let _cfg = VeloxConfig::load_or_default_from(&path);
         assert!(path.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspaces_round_trip_with_team_peers_and_legacy_configs() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-ws-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        // Legacy config without workspaces must deserialize cleanly with empty workspaces.
+        std::fs::write(
+            &path,
+            "defaultCwd = 'D:\\\\Workspace'\nfontSize = 14\n[team]\nenabled = false\n",
+        )
+        .unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert!(legacy.workspaces.is_empty());
+        assert_eq!(legacy.font_size, 14);
+
+        // Saving with both workspaces and team peers must produce valid TOML and round-trip.
+        let mut cfg = VeloxConfig::default();
+        cfg.workspaces = vec![
+            WorkspaceConfig {
+                id: "ws-1".into(),
+                name: "CIG".into(),
+                path: r"D:\Workspace\CIG".into(),
+            },
+            WorkspaceConfig {
+                id: "ws-2".into(),
+                name: "ficha0qa".into(),
+                path: r"D:\Workspace\ficha0qa".into(),
+            },
+        ];
+        cfg.team.peers.push(PeerConfig {
+            name: "Benja".into(),
+            host: "100.64.0.1".into(),
+            port: 43120,
+            full_control: false,
+        });
+        cfg.save_to(&path).unwrap();
+
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(reloaded.workspaces, cfg.workspaces);
+        assert_eq!(reloaded.team.peers, cfg.team.peers);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

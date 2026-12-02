@@ -106,6 +106,12 @@ export interface SystemTelemetry {
   sessionRam: Record<string, number>;
 }
 
+export interface WorkspaceConfig {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface VeloxConfig {
   scrollbackBytes: number;
   autoHibernateMinutes: number;
@@ -119,6 +125,7 @@ export interface VeloxConfig {
   animatedBackgrounds: boolean;
   completionSound: boolean;
   recentDirs: string[];
+  workspaces: WorkspaceConfig[];
   team: TeamConfig;
 }
 
