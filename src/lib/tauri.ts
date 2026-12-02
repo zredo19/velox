@@ -402,6 +402,10 @@ function createDevMockApi() {
       sessions = sessions.map((s) => (s.id === sessionId ? { ...s, title } : s));
       return sessions.find((s) => s.id === sessionId)!;
     },
+    moveSessionCwd: async (sessionId: string, cwd: string) => {
+      sessions = sessions.map((s) => (s.id === sessionId ? { ...s, cwd } : s));
+      return sessions.find((s) => s.id === sessionId)!;
+    },
     reorderSessions: async (sessionIds: string[]) => {
       const map = new Map(sessions.map((s) => [s.id, s]));
       const next: SessionRecord[] = [];
@@ -591,6 +595,8 @@ const tauriApi = {
     invoke<void>("close_session", { sessionId }),
   renameSession: (sessionId: string, title: string) =>
     invoke<SessionRecord>("rename_session", { sessionId, title }),
+  moveSessionCwd: (sessionId: string, cwd: string) =>
+    invoke<SessionRecord>("move_session_cwd", { sessionId, cwd }),
   reorderSessions: (sessionIds: string[]) =>
     invoke<SessionRecord[]>("reorder_sessions", { sessionIds }),
   writePty: (sessionId: string, data: string) =>

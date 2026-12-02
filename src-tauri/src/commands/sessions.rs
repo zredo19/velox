@@ -90,6 +90,18 @@ pub fn rename_session(
 }
 
 #[tauri::command(async)]
+pub fn move_session_cwd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    cwd: String,
+) -> VeloxResult<SessionRecord> {
+    let record = state.sessions.move_session_cwd(&app, &session_id, cwd)?;
+    state.team.sync_local_sessions_now();
+    Ok(record)
+}
+
+#[tauri::command(async)]
 pub fn set_session_shared(
     app: AppHandle,
     state: State<'_, AppState>,

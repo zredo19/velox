@@ -79,6 +79,7 @@ export function App() {
     sleepIdleSessions,
     closeSession,
     renameSession,
+    moveSessionCwd,
     reorderSessions,
     updateConfig,
     applyLoadedConfig,
@@ -458,6 +459,28 @@ export function App() {
     [renameSession],
   );
 
+  const handleMoveSessionToWorkspace = useCallback(
+    (session: SessionRecord, workspace: WorkspaceConfig) => {
+      void moveSessionCwd(session.id, workspace.path)
+        .then((updated) => {
+          const isAsleep = updated.status === "sleeping" || updated.status === "exited";
+          const effective = updated.activeAgent ?? updated.agentKind;
+          if (isAsleep) {
+            showToast(`Moved to ${workspace.name}`, 2400);
+          } else if (effective === "shell") {
+            showToast(`Moved to ${workspace.name} · folder switched`, 2600);
+          } else {
+            showToast(
+              `Moved to ${workspace.name} · sleep & wake to restart agent there`,
+              3600,
+            );
+          }
+        })
+        .catch(() => {});
+    },
+    [moveSessionCwd, showToast],
+  );
+
   const handleReorderSessions = useCallback(
     (ids: string[]) => {
       void reorderSessions(ids);
@@ -748,6 +771,7 @@ export function App() {
             onSleepSession={handleSleepSession}
             onCloseSession={handleCloseSession}
             onRenameSession={handleRenameSession}
+            onMoveSessionToWorkspace={handleMoveSessionToWorkspace}
             onDuplicateSession={handleDuplicateSession}
             onCopyPath={handleCopyPath}
             onReorderSessions={handleReorderSessions}

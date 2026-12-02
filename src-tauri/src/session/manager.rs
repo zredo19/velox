@@ -1196,6 +1196,44 @@ impl SessionManager {
         Ok(updated)
     }
 
+    pub fn move_session_cwd(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        cwd: String,
+    ) -> VeloxResult<SessionRecord> {
+        let (updated, changed, should_cd_shell) = {
+            let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            update_session_cwd_in_list(&mut guard, session_id, &cwd)?
+        };
+
+        if !changed {
+            return Ok(updated);
+        }
+
+        let clean = updated.cwd.clone();
+        {
+            let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+            cfg.record_recent_dir(&clean);
+            let _ = cfg.save();
+        }
+
+        if should_cd_shell && self.pty.is_alive(session_id) {
+            let escaped = clean.replace('\'', "''");
+            let cmd = format!("Set-Location -LiteralPath '{escaped}'\r");
+            let _ = self.pty.write(session_id, cmd.as_bytes());
+        }
+
+        self.persist_current_sessions();
+        let _ = app.emit(
+            "session-updated",
+            SessionUpdatedEvent {
+                session: updated.clone(),
+            },
+        );
+        Ok(updated)
+    }
+
     pub fn reorder_sessions(&self, session_ids: &[String]) -> Vec<SessionRecord> {
         let snapshot = {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
@@ -2099,6 +2137,53 @@ pub fn apply_session_order(sessions: &mut Vec<SessionRecord>, session_ids: &[Str
     *sessions = reordered;
 }
 
+fn update_session_cwd_in_list(
+    sessions: &mut [SessionRecord],
+    session_id: &str,
+    cwd: &str,
+) -> VeloxResult<(SessionRecord, bool, bool)> {
+    let clean = cwd.trim();
+    if clean.is_empty() {
+        return Err(VeloxError::InvalidInput(
+            "Target workspace folder cannot be empty".to_string(),
+        ));
+    }
+    if !Path::new(clean).is_dir() {
+        return Err(VeloxError::InvalidInput(format!(
+            "Workspace folder does not exist: {clean}"
+        )));
+    }
+
+    let record = sessions
+        .iter_mut()
+        .find(|s| s.id == session_id)
+        .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
+
+    let norm_old = record
+        .cwd
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let norm_new = clean
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+
+    if norm_old == norm_new {
+        return Ok((record.clone(), false, false));
+    }
+
+    record.cwd = clean.to_string();
+    let effective = record.active_agent.unwrap_or(record.agent_kind);
+    let is_awake = !matches!(
+        record.status,
+        SessionStatus::Sleeping | SessionStatus::Exited
+    );
+    let should_cd_shell = is_awake && effective == AgentKind::Shell;
+    Ok((record.clone(), true, should_cd_shell))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2647,5 +2732,71 @@ mod tests {
 
         assert_eq!(sessions[0].agent_session_id.as_deref(), Some(parent_id));
         assert_eq!(sessions[0].previous_agent_session_ids, vec![sub_1.to_string()]);
+    }
+
+    #[test]
+    fn update_session_cwd_moves_folder_and_flags_live_shell_cd() {
+        let dir_a = std::env::temp_dir().join(format!("velox-mv-a-{}", uuid::Uuid::new_v4()));
+        let dir_b = std::env::temp_dir().join(format!("velox-mv-b-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let a_str = dir_a.to_string_lossy().into_owned();
+        let b_str = dir_b.to_string_lossy().into_owned();
+
+        let mut shell_awake = dummy_session("s-shell");
+        shell_awake.agent_kind = AgentKind::Shell;
+        shell_awake.active_agent = Some(AgentKind::Shell);
+        shell_awake.status = SessionStatus::Running;
+        shell_awake.cwd = a_str.clone();
+
+        let mut claude_awake = dummy_session("s-claude");
+        claude_awake.agent_kind = AgentKind::Claude;
+        claude_awake.active_agent = Some(AgentKind::Claude);
+        claude_awake.status = SessionStatus::Running;
+        claude_awake.cwd = a_str.clone();
+
+        let mut shell_sleep = dummy_session("s-sleep");
+        shell_sleep.agent_kind = AgentKind::Shell;
+        shell_sleep.active_agent = None;
+        shell_sleep.status = SessionStatus::Sleeping;
+        shell_sleep.cwd = a_str.clone();
+
+        let mut list = vec![shell_awake, claude_awake, shell_sleep];
+
+        let (moved_shell, changed, should_cd) =
+            update_session_cwd_in_list(&mut list, "s-shell", &b_str).unwrap();
+        assert!(changed);
+        assert!(should_cd);
+        assert_eq!(moved_shell.cwd, b_str);
+
+        // Equivalent path is a no-op
+        let (_, changed_again, should_cd_again) =
+            update_session_cwd_in_list(&mut list, "s-shell", &format!("{b_str}\\")).unwrap();
+        assert!(!changed_again);
+        assert!(!should_cd_again);
+
+        // Awake agent updates cwd without attempting shell cd
+        let (moved_claude, changed_c, should_cd_c) =
+            update_session_cwd_in_list(&mut list, "s-claude", &b_str).unwrap();
+        assert!(changed_c);
+        assert!(!should_cd_c);
+        assert_eq!(moved_claude.cwd, b_str);
+
+        // Sleeping shell updates cwd without attempting live shell cd
+        let (_, changed_s, should_cd_s) =
+            update_session_cwd_in_list(&mut list, "s-sleep", &b_str).unwrap();
+        assert!(changed_s);
+        assert!(!should_cd_s);
+
+        // Missing folder returns error
+        assert!(update_session_cwd_in_list(
+            &mut list,
+            "s-shell",
+            r"D:\__velox_definitely_does_not_exist_12345__"
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 }

@@ -69,6 +69,7 @@ pub fn run() {
             commands::sessions::sleep_idle_sessions,
             commands::sessions::close_session,
             commands::sessions::rename_session,
+            commands::sessions::move_session_cwd,
             commands::sessions::reorder_sessions,
             commands::sessions::set_session_shared,
             commands::sessions::write_pty,

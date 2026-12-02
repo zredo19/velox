@@ -295,6 +295,22 @@ export function useSessions() {
     }
   }, []);
 
+  const moveSessionCwd = useCallback(
+    async (id: string, cwd: string) => {
+      try {
+        setError(null);
+        const session = await veloxApi.moveSessionCwd(id, cwd);
+        setSessions((prev) => upsertSession(prev, session));
+        void refreshRecentDirs();
+        return session;
+      } catch (err) {
+        setError(getErrorMessage(err, "Failed to move session folder"));
+        throw err;
+      }
+    },
+    [refreshRecentDirs],
+  );
+
   const reorderSessions = useCallback(async (sessionIds: string[]) => {
     const previous = sessionsRef.current;
     setSessions((prev) => reorderListByIds(prev, sessionIds));
@@ -349,6 +365,7 @@ export function useSessions() {
     sleepIdleSessions,
     closeSession,
     renameSession,
+    moveSessionCwd,
     reorderSessions,
     updateConfig,
     applyLoadedConfig,

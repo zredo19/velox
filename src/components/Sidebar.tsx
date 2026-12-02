@@ -28,6 +28,7 @@ import type {
 import type { AgentActivity } from "../lib/agentActivity";
 import { partitionSessions } from "../hooks/useSessions";
 import {
+  findMatchingWorkspace,
   getFolderBasename,
   getOrderedVisibleSessions,
   getWorkspaceRelativeSubpath,
@@ -64,6 +65,7 @@ export interface SidebarProps {
   onSleepSession: (id: string) => void;
   onCloseSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
+  onMoveSessionToWorkspace?: (session: SessionRecord, workspace: WorkspaceConfig) => void;
   onDuplicateSession: (session: SessionRecord) => void;
   onCopyPath: (path: string) => void;
   onReorderSessions: (sessionIds: string[]) => void;
@@ -77,8 +79,8 @@ export interface SidebarProps {
   onOpenSettings?: () => void;
 }
 
-const ANIMATION_STEP_MS = 125;
-const PULSE_PERIOD_MS = 1200;
+const ANIMATION_STEP_MS = 100;
+const PULSE_PERIOD_MS = 1100;
 
 const WORKING_ACCENT: Record<AgentKind, string> = {
   claude: "#F08F69",
@@ -90,22 +92,13 @@ const WORKING_ACCENT: Record<AgentKind, string> = {
 
 /**
  * Animates working agent icons, orbital rings, and status dots from a single low-frequency
- * timer (8 Hz) that pauses when hidden and stops completely when idle. Avoiding 60/144 Hz CSS
- * infinite animations keeps WebView2 compositor work near zero while making active work
- * unmistakable at a glance:
- * - Claude's 12-spoke mark rotates in 15° half-spoke steps (breaking 30° symmetry) + breathes.
- * - Other agents visibly bob and breathe.
- * - An orbital arc rotates cleanly around every working icon in 30° clock steps.
+ * timer (10 Hz) that pauses when hidden and stops completely when idle. Intentionally does
+ * NOT bail out on `prefers-reduced-motion: reduce` because Windows "Best performance" mode
+ * sets that media query globally and would freeze the working indicator completely.
  */
 function useIconAnimation(rootRef: React.RefObject<HTMLElement | null>, active: boolean) {
   useEffect(() => {
     if (!active) return;
-    if (
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-    ) {
-      return;
-    }
 
     let step = 0;
     const tick = () => {
@@ -126,8 +119,8 @@ function useIconAnimation(rootRef: React.RefObject<HTMLElement | null>, active: 
       const floatScale = (1 + 0.055 * cosP).toFixed(3);
       const floatOpacity = (0.76 + 0.24 * cosP).toFixed(2);
       const orbitDeg = (step % 12) * 30;
-      const dotOpacity = (0.35 + 0.65 * (0.5 + 0.5 * cosP)).toFixed(2);
-      const dotScale = (0.82 + 0.3 * (0.5 + 0.5 * cosP)).toFixed(2);
+      const dotOpacity = (0.3 + 0.7 * (0.5 + 0.5 * cosP)).toFixed(2);
+      const dotScale = (0.78 + 0.36 * (0.5 + 0.5 * cosP)).toFixed(2);
 
       root.querySelectorAll<HTMLElement>("[data-anim]").forEach((icon) => {
         if (icon.dataset.anim === "spin") {
@@ -138,7 +131,7 @@ function useIconAnimation(rootRef: React.RefObject<HTMLElement | null>, active: 
         }
       });
 
-      root.querySelectorAll<HTMLElement | SVGElement>("[data-anim-orbit]").forEach((ring) => {
+      root.querySelectorAll<HTMLElement>("[data-anim-orbit]").forEach((ring) => {
         ring.style.transform = `rotate(${orbitDeg}deg)`;
       });
 
@@ -202,6 +195,7 @@ export const Sidebar = memo(function Sidebar({
   onSleepSession,
   onCloseSession,
   onRenameSession,
+  onMoveSessionToWorkspace,
   onDuplicateSession,
   onCopyPath,
   onReorderSessions,
@@ -230,6 +224,7 @@ export const Sidebar = memo(function Sidebar({
     groupKey: string;
     dragIndex: number;
     insertSlot: number;
+    targetWorkspaceId: string | null;
   } | null>(null);
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -238,9 +233,14 @@ export const Sidebar = memo(function Sidebar({
   const asideRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const workspaceDropRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const groupListsRef = useRef<Map<string, SessionRecord[]>>(new Map());
   const sessionsRef = useRef<SessionRecord[]>(sessions);
   sessionsRef.current = sessions;
+  const workspacesRef = useRef<WorkspaceConfig[]>(workspaces);
+  workspacesRef.current = workspaces;
+  const onMoveToWorkspaceRef = useRef(onMoveSessionToWorkspace);
+  onMoveToWorkspaceRef.current = onMoveSessionToWorkspace;
   const suppressClickRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const pendingSleepSelectRef = useRef<number | undefined>(undefined);
@@ -488,15 +488,20 @@ export const Sidebar = memo(function Sidebar({
     if (trimmedFilter) return; // Disable drag-reorder while filtered
     if (e.button !== 0 || renamingId === session.id) return;
     if ((e.target as HTMLElement).closest("button, input")) return;
-    if ((groupListsRef.current.get(groupKey)?.length ?? 0) <= 1) return;
+    const canMoveBetweenWorkspaces =
+      workspacesRef.current.length > 0 && Boolean(onMoveToWorkspaceRef.current);
+    const canReorderInGroup = (groupListsRef.current.get(groupKey)?.length ?? 0) > 1;
+    if (!canMoveBetweenWorkspaces && !canReorderInGroup) return;
 
     cleanupDragRef.current?.();
 
+    const sourceWorkspaceId = groupKey.startsWith("ws:") ? groupKey.split(":")[1] : null;
     const startX = e.clientX;
     const startY = e.clientY;
     const pointerId = e.pointerId;
     let dragging = false;
     let lastSlot = index;
+    let lastTargetWorkspaceId: string | null = null;
 
     const cleanup = () => {
       window.removeEventListener("pointermove", onPointerMove);
@@ -517,15 +522,36 @@ export const Sidebar = memo(function Sidebar({
         document.body.style.cursor = "grabbing";
       }
 
+      // Check whether the pointer is hovering over a DIFFERENT workspace drop zone.
+      let hoveredWorkspaceId: string | null = null;
+      if (canMoveBetweenWorkspaces) {
+        for (const [wsId, el] of workspaceDropRefs.current.entries()) {
+          if (wsId === sourceWorkspaceId) continue;
+          const rect = el.getBoundingClientRect();
+          if (
+            ev.clientX >= rect.left &&
+            ev.clientX <= rect.right &&
+            ev.clientY >= rect.top &&
+            ev.clientY <= rect.bottom
+          ) {
+            hoveredWorkspaceId = wsId;
+            break;
+          }
+        }
+      }
+      lastTargetWorkspaceId = hoveredWorkspaceId;
+
       const list = groupListsRef.current.get(groupKey) ?? [];
       let slot = list.length;
-      for (let i = 0; i < list.length; i += 1) {
-        const el = rowRefs.current.get(list[i].id);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (ev.clientY < rect.top + rect.height / 2) {
-          slot = i;
-          break;
+      if (!hoveredWorkspaceId) {
+        for (let i = 0; i < list.length; i += 1) {
+          const el = rowRefs.current.get(list[i].id);
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          if (ev.clientY < rect.top + rect.height / 2) {
+            slot = i;
+            break;
+          }
         }
       }
       lastSlot = slot;
@@ -535,7 +561,8 @@ export const Sidebar = memo(function Sidebar({
         sessionId: session.id,
         groupKey,
         dragIndex: currentDragIdx,
-        insertSlot: slot,
+        insertSlot: hoveredWorkspaceId ? -1 : slot,
+        targetWorkspaceId: hoveredWorkspaceId,
       });
     };
 
@@ -546,21 +573,31 @@ export const Sidebar = memo(function Sidebar({
           suppressClickRef.current = false;
         }, 0);
         if (commit) {
-          const list = groupListsRef.current.get(groupKey) ?? [];
-          const curIdx = list.findIndex((s) => s.id === session.id);
-          if (curIdx >= 0 && lastSlot !== curIdx && lastSlot !== curIdx + 1) {
-            const nextBucket = [...list];
-            const [moved] = nextBucket.splice(curIdx, 1);
-            const targetIdx = lastSlot > curIdx ? lastSlot - 1 : lastSlot;
-            nextBucket.splice(targetIdx, 0, moved);
-
-            // Splice the reordered bucket back into the full session order in-place.
-            const bucketIdSet = new Set(list.map((s) => s.id));
-            let bucketCursor = 0;
-            const allIds = sessionsRef.current.map((s) =>
-              bucketIdSet.has(s.id) ? nextBucket[bucketCursor++].id : s.id,
+          if (lastTargetWorkspaceId && onMoveToWorkspaceRef.current) {
+            const targetWs = workspacesRef.current.find(
+              (w) => w.id === lastTargetWorkspaceId,
             );
-            onReorderRef.current(allIds);
+            if (targetWs) {
+              expandWorkspace(targetWs.id);
+              onMoveToWorkspaceRef.current(session, targetWs);
+            }
+          } else {
+            const list = groupListsRef.current.get(groupKey) ?? [];
+            const curIdx = list.findIndex((s) => s.id === session.id);
+            if (curIdx >= 0 && lastSlot !== curIdx && lastSlot !== curIdx + 1) {
+              const nextBucket = [...list];
+              const [moved] = nextBucket.splice(curIdx, 1);
+              const targetIdx = lastSlot > curIdx ? lastSlot - 1 : lastSlot;
+              nextBucket.splice(targetIdx, 0, moved);
+
+              // Splice the reordered bucket back into the full session order in-place.
+              const bucketIdSet = new Set(list.map((s) => s.id));
+              let bucketCursor = 0;
+              const allIds = sessionsRef.current.map((s) =>
+                bucketIdSet.has(s.id) ? nextBucket[bucketCursor++].id : s.id,
+              );
+              onReorderRef.current(allIds);
+            }
           }
         }
       }
@@ -587,7 +624,8 @@ export const Sidebar = memo(function Sidebar({
     workspacePath?: string,
   ) =>
     list.map((session, index) => {
-      const isActiveDragGroup = dragState?.groupKey === groupKey;
+      const isActiveDragGroup =
+        dragState?.groupKey === groupKey && !dragState.targetWorkspaceId;
       const showBefore =
         isActiveDragGroup &&
         dragState.insertSlot === index &&
@@ -799,9 +837,21 @@ export const Sidebar = memo(function Sidebar({
                     activity[s.id] !== "blocked",
                 );
                 const isRenamingWs = renamingWorkspaceId === workspace.id;
+                const isDropTarget = dragState?.targetWorkspaceId === workspace.id;
 
                 return (
-                  <div key={workspace.id} className="space-y-1">
+                  <div
+                    key={workspace.id}
+                    ref={(el) => {
+                      if (el) workspaceDropRefs.current.set(workspace.id, el);
+                      else workspaceDropRefs.current.delete(workspace.id);
+                    }}
+                    className={`space-y-1 rounded-lg transition-all duration-150 ${
+                      isDropTarget
+                        ? "ring-1 ring-[var(--velox-accent)] bg-[var(--velox-accent)]/[0.11] p-0.5 -m-0.5"
+                        : ""
+                    }`}
+                  >
                     {/* Workspace folder header */}
                     <div
                       role="button"
@@ -827,9 +877,11 @@ export const Sidebar = memo(function Sidebar({
                         }
                       }}
                       className={`group flex items-center gap-1.5 px-1.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                        hasActiveChild && isCollapsed
-                          ? "bg-[var(--velox-active)]/75 text-[var(--velox-ink)]"
-                          : "hover:bg-[var(--velox-hover)]/75 text-[var(--velox-ink-secondary)]"
+                        isDropTarget
+                          ? "bg-[var(--velox-accent)]/20 text-[var(--velox-ink)]"
+                          : hasActiveChild && isCollapsed
+                            ? "bg-[var(--velox-active)]/75 text-[var(--velox-ink)]"
+                            : "hover:bg-[var(--velox-hover)]/75 text-[var(--velox-ink-secondary)]"
                       }`}
                     >
                       <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-[var(--velox-ink-muted)]">
@@ -916,46 +968,54 @@ export const Sidebar = memo(function Sidebar({
                         </span>
                       )}
 
-                      {group.sessions.length > 0 && (
-                        <span className="shrink-0 font-mono text-[10px] text-[var(--velox-ink-muted)] tabular-nums group-hover:hidden">
-                          {group.sessions.length}
+                      {isDropTarget ? (
+                        <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--velox-accent)]/25 text-[var(--velox-accent-soft)]">
+                          Drop here
                         </span>
-                      )}
+                      ) : (
+                        <>
+                          {group.sessions.length > 0 && (
+                            <span className="shrink-0 font-mono text-[10px] text-[var(--velox-ink-muted)] tabular-nums group-hover:hidden">
+                              {group.sessions.length}
+                            </span>
+                          )}
 
-                      {/* Hover menu button + always-visible "+" launch button for this workspace */}
-                      <div className="shrink-0 flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setContextMenu({
-                              kind: "workspace",
-                              workspaceId: workspace.id,
-                              x: rect.right,
-                              y: rect.bottom + 4,
-                            });
-                          }}
-                          title="Workspace options"
-                          aria-label={`Workspace options for ${workspace.name}`}
-                          className="hidden group-hover:flex h-5 w-5 items-center justify-center rounded text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-white/[0.08] transition-colors cursor-pointer"
-                        >
-                          <MoreHorizontal className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            expandWorkspace(workspace.id);
-                            onOpenLauncherForWorkspace?.(workspace);
-                          }}
-                          title={`New session in ${workspace.name}`}
-                          aria-label={`New session in ${workspace.name}`}
-                          className="h-5 w-5 flex items-center justify-center rounded bg-white/[0.04] hover:bg-[var(--velox-accent)]/25 text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] border border-white/[0.06] hover:border-[var(--velox-accent)]/40 active:scale-90 transition-all cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
+                          {/* Hover menu button + always-visible "+" launch button for this workspace */}
+                          <div className="shrink-0 flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setContextMenu({
+                                  kind: "workspace",
+                                  workspaceId: workspace.id,
+                                  x: rect.right,
+                                  y: rect.bottom + 4,
+                                });
+                              }}
+                              title="Workspace options"
+                              aria-label={`Workspace options for ${workspace.name}`}
+                              className="hidden group-hover:flex h-5 w-5 items-center justify-center rounded text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-white/[0.08] transition-colors cursor-pointer"
+                            >
+                              <MoreHorizontal className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                expandWorkspace(workspace.id);
+                                onOpenLauncherForWorkspace?.(workspace);
+                              }}
+                              title={`New session in ${workspace.name}`}
+                              aria-label={`New session in ${workspace.name}`}
+                              className="h-5 w-5 flex items-center justify-center rounded bg-white/[0.04] hover:bg-[var(--velox-accent)]/25 text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] border border-white/[0.06] hover:border-[var(--velox-accent)]/40 active:scale-90 transition-all cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* Workspace sessions */}
@@ -1190,6 +1250,38 @@ export const Sidebar = memo(function Sidebar({
                 <ClipboardCopy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
                 <span>Copy folder path</span>
               </button>
+
+              {onMoveSessionToWorkspace &&
+                workspaces.length > 0 &&
+                (() => {
+                  const currentWs = findMatchingWorkspace(menuSession.cwd, workspaces);
+                  const targets = workspaces.filter((w) => w.id !== currentWs?.id);
+                  if (targets.length === 0) return null;
+                  return (
+                    <>
+                      <div className="my-1 border-t border-white/[0.07]" />
+                      <div className="px-3 py-1 text-[10px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
+                        Move to workspace
+                      </div>
+                      {targets.map((ws) => (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setContextMenu(null);
+                            expandWorkspace(ws.id);
+                            onMoveSessionToWorkspace(menuSession, ws);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Folder className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
+                          <span className="truncate">{ws.name}</span>
+                        </button>
+                      ))}
+                    </>
+                  );
+                })()}
 
               <div className="my-1 border-t border-white/[0.07]" />
 
@@ -1497,33 +1589,41 @@ const SessionRow = memo(function SessionRow({
         title={state === "blocked" ? "Waiting for your input" : state}
       >
         {isWorking && (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            className="pointer-events-none absolute inset-0 w-6 h-6"
-          >
-            <circle
-              cx="12"
-              cy="12"
-              r="10.75"
-              fill="none"
-              stroke={workingColor}
-              strokeOpacity="0.2"
-              strokeWidth="1.5"
-            />
-            <g data-anim-orbit style={{ transformBox: "view-box", transformOrigin: "12px 12px" }}>
+          <>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="pointer-events-none absolute inset-0 w-6 h-6"
+            >
               <circle
                 cx="12"
                 cy="12"
                 r="10.75"
                 fill="none"
                 stroke={workingColor}
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeDasharray="20 48"
+                strokeOpacity="0.22"
+                strokeWidth="1.5"
               />
-            </g>
-          </svg>
+            </svg>
+            <span
+              aria-hidden="true"
+              data-anim-orbit
+              className="pointer-events-none absolute inset-0 w-6 h-6"
+            >
+              <svg viewBox="0 0 24 24" className="w-6 h-6">
+                <circle
+                  cx="12"
+                  cy="12"
+                  r="10.75"
+                  fill="none"
+                  stroke={workingColor}
+                  strokeWidth="1.85"
+                  strokeLinecap="round"
+                  strokeDasharray="22 46"
+                />
+              </svg>
+            </span>
+          </>
         )}
         <span
           // Remounted on every state change, which also drops stale inline animation styles.
