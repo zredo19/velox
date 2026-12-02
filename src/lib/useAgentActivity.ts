@@ -1,7 +1,11 @@
 import { useEffect, useRef, type RefObject } from "react";
 import type { Terminal } from "@xterm/xterm";
 import type { AgentKind } from "../types/ipc";
-import { detectActivity, type AgentActivity } from "./agentActivity";
+import {
+  createActivityStabilizer,
+  detectActivity,
+  type AgentActivity,
+} from "./agentActivity";
 
 const POLL_MS = 500;
 
@@ -39,14 +43,14 @@ export function useAgentActivity(
 
   useEffect(() => {
     if (!isMounted) return;
-    let current: AgentActivity | null = null;
-    let idleReadings = 0;
+    const stabilizer = createActivityStabilizer(kind);
     // detectActivity is a pure function of (title, screen): while the terminal receives no
     // output and keeps its title, re-reading every row of the screen gives the same answer.
     // Idle and hidden panes therefore cost almost nothing per tick.
     let watched: Terminal | null = null;
     let writeSub: { dispose(): void } | null = null;
     let dirty = true;
+    let lastWriteAt = 0;
     let lastTitle = "";
     let lastReading: AgentActivity | null = null;
 
@@ -58,6 +62,7 @@ export function useAgentActivity(
         watched = term;
         writeSub = term.onWriteParsed(() => {
           dirty = true;
+          lastWriteAt = performance.now();
         });
         dirty = true;
       }
@@ -66,14 +71,9 @@ export function useAgentActivity(
         lastTitle = titleRef.current;
         lastReading = detectActivity(kind, lastTitle, readScreen(term));
       }
-      const next = lastReading;
-      if (!next) return;
-      idleReadings = next === "idle" ? idleReadings + 1 : 0;
-      // A single idle reading between two spinner redraws must not flicker the icon.
-      if (current === "working" && next === "idle" && idleReadings < 2) return;
-      if (next !== current) {
-        current = next;
-        report(sessionId, next);
+      const changed = stabilizer.push(lastReading, performance.now(), lastWriteAt);
+      if (changed) {
+        report(sessionId, changed);
       }
     }, POLL_MS);
 

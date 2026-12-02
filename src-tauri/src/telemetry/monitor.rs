@@ -126,15 +126,32 @@ pub fn classify_process(name: &str, exe: Option<&Path>, cmd: &[String]) -> Optio
     None
 }
 
+fn needs_cmdline_inspection(proc_stem: &str) -> bool {
+    matches!(
+        proc_stem,
+        "node" | "nodejs" | "bun" | "deno" | "tsx" | "cmd" | "powershell" | "pwsh"
+    )
+}
+
 /// Lightweight Windows/cross-platform process-tree RAM and agent sampler backed by `sysinfo`.
 pub struct TelemetryMonitor {
-    inner: Mutex<System>,
+    inner: Mutex<MonitorState>,
+}
+
+struct MonitorState {
+    sys: System,
+    /// PIDs for which we already attempted PEB cmd/exe inspection, so protected/inaccessible
+    /// processes (e.g. conhost) are not re-queried via OpenProcess on every tick.
+    probed_pids: HashSet<u32>,
 }
 
 impl TelemetryMonitor {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(System::new()),
+            inner: Mutex::new(MonitorState {
+                sys: System::new(),
+                probed_pids: HashSet::new(),
+            }),
         }
     }
 
@@ -149,61 +166,89 @@ impl TelemetryMonitor {
         sessions: &[SessionRecord],
         mcp_memory_mb: f64,
     ) -> TelemetrySample {
-        let mut sys = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        // Memory for the whole system in one pass (cheap); command line (PEB read) and exe
-        // path, the expensive part, only for processes inside awake session trees.
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_memory(),
-        );
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let MonitorState { sys, probed_pids } = &mut *guard;
+        let self_pid = Pid::from_u32(std::process::id());
+        let has_awake_pids = sessions.iter().any(|s| {
+            !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited) && s.pid.is_some()
+        });
 
         let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (pid, proc_info) in sys.processes() {
-            if let Some(parent) = proc_info.parent() {
-                children_map
-                    .entry(parent.as_u32())
-                    .or_default()
-                    .push(pid.as_u32());
-            }
-        }
-
-        let needs_cmd: Vec<Pid> = {
-            let mut out = Vec::new();
-            let mut visited = HashSet::new();
-            let mut queue: VecDeque<u32> = sessions
-                .iter()
-                .filter(|s| !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited))
-                .filter_map(|s| s.pid)
-                .collect();
-            while let Some(pid) = queue.pop_front() {
-                if !visited.insert(pid) {
-                    continue;
-                }
-                if sys
-                    .process(Pid::from_u32(pid))
-                    .is_some_and(|p| p.cmd().is_empty() && p.exe().is_none())
-                {
-                    out.push(Pid::from_u32(pid));
-                }
-                if let Some(kids) = children_map.get(&pid) {
-                    queue.extend(kids.iter().copied());
-                }
-            }
-            out
-        };
-        if !needs_cmd.is_empty() {
+        if has_awake_pids {
+            // Memory for the whole system in one pass (cheap); command line (PEB read) and exe
+            // path, the expensive part, only for newly seen script/shell hosts inside awake trees.
             sys.refresh_processes_specifics(
-                ProcessesToUpdate::Some(&needs_cmd),
-                false,
-                ProcessRefreshKind::nothing()
-                    .with_cmd(UpdateKind::OnlyIfNotSet)
-                    .with_exe(UpdateKind::OnlyIfNotSet),
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().with_memory(),
+            );
+
+            probed_pids.retain(|&pid| sys.process(Pid::from_u32(pid)).is_some());
+
+            for (pid, proc_info) in sys.processes() {
+                if let Some(parent) = proc_info.parent() {
+                    children_map
+                        .entry(parent.as_u32())
+                        .or_default()
+                        .push(pid.as_u32());
+                }
+            }
+
+            let needs_cmd: Vec<Pid> = {
+                let mut out = Vec::new();
+                let mut visited = HashSet::new();
+                let mut queue: VecDeque<u32> = sessions
+                    .iter()
+                    .filter(|s| !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited))
+                    .filter_map(|s| s.pid)
+                    .collect();
+                while let Some(pid) = queue.pop_front() {
+                    if !visited.insert(pid) {
+                        continue;
+                    }
+                    if !probed_pids.contains(&pid) {
+                        if let Some(p) = sys.process(Pid::from_u32(pid)) {
+                            let stem = normalize_stem(
+                                &p.name().to_string_lossy(),
+                                &[".exe", ".cmd", ".bat"],
+                            );
+                            let should_probe =
+                                (stem.is_empty() || needs_cmdline_inspection(&stem))
+                                    && p.cmd().is_empty()
+                                    && p.exe().is_none();
+                            probed_pids.insert(pid);
+                            if should_probe {
+                                out.push(Pid::from_u32(pid));
+                            }
+                        }
+                    }
+                    if let Some(kids) = children_map.get(&pid) {
+                        queue.extend(kids.iter().copied());
+                    }
+                }
+                out
+            };
+            if !needs_cmd.is_empty() {
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&needs_cmd),
+                    false,
+                    ProcessRefreshKind::nothing()
+                        .with_cmd(UpdateKind::OnlyIfNotSet)
+                        .with_exe(UpdateKind::OnlyIfNotSet),
+                );
+            }
+        } else {
+            // Fast path when all tabs are sleeping/exited: refresh only Velox's own PID.
+            probed_pids.clear();
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[self_pid]),
+                true,
+                ProcessRefreshKind::nothing().with_memory(),
             );
         }
 
         let app_memory_mb = sys
-            .process(Pid::from_u32(std::process::id()))
+            .process(self_pid)
             .map(|p| p.memory() as f64 / BYTES_PER_MB)
             .unwrap_or(0.0);
 
@@ -253,12 +298,17 @@ impl TelemetryMonitor {
                     total_bytes = total_bytes.saturating_add(proc_info.memory());
                     if detected_agent.is_none() {
                         let name = proc_info.name().to_string_lossy();
-                        let cmd: Vec<String> = proc_info
-                            .cmd()
-                            .iter()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .collect();
-                        detected_agent = classify_process(&name, proc_info.exe(), &cmd);
+                        let stem = normalize_stem(&name, &[".exe", ".cmd", ".bat"]);
+                        if let Some(agent) = match_agent_stem(&stem) {
+                            detected_agent = Some(agent);
+                        } else if stem.is_empty() || needs_cmdline_inspection(&stem) {
+                            let cmd: Vec<String> = proc_info
+                                .cmd()
+                                .iter()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .collect();
+                            detected_agent = classify_process(&name, proc_info.exe(), &cmd);
+                        }
                     }
                 }
                 if let Some(kids) = children_map.get(&pid) {
@@ -498,5 +548,38 @@ mod tests {
             _ => None,
         });
         assert_eq!(picked, Some(AgentKind::Claude));
+    }
+
+    #[test]
+    fn sample_with_agents_fast_path_measures_app_memory_when_no_awake_pids() {
+        let monitor = TelemetryMonitor::new();
+        let sleeping = SessionRecord {
+            id: "s-sleep".to_string(),
+            title: "Sleeping".to_string(),
+            agent_kind: AgentKind::Claude,
+            active_agent: None,
+            preset_id: "claude".to_string(),
+            profile: None,
+            cwd: "D:\\Workspace".to_string(),
+            status: SessionStatus::Sleeping,
+            agent_session_id: None,
+            previous_agent_session_ids: Vec::new(),
+            wake_as_shell: false,
+            pid: None,
+            memory_mb: 0.0,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            last_active_at: "2026-01-01T00:00:00Z".to_string(),
+            exit_code: None,
+            shared: false,
+        };
+
+        let sample = monitor.sample_with_agents(&[sleeping], 12.0);
+        assert!(sample.telemetry.app_memory_mb > 0.0);
+        assert_eq!(sample.telemetry.sessions_memory_mb, 0.0);
+        assert_eq!(sample.telemetry.mcp_memory_mb, 12.0);
+        assert_eq!(sample.telemetry.sleeping_sessions, 1);
+        assert_eq!(sample.telemetry.active_sessions, 0);
+        assert_eq!(sample.telemetry.session_ram.get("s-sleep").copied(), Some(0.0));
+        assert_eq!(sample.active_agents.get("s-sleep").copied(), Some(None));
     }
 }

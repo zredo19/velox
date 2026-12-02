@@ -137,15 +137,14 @@ pub fn run() {
                 });
             }
 
-            // Periodic lightweight RAM + MCP telemetry emitter (every 4s) & auto-hibernation (every 60s)
+            // Periodic lightweight RAM + MCP telemetry emitter (every 6s) & auto-hibernation (every 60s)
             let tick_handle = handle.clone();
             let tick_state = setup_state;
             tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(Duration::from_secs(4));
+                let mut ticker = tokio::time::interval(Duration::from_secs(6));
                 let mut ticks: u64 = 0;
-                // Last payloads sent: unchanged snapshots are not re-emitted, since every event
-                // re-renders the React tree in the WebView.
-                // (Compared as serde_json::Value, whose maps are sorted, unlike HashMap.)
+                // Last display-relevant fingerprints sent: sub-1MB RAM noise and per-tick MCP
+                // countdown drift must not wake the WebView React tree.
                 let mut last_telemetry = serde_json::Value::Null;
                 let mut last_mcp = serde_json::Value::Null;
                 loop {
@@ -154,35 +153,46 @@ pub fn run() {
 
                     let mcp_snap = tick_state.mcp.snapshot().await;
                     let sessions = tick_state.sessions.list_sessions();
-                    let sample = tick_state
-                        .telemetry
-                        .sample_with_agents(&sessions, mcp_snap.total_memory_mb);
+                    let telemetry_mgr = Arc::clone(&tick_state.telemetry);
+                    let mcp_mem = mcp_snap.total_memory_mb;
+                    let Ok(sample) = tauri::async_runtime::spawn_blocking(move || {
+                        telemetry_mgr.sample_with_agents(&sessions, mcp_mem)
+                    })
+                    .await
+                    else {
+                        continue;
+                    };
+
                     tick_state.sessions.apply_telemetry(
                         &tick_handle,
                         &sample.telemetry.session_ram,
                         &sample.active_agents,
                     );
 
-                    if let Ok(json) = serde_json::to_value(&sample.telemetry) {
-                        if json != last_telemetry {
-                            let _ = tick_handle.emit("telemetry-updated", sample.telemetry);
-                            last_telemetry = json;
-                        }
-                    }
-                    if let Ok(json) = serde_json::to_value(&mcp_snap) {
-                        if json != last_mcp {
-                            let _ = tick_handle.emit("mcp-updated", mcp_snap);
-                            last_mcp = json;
-                        }
+                    let tel_fp = telemetry_fingerprint(&sample.telemetry);
+                    if tel_fp != last_telemetry {
+                        let _ = tick_handle.emit("telemetry-updated", sample.telemetry);
+                        last_telemetry = tel_fp;
                     }
 
-                    // Keep persisted conversation links and shell-promoted profiles fresh on every
-                    // tick (~4s); reading tiny link files is cheap and updates badges immediately.
-                    tick_state.sessions.refresh_agent_session_ids(&tick_handle);
-
-                    if ticks % 15 == 0 {
-                        tick_state.sessions.hibernate_stale_sessions(&tick_handle);
+                    let mcp_fp = mcp_fingerprint(&mcp_snap);
+                    if mcp_fp != last_mcp {
+                        let _ = tick_handle.emit("mcp-updated", mcp_snap);
+                        last_mcp = mcp_fp;
                     }
+
+                    // Keep persisted conversation links and shell-promoted profiles fresh off the
+                    // async executor so disk reads never stall WebSocket/IPC tasks.
+                    let sess_mgr = Arc::clone(&tick_state.sessions);
+                    let refresh_handle = tick_handle.clone();
+                    let should_hibernate = ticks % 10 == 0;
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        sess_mgr.refresh_agent_session_ids(&refresh_handle);
+                        if should_hibernate {
+                            sess_mgr.hibernate_stale_sessions(&refresh_handle);
+                        }
+                    })
+                    .await;
                 }
             });
 
@@ -206,6 +216,50 @@ pub fn run() {
             });
         }
     });
+}
+
+fn telemetry_fingerprint(t: &crate::domain::session::SystemTelemetry) -> serde_json::Value {
+    let mut ram_map = serde_json::Map::with_capacity(t.session_ram.len());
+    for (id, mb) in &t.session_ram {
+        ram_map.insert(id.clone(), serde_json::json!(mb.round() as i64));
+    }
+    serde_json::json!({
+        "app": t.app_memory_mb.round() as i64,
+        "sessions": t.sessions_memory_mb.round() as i64,
+        "mcp": t.mcp_memory_mb.round() as i64,
+        "total": t.total_memory_mb.round() as i64,
+        "active": t.active_sessions,
+        "sleeping": t.sleeping_sessions,
+        "ram": ram_map,
+    })
+}
+
+fn mcp_fingerprint(snap: &crate::domain::session::McpGatewaySnapshot) -> serde_json::Value {
+    let backends: Vec<serde_json::Value> = snap
+        .backends
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "name": b.name,
+                "running": b.running,
+                "pid": b.pid,
+                "mb": b.memory_mb.round() as i64,
+                "inFlight": b.in_flight,
+                "cached": b.cached_methods,
+                // Bucket countdown to 10s so idle MCP backends do not wake the UI every tick.
+                "remBucket": b.remaining_idle_ms.map(|ms| ms / 10_000),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "mode": snap.mode,
+        "addr": snap.listen_addr,
+        "total": snap.total_backends,
+        "active": snap.active_backends,
+        "mb": snap.total_memory_mb.round() as i64,
+        "error": snap.error,
+        "backends": backends,
+    })
 }
 
 #[cfg(windows)]

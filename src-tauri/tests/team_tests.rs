@@ -1472,6 +1472,135 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
     hub_a.shutdown().await;
 }
 
+#[tokio::test]
+async fn test_warm_mirror_cache_and_compact_snapshot_instant_reopen() {
+    let srv_sessions = Arc::new(FakeLocalSessions::new(vec![make_session(
+        "s1",
+        "Benja Claude",
+        true,
+        SessionStatus::Running,
+    )]));
+    let srv_sink = Arc::new(FakeEventSink::new());
+    let srv_hub = TeamHub::new_with_backends(
+        Arc::clone(&srv_sessions) as Arc<dyn LocalSessions>,
+        Some(srv_sink),
+        server_config("Benjamin", "warm-secret", 0),
+    );
+    srv_hub.start_headless();
+    let addr = wait_for_server_addr(&srv_hub).await;
+
+    // Seed > 200 KiB of repetitive TUI redraws ending with a clear final screen.
+    let mut noisy = Vec::with_capacity(240 * 1024);
+    for i in 0..3500 {
+        noisy.extend_from_slice(
+            format!("\x1b[?1049h\x1b[2J\x1b[Hframe {i:04} spinning...\r\n").as_bytes(),
+        );
+    }
+    noisy.extend_from_slice(b"\x1b[?1049h\x1b[2J\x1b[HFINAL-SCREEN-STATE\r\n");
+    srv_sessions.push_output(&srv_hub, "s1", &noisy);
+
+    let cli_sessions = Arc::new(FakeLocalSessions::new(vec![]));
+    let cli_sink = Arc::new(FakeEventSink::new());
+    let mut cli_cfg = server_config("Rodolfo", "warm-secret", 0);
+    cli_cfg.enabled = true;
+    cli_cfg.bind_host = "127.0.0.1".to_string();
+    cli_cfg.peers = vec![PeerConfig {
+        name: "Benjamin".to_string(),
+        host: "127.0.0.1".to_string(),
+        port: addr.port(),
+        full_control: false,
+    }];
+    let cli_hub = TeamHub::new_with_backends(cli_sessions, Some(cli_sink.clone()), cli_cfg);
+    cli_hub.start_headless();
+
+    let mut online = false;
+    for _ in 0..100 {
+        if cli_hub
+            .snapshot()
+            .peers
+            .first()
+            .is_some_and(|p| p.online && p.sessions.len() == 1)
+        {
+            online = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(online, "client should connect to Benjamin");
+
+    // 1. Cold open gets a compact (< 32 KiB) snapshot preserving the final screen.
+    cli_hub.subscribe("Benjamin", "s1").await.unwrap();
+    let cold_val = cli_sink
+        .wait_for(Duration::from_secs(3), |evt, _| evt == EVT_TEAM_PTY_SNAPSHOT)
+        .await
+        .expect("cold compact snapshot");
+    let cold_ev: TeamPtySnapshotEvent = serde_json::from_value(cold_val).unwrap();
+    let cold_bytes = BASE64.decode(&cold_ev.data_b64).unwrap();
+    assert!(
+        cold_bytes.len() < 32 * 1024,
+        "cold snapshot should be compacted (<32 KiB), got {} bytes",
+        cold_bytes.len()
+    );
+    assert!(String::from_utf8_lossy(&cold_bytes).contains("FINAL-SCREEN-STATE"));
+
+    // 2. Unsubscribe keeps the mirror warm during the grace period without emitting UI output.
+    cli_hub.unsubscribe("Benjamin", "s1").await.unwrap();
+    let count_before_away = cli_sink.events.lock().unwrap().len();
+    srv_sessions.push_output(&srv_hub, "s1", b"WHILE-AWAY-UPDATE\r\n");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let emitted_while_away = cli_sink.events.lock().unwrap()[count_before_away..]
+        .iter()
+        .any(|(evt, _)| evt == EVT_TEAM_PTY_OUTPUT);
+    assert!(
+        !emitted_while_away,
+        "UI output events must not fire while pane is closed during grace period"
+    );
+
+    // 3. Re-subscribing within grace period emits an instant local snapshot including updates
+    //    received while away, and immediately resumes live output forwarding.
+    let before_reopen_idx = cli_sink.events.lock().unwrap().len();
+    cli_hub.subscribe("Benjamin", "s1").await.unwrap();
+
+    // Warm hit emits synchronously inside `subscribe` — no network wait required.
+    let warm_ev: TeamPtySnapshotEvent = cli_sink.events.lock().unwrap()[before_reopen_idx..]
+        .iter()
+        .find_map(|(evt, val)| {
+            if evt == EVT_TEAM_PTY_SNAPSHOT {
+                serde_json::from_value(val.clone()).ok()
+            } else {
+                None
+            }
+        })
+        .expect("warm re-subscribe should emit cached snapshot synchronously");
+    let warm_bytes = BASE64.decode(&warm_ev.data_b64).unwrap();
+    let warm_text = String::from_utf8_lossy(&warm_bytes);
+    assert!(
+        warm_text.contains("FINAL-SCREEN-STATE") && warm_text.contains("WHILE-AWAY-UPDATE"),
+        "warm snapshot must preserve screen + updates received while away:\n{warm_text}"
+    );
+    assert!(warm_ev.end_offset > cold_ev.end_offset);
+
+    // 4. Subsequent live output streams directly to the re-opened pane.
+    srv_sessions.push_output(&srv_hub, "s1", b"AFTER-REOPEN-LIVE");
+    let live_val = cli_sink
+        .wait_for(Duration::from_secs(3), |evt, val| {
+            if evt != EVT_TEAM_PTY_OUTPUT {
+                return false;
+            }
+            serde_json::from_value::<TeamPtyOutputEvent>(val.clone())
+                .ok()
+                .and_then(|e| BASE64.decode(e.data_b64).ok())
+                .is_some_and(|b| b == b"AFTER-REOPEN-LIVE")
+        })
+        .await
+        .expect("live output should stream after warm re-subscribe");
+    let live_ev: TeamPtyOutputEvent = serde_json::from_value(live_val).unwrap();
+    assert_eq!(live_ev.session_id, "s1");
+
+    cli_hub.shutdown().await;
+    srv_hub.shutdown().await;
+}
+
 async fn ws_send_json(
     ws: &mut (impl SinkExt<Message, Error = WsError> + Unpin),
     msg: &ClientMsg,

@@ -41,7 +41,7 @@ use uuid::Uuid;
 const DEFAULT_PTY_COLS: u16 = 120;
 const DEFAULT_PTY_ROWS: u16 = 30;
 const HUB_TICK_INTERVAL: Duration = Duration::from_secs(2);
-const SUMMARY_CACHE_TTL: Duration = Duration::from_secs(5);
+const SUMMARY_CACHE_TTL: Duration = Duration::from_secs(15);
 const TASK_EXPIRY: Duration = Duration::from_secs(30 * 60);
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const RATE_LIMIT_MAX_TASKS: usize = 20;
@@ -49,6 +49,12 @@ const MAX_TICKETS_RETAINED: usize = 200;
 const MAX_TICKETS_RETURNED: usize = 50;
 const MAX_READ_SCROLLBACK_BYTES: usize = 512 * 1024;
 const VT100_SCROLLBACK_LINES: usize = 2000;
+/// Snapshots at or below this threshold are sent verbatim without VT100 compaction overhead.
+pub(crate) const COMPACT_SNAPSHOT_THRESHOLD_BYTES: usize = 32 * 1024;
+/// Maximum raw scrollback tail fed into the VT100 compactor when building a snapshot.
+const COMPACT_SOURCE_MAX_BYTES: usize = 512 * 1024;
+/// Recent scrollback rows retained above the visible viewport in a compacted normal-screen snapshot.
+const COMPACT_SCROLLBACK_ROWS: usize = 150;
 const LOCAL_QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const LOCAL_QUEUE_TIMEOUT: Duration = Duration::from_secs(120);
 const LOCAL_SEND_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -58,6 +64,18 @@ pub trait LocalSessions: Send + Sync {
     fn list_sessions(&self) -> Vec<SessionRecord>;
     fn pty_size(&self, session_id: &str) -> Option<(u16, u16)>;
     fn get_scrollback_with_pos(&self, session_id: &str) -> (Vec<u8>, StreamPos);
+    fn get_scrollback_tail_with_pos(
+        &self,
+        session_id: &str,
+        max_bytes: usize,
+    ) -> (Vec<u8>, StreamPos) {
+        let (mut bytes, pos) = self.get_scrollback_with_pos(session_id);
+        if bytes.len() > max_bytes {
+            let drain = bytes.len() - max_bytes;
+            bytes.drain(..drain);
+        }
+        (bytes, pos)
+    }
     fn write_pty_bytes(&self, session_id: &str, data: &[u8]) -> VeloxResult<()>;
     fn is_pty_alive(&self, session_id: &str) -> bool;
     fn wake_session(
@@ -79,6 +97,14 @@ impl LocalSessions for SessionManager {
 
     fn get_scrollback_with_pos(&self, session_id: &str) -> (Vec<u8>, StreamPos) {
         SessionManager::get_scrollback_with_pos(self, session_id)
+    }
+
+    fn get_scrollback_tail_with_pos(
+        &self,
+        session_id: &str,
+        max_bytes: usize,
+    ) -> (Vec<u8>, StreamPos) {
+        SessionManager::get_scrollback_tail_with_pos(self, session_id, max_bytes)
     }
 
     fn write_pty_bytes(&self, session_id: &str, data: &[u8]) -> VeloxResult<()> {
@@ -1419,21 +1445,19 @@ impl TeamHub {
                 );
         }
 
-        let (bytes, pos) = self.sessions.get_scrollback_with_pos(session_id);
+        let (bytes, pos) = self
+            .sessions
+            .get_scrollback_tail_with_pos(session_id, COMPACT_SOURCE_MAX_BYTES);
         let (cols, rows) = self
             .sessions
             .pty_size(session_id)
             .unwrap_or((DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS));
-        let tail = if bytes.len() > MAX_SNAPSHOT_BYTES {
-            &bytes[bytes.len() - MAX_SNAPSHOT_BYTES..]
-        } else {
-            &bytes
-        };
+        let payload = compact_snapshot_bytes(&bytes, cols, rows);
         let snapshot_msg = ServerMsg::Snapshot {
             session_id: session_id.to_string(),
             generation: pos.generation,
             end_offset: pos.end_offset,
-            data_b64: BASE64.encode(tail),
+            data_b64: BASE64.encode(&payload),
             cols,
             rows,
         };
@@ -2599,7 +2623,9 @@ impl TeamHub {
             return TargetReadiness::Wait("Target PTY is not alive yet".to_string());
         }
 
-        let (raw, _) = self.sessions.get_scrollback_with_pos(&session.id);
+        let (raw, _) = self
+            .sessions
+            .get_scrollback_tail_with_pos(&session.id, MAX_READ_SCROLLBACK_BYTES);
         let (cols, rows) = self
             .sessions
             .pty_size(&session.id)
@@ -3440,18 +3466,72 @@ fn cwd_basename(cwd: &str) -> String {
         .to_string()
 }
 
+/// Compacts a large raw ConPTY scrollback buffer into a minimal ANSI stream that reproduces the
+/// exact current screen (colors, attributes, cursor, input modes, and alt-screen state) plus recent
+/// formatted scrollback lines for normal-screen sessions.
+///
+/// Small payloads (`<= 32 KiB`) are returned verbatim so fresh/quiet sessions pay zero VT100 cost.
+pub fn compact_snapshot_bytes(raw: &[u8], cols: u16, rows: u16) -> Vec<u8> {
+    if raw.len() <= COMPACT_SNAPSHOT_THRESHOLD_BYTES {
+        return raw.to_vec();
+    }
+
+    let safe_cols = cols.max(10);
+    let safe_rows = rows.max(2);
+    let source = if raw.len() > COMPACT_SOURCE_MAX_BYTES {
+        &raw[raw.len() - COMPACT_SOURCE_MAX_BYTES..]
+    } else {
+        raw
+    };
+
+    let mut parser = vt100::Parser::new(safe_rows, safe_cols, COMPACT_SCROLLBACK_ROWS);
+    parser.process(source);
+
+    let mut out = Vec::with_capacity(16 * 1024);
+    if parser.screen().alternate_screen() {
+        out.extend_from_slice(b"\x1b[?1049h");
+        out.extend_from_slice(&parser.screen().state_formatted());
+    } else {
+        parser.screen_mut().set_scrollback(usize::MAX);
+        let actual_sb = parser.screen().scrollback();
+        if actual_sb > 0 {
+            for sb in (1..=actual_sb).rev() {
+                parser.screen_mut().set_scrollback(sb);
+                if let Some(row_bytes) = parser.screen().rows_formatted(0, safe_cols).next() {
+                    if !row_bytes.is_empty() {
+                        out.extend_from_slice(&row_bytes);
+                        out.extend_from_slice(b"\x1b[0m");
+                    }
+                }
+                out.extend_from_slice(b"\r\n");
+            }
+            // Push all `actual_sb` lines above the visible viewport into scrollback so
+            // `state_formatted()`'s ClearScreen (`\x1b[2J`) clears only blank viewport rows.
+            for _ in 0..usize::from(safe_rows).saturating_sub(1) {
+                out.push(b'\n');
+            }
+            parser.screen_mut().set_scrollback(0);
+        }
+        out.extend_from_slice(&parser.screen().state_formatted());
+    }
+
+    if out.len() < raw.len() && out.len() <= MAX_SNAPSHOT_BYTES {
+        out
+    } else if raw.len() > MAX_SNAPSHOT_BYTES {
+        raw[raw.len() - MAX_SNAPSHOT_BYTES..].to_vec()
+    } else {
+        raw.to_vec()
+    }
+}
+
 /// Renders the last `max_lines` lines of scrollback + visible screen for `session_id` via `vt100`.
 pub fn render_session_text(
     sessions: &dyn LocalSessions,
     session_id: &str,
     max_lines: u32,
 ) -> String {
-    let (bytes, _) = sessions.get_scrollback_with_pos(session_id);
-    let tail = if bytes.len() > MAX_READ_SCROLLBACK_BYTES {
-        &bytes[bytes.len() - MAX_READ_SCROLLBACK_BYTES..]
-    } else {
-        &bytes
-    };
+    let (bytes, _) = sessions.get_scrollback_tail_with_pos(session_id, MAX_READ_SCROLLBACK_BYTES);
+    let tail = bytes.as_slice();
 
     let (raw_cols, raw_rows) = sessions
         .pty_size(session_id)
@@ -3541,6 +3621,89 @@ mod render_tests {
         assert!(text.contains("RECIBIDO-VELOX"), "reply missing:\n{text}");
         assert!(text.contains("Prueba de Velox Online."), "prompt missing:\n{text}");
         assert!(!text.contains("\n\n\n"), "blank runs not collapsed:\n{text}");
+    }
+
+    #[test]
+    fn compact_snapshot_returns_small_payloads_verbatim() {
+        let small = b"hello from ben\r\n\x1b[32mgreen\x1b[0m\r\n";
+        assert_eq!(compact_snapshot_bytes(small, 120, 30), small);
+    }
+
+    #[test]
+    fn compact_snapshot_shrinks_noisy_alt_screen_tui_while_preserving_screen() {
+        let fixture = include_bytes!("../../tests/fixtures/claude-alt-screen.bin");
+        let mut bloated = Vec::with_capacity(300 * 1024);
+        // Simulate hundreds of intermediate spinner redraws before the real capture.
+        for i in 0..4000 {
+            bloated.extend_from_slice(
+                format!("\x1b[?1049h\x1b[2J\x1b[H\x1b[38;5;214mframe {i:04} spinning...\x1b[0m\r\n")
+                    .as_bytes(),
+            );
+        }
+        bloated.extend_from_slice(fixture);
+        assert!(bloated.len() > 200 * 1024);
+
+        let compacted = compact_snapshot_bytes(&bloated, 143, 42);
+        assert!(
+            compacted.len() < 32 * 1024,
+            "expected compacted snapshot < 32 KiB, got {} bytes",
+            compacted.len()
+        );
+        assert!(
+            compacted.starts_with(b"\x1b[?1049h"),
+            "compacted alt-screen snapshot should re-enter alternate screen"
+        );
+
+        let mut replay = vt100::Parser::new(42, 143, 0);
+        replay.process(&compacted);
+        assert!(replay.screen().alternate_screen());
+        let contents = replay.screen().contents();
+        assert!(contents.contains("RECIBIDO-VELOX"), "reply missing:\n{contents}");
+        assert!(
+            contents.contains("Prueba de Velox Online."),
+            "prompt missing:\n{contents}"
+        );
+    }
+
+    #[test]
+    fn compact_snapshot_preserves_normal_screen_viewport_and_recent_scrollback() {
+        let cols = 80u16;
+        let rows = 10u16;
+        let mut raw = Vec::new();
+        for i in 0..700 {
+            raw.extend_from_slice(
+                format!("\x1b[36mline-{i:04}\x1b[0m padding-payload-to-exceed-32kib-threshold-easily\r\n")
+                    .as_bytes(),
+            );
+        }
+        raw.extend_from_slice(b"prompt$ ");
+        assert!(raw.len() > 40 * 1024);
+
+        let compacted = compact_snapshot_bytes(&raw, cols, rows);
+        assert!(
+            compacted.len() < raw.len() / 2,
+            "expected compacted normal-screen snapshot ({}) < half of raw ({})",
+            compacted.len(),
+            raw.len()
+        );
+
+        let mut orig = vt100::Parser::new(rows, cols, COMPACT_SCROLLBACK_ROWS);
+        orig.process(&raw);
+
+        let mut replay = vt100::Parser::new(rows, cols, COMPACT_SCROLLBACK_ROWS);
+        replay.process(&compacted);
+
+        assert!(!replay.screen().alternate_screen());
+        assert_eq!(replay.screen().contents(), orig.screen().contents());
+        assert_eq!(replay.screen().cursor_position(), orig.screen().cursor_position());
+
+        // Verify recent scrollback lines survive above the visible viewport.
+        replay.screen_mut().set_scrollback(20);
+        let scrolled: String = replay.screen().rows(0, cols).collect::<Vec<_>>().join("\n");
+        assert!(
+            scrolled.contains("line-068"),
+            "recent scrollback line missing after compaction:\n{scrolled}"
+        );
     }
 
     #[test]

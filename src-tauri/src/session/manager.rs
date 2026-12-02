@@ -274,6 +274,15 @@ impl SessionManager {
         self.pty.get_scrollback_with_pos(session_id)
     }
 
+    /// Returns at most the newest `max_bytes` of scrollback together with the stream position.
+    pub fn get_scrollback_tail_with_pos(
+        &self,
+        session_id: &str,
+        max_bytes: usize,
+    ) -> (Vec<u8>, StreamPos) {
+        self.pty.get_scrollback_tail_with_pos(session_id, max_bytes)
+    }
+
     /// Returns `true` when the underlying PTY process for `session_id` is alive.
     pub fn is_pty_alive(&self, session_id: &str) -> bool {
         self.pty.is_alive(session_id)
@@ -364,12 +373,26 @@ impl SessionManager {
                     tap.on_output(session_id, data, pos);
                 }
 
-                activity_out
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(session_id.to_string(), Instant::now());
+                {
+                    let mut activity_guard = activity_out
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    if let Some(slot) = activity_guard.get_mut(session_id) {
+                        *slot = now;
+                    } else {
+                        activity_guard.insert(session_id.to_string(), now);
+                    }
+                }
 
-                if let Some(detected) = detect_status_from_output(agent_kind, data) {
+                // Skip regex/UTF-8 work on tiny 1-3 byte keystroke echoes unless they carry a prompt glyph.
+                let worth_checking = data.len() >= 4 || data.contains(&b'>');
+                let detected = if worth_checking {
+                    detect_status_from_output(agent_kind, data)
+                } else {
+                    None
+                };
+                if let Some(detected) = detected {
                     let updated = {
                         let mut guard = sessions_out.write().unwrap_or_else(|e| e.into_inner());
                         if let Some(record) = guard.iter_mut().find(|s| s.id == session_id) {

@@ -398,6 +398,36 @@ impl PtyManager {
         }
     }
 
+    /// Returns at most the newest `max_bytes` of scrollback plus the stream position it covers,
+    /// avoiding copying multi-megabyte scrollback buffers when only the tail is needed.
+    pub fn get_scrollback_tail_with_pos(
+        &self,
+        session_id: &str,
+        max_bytes: usize,
+    ) -> (Vec<u8>, StreamPos) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .map(|s| {
+                let sb = s.scrollback.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    sb.snapshot_tail(max_bytes),
+                    StreamPos {
+                        generation: s.generation,
+                        end_offset: sb.total(),
+                    },
+                )
+            })
+            .unwrap_or((
+                Vec::new(),
+                StreamPos {
+                    generation: 0,
+                    end_offset: 0,
+                },
+            ))
+    }
+
     /// Returns the scrollback buffer plus the stream position it covers, read atomically so the
     /// frontend can merge it with live output without gaps or duplicates.
     pub fn get_scrollback_with_pos(&self, session_id: &str) -> (Vec<u8>, StreamPos) {

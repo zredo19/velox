@@ -3,7 +3,11 @@ import type { AgentTheme, Rect, SceneMode } from "./types";
 import { runScene, type SceneLoop } from "./shared/sceneLoop";
 import type { SceneWorkerReply, SceneWorkerRequest } from "./sceneWorkerProtocol";
 
-const MAX_DPR = 1.5;
+const MAX_DPR = 1.25;
+/** Every sprite scene has 4 layers: starfield, sky, emblem, mascot. */
+const SCENE_LAYER_COUNT = 4;
+/** After this long without window focus, slow mode drops to paused (0% CPU/GPU). */
+const UNFOCUSED_PAUSE_MS = 15_000;
 
 /* Attributes that let the scene escape <main> and also run behind the sidebar (see index.css). */
 const ROW_ATTR = "data-velox-scene";
@@ -15,7 +19,7 @@ const CAN_USE_WORKER =
   typeof HTMLCanvasElement !== "undefined" &&
   "transferControlToOffscreen" in HTMLCanvasElement.prototype;
 
-/** Focused: ~60 fps. Unfocused: a few steps a second. Hidden / minimised: nothing. */
+/** Focused: ~30 fps. Unfocused: 2 fps for 15s then paused. Hidden / minimised: paused. */
 function currentMode(): SceneMode {
   if (document.hidden) return "paused";
   return document.hasFocus() ? "live" : "slow";
@@ -23,6 +27,7 @@ function currentMode(): SceneMode {
 
 /** What the effect talks to: the scene worker, or the same loop on the main thread. */
 interface Driver {
+  switchTheme(theme: AgentTheme): void;
   resize(width: number, height: number, dpr: number, contentLeft: number): void;
   setMode(mode: SceneMode): void;
   dispose(): void;
@@ -30,13 +35,17 @@ interface Driver {
 
 function SceneLayers({ theme }: { theme: AgentTheme }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const driverRef = useRef<Driver | null>(null);
+  const themeRef = useRef<AgentTheme>(theme);
+  themeRef.current = theme;
   const [ready, setReady] = useState(false);
 
+  // Mount the canvas host + single worker once while an animated scene is visible;
+  // theme switches hot-swap inside the existing worker instead of respawning it.
   useEffect(() => {
     setReady(false);
     const host = hostRef.current;
-    const createScene = theme.createScene;
-    if (!host || !createScene) return;
+    if (!host) return;
 
     // The wallpaper covers the whole row (sidebar + terminal area): <main> stops being the
     // containing block, and the translucent sidebar shows the sky through it.
@@ -47,15 +56,15 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
 
     // Deliberately ignores prefers-reduced-motion: Windows reports it whenever "animation
     // effects" are off for performance. The "Animated backgrounds" setting is the switch.
-    const scene = createScene();
     let canvases: HTMLCanvasElement[] = [];
     let lastResize: [number, number, number, number] | null = null;
     let mode = currentMode();
     let revealed = false;
+    let pauseTimer: number | undefined;
 
-    const makeCanvases = () => {
+    const makeCanvases = (count: number) => {
       for (const canvas of canvases) canvas.remove();
-      canvases = scene.layers.map(() => {
+      canvases = Array.from({ length: count }, () => {
         const canvas = document.createElement("canvas");
         canvas.style.position = "absolute";
         host.appendChild(canvas);
@@ -64,7 +73,7 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
     };
 
     const applyLayout = (boxes: Rect[], backdrop: string) => {
-      host.style.background = `${backdrop}, ${theme.background}`;
+      host.style.background = `${backdrop}, ${themeRef.current.background}`;
       boxes.forEach((box, i) => {
         const style = canvases[i]?.style;
         if (!style) return;
@@ -79,14 +88,35 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
       }
     };
 
-    const startOnMainThread = (): Driver => {
-      makeCanvases();
-      const loop: SceneLoop = runScene(scene, canvases, applyLayout);
-      return loop;
+    const startOnMainThread = (initialTheme: AgentTheme): Driver => {
+      let loop: SceneLoop | null = null;
+      const mount = (nextTheme: AgentTheme) => {
+        loop?.dispose();
+        loop = null;
+        if (!nextTheme.createScene) return;
+        const scene = nextTheme.createScene();
+        if (canvases.length !== scene.layers.length) {
+          makeCanvases(scene.layers.length);
+        }
+        loop = runScene(scene, canvases, applyLayout);
+        if (lastResize) loop.resize(...lastResize);
+        loop.setMode(mode);
+      };
+      mount(initialTheme);
+      return {
+        switchTheme: mount,
+        resize: (width, height, dpr, contentLeft) =>
+          loop?.resize(width, height, dpr, contentLeft),
+        setMode: (next) => loop?.setMode(next),
+        dispose: () => {
+          loop?.dispose();
+          loop = null;
+        },
+      };
     };
 
-    const startWorker = (): Driver => {
-      makeCanvases();
+    const startWorker = (initialTheme: AgentTheme): Driver => {
+      makeCanvases(SCENE_LAYER_COUNT);
       const worker = new Worker(new URL("./sceneWorker.ts", import.meta.url), { type: "module" });
       const send = (message: SceneWorkerRequest, transfer: Transferable[] = []) =>
         worker.postMessage(message, transfer);
@@ -96,13 +126,13 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
       // If the worker cannot start, the transferred canvases are lost: start over here.
       worker.onerror = () => {
         worker.terminate();
-        driver = startOnMainThread();
-        if (lastResize) driver.resize(...lastResize);
-        driver.setMode(mode);
+        driver = startOnMainThread(themeRef.current);
+        driverRef.current = driver;
       };
       const offscreen = canvases.map((canvas) => canvas.transferControlToOffscreen());
-      send({ type: "init", kind: theme.id, canvases: offscreen }, offscreen);
+      send({ type: "init", kind: initialTheme.id, canvases: offscreen }, offscreen);
       return {
+        switchTheme: (nextTheme) => send({ type: "switch", kind: nextTheme.id }),
         resize: (width, height, dpr, contentLeft) =>
           send({ type: "resize", width, height, dpr, contentLeft }),
         setMode: (next) => send({ type: "mode", mode: next }),
@@ -113,7 +143,10 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
       };
     };
 
-    let driver: Driver = CAN_USE_WORKER ? startWorker() : startOnMainThread();
+    let driver: Driver = CAN_USE_WORKER
+      ? startWorker(themeRef.current)
+      : startOnMainThread(themeRef.current);
+    driverRef.current = driver;
 
     let lastSize = "";
     let resizeTimer: number | undefined;
@@ -147,28 +180,58 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
     observer.observe(host);
     // Toggling the sidebar resizes <main> but not the row.
     if (main) observer.observe(main);
-    applyResize();
-    driver.setMode(mode);
 
-    const updateMode = () => {
-      mode = currentMode();
+    const applyMode = (nextMode: SceneMode) => {
+      window.clearTimeout(pauseTimer);
+      pauseTimer = undefined;
+      mode = nextMode;
       driver.setMode(mode);
+      if (mode === "slow") {
+        pauseTimer = window.setTimeout(() => {
+          pauseTimer = undefined;
+          if (!document.hasFocus() && mode === "slow") {
+            mode = "paused";
+            driver.setMode("paused");
+          }
+        }, UNFOCUSED_PAUSE_MS);
+      }
+    };
+
+    applyResize();
+    applyMode(mode);
+
+    const updateMode = () => applyMode(currentMode());
+    const wakeOnHover = () => {
+      if (!document.hidden && !document.hasFocus() && mode === "paused") {
+        applyMode("slow");
+      }
     };
     window.addEventListener("focus", updateMode);
     window.addEventListener("blur", updateMode);
     document.addEventListener("visibilitychange", updateMode);
+    document.addEventListener("pointerenter", wakeOnHover);
 
     return () => {
       window.clearTimeout(resizeTimer);
+      window.clearTimeout(pauseTimer);
       window.removeEventListener("focus", updateMode);
       window.removeEventListener("blur", updateMode);
       document.removeEventListener("visibilitychange", updateMode);
+      document.removeEventListener("pointerenter", wakeOnHover);
       observer.disconnect();
+      driverRef.current = null;
       driver.dispose();
       for (const canvas of canvases) canvas.remove();
       main?.removeAttribute(MAIN_ATTR);
       row?.removeAttribute(ROW_ATTR);
     };
+  }, []);
+
+  const prevThemeIdRef = useRef(theme.id);
+  useEffect(() => {
+    if (prevThemeIdRef.current === theme.id) return;
+    prevThemeIdRef.current = theme.id;
+    driverRef.current?.switchTheme(theme);
   }, [theme]);
 
   return (

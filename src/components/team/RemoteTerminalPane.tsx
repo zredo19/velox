@@ -286,7 +286,7 @@ export function RemoteTerminalPane({
       allowTransparency: false,
       cursorBlink: canControlRef.current,
       cursorStyle: "bar",
-      scrollback: 5000,
+      scrollback: 3000,
       allowProposedApi: true,
       fontFamily,
       fontSize,
@@ -356,18 +356,6 @@ export function RemoteTerminalPane({
     term.open(host);
     termRef.current = term;
 
-    try {
-      const addon = new WebglAddon();
-      addon.onContextLoss(() => {
-        addon.dispose();
-        if (webglRef.current === addon) webglRef.current = null;
-      });
-      term.loadAddon(addon);
-      webglRef.current = addon;
-    } catch {
-      webglRef.current = null;
-    }
-
     setTermPixels(
       measureTerminalPixels(term, initialCols, initialRows, fontSize),
     );
@@ -376,6 +364,52 @@ export function RemoteTerminalPane({
     let streamGen = -1;
     let writtenEnd = 0;
     const pending: TeamPtyOutputEvent[] = [];
+
+    // Coalesce high-frequency remote PTY bursts into one xterm.write() per animation frame,
+    // while writing the first chunk immediately (0 ms latency).
+    const writeQueue: Uint8Array[] = [];
+    let flushRaf: number | null = null;
+    let webglRaf: number | null = null;
+
+    const clearWriteQueue = () => {
+      writeQueue.length = 0;
+      if (flushRaf !== null) {
+        window.cancelAnimationFrame(flushRaf);
+        flushRaf = null;
+      }
+    };
+
+    const flushWriteQueue = () => {
+      flushRaf = null;
+      if (disposed || writeQueue.length === 0) return;
+      if (writeQueue.length === 1) {
+        term.write(writeQueue.pop()!);
+        return;
+      }
+      let total = 0;
+      for (const chunk of writeQueue) total += chunk.length;
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of writeQueue) {
+        merged.set(chunk, offset);
+        offset += chunk.length;
+      }
+      writeQueue.length = 0;
+      term.write(merged);
+    };
+
+    const enqueueWrite = (bytes: Uint8Array) => {
+      if (bytes.length === 0) return;
+      if (writeQueue.length === 0 && flushRaf === null) {
+        term.write(bytes);
+        flushRaf = window.requestAnimationFrame(flushWriteQueue);
+        return;
+      }
+      writeQueue.push(bytes);
+      if (flushRaf === null) {
+        flushRaf = window.requestAnimationFrame(flushWriteQueue);
+      }
+    };
 
     const applyOutputChunk = (ev: TeamPtyOutputEvent) => {
       if (ev.generation < streamGen) return;
@@ -390,9 +424,11 @@ export function RemoteTerminalPane({
         bytes = bytes.subarray(writtenEnd - start);
       }
       writtenEnd = ev.endOffset;
-      term.write(bytes);
+      enqueueWrite(bytes);
     };
 
+    // Start listener registration and remote subscription BEFORE WebGL shader setup so
+    // network/cache snapshot delivery never waits on GPU context creation.
     void (async () => {
       try {
         const [uSnap, uOut, uResize, uGone] = await Promise.all([
@@ -400,22 +436,34 @@ export function RemoteTerminalPane({
             if (disposed || ev.peer !== peer || ev.sessionId !== sessionId) {
               return;
             }
+            clearWriteQueue();
+            const isResync = hasSnapshot;
             hasSnapshot = true;
             streamGen = ev.generation;
             writtenEnd = ev.endOffset;
-            term.reset();
-            term.resize(ev.cols, ev.rows);
-            setGridSize({ cols: ev.cols, rows: ev.rows });
-            setTermPixels(
-              measureTerminalPixels(term, ev.cols, ev.rows, fontSize),
-            );
+            if (isResync) {
+              term.reset();
+            }
+            if (term.cols !== ev.cols || term.rows !== ev.rows) {
+              term.resize(ev.cols, ev.rows);
+              setGridSize({ cols: ev.cols, rows: ev.rows });
+              setTermPixels(
+                measureTerminalPixels(term, ev.cols, ev.rows, fontSize),
+              );
+            }
+            const finishConnect = () => {
+              if (!disposed) {
+                setConnecting(false);
+              }
+            };
             if (ev.dataB64) {
-              term.write(decodeBase64ToBytes(ev.dataB64));
+              term.write(decodeBase64ToBytes(ev.dataB64), finishConnect);
+            } else {
+              finishConnect();
             }
             for (const queued of pending.splice(0)) {
               applyOutputChunk(queued);
             }
-            setConnecting(false);
             setSubscribeError(null);
           }),
           veloxApi.onTeamPtyOutput((ev) => {
@@ -432,11 +480,13 @@ export function RemoteTerminalPane({
             if (disposed || ev.peer !== peer || ev.sessionId !== sessionId) {
               return;
             }
-            term.resize(ev.cols, ev.rows);
-            setGridSize({ cols: ev.cols, rows: ev.rows });
-            setTermPixels(
-              measureTerminalPixels(term, ev.cols, ev.rows, fontSize),
-            );
+            if (term.cols !== ev.cols || term.rows !== ev.rows) {
+              term.resize(ev.cols, ev.rows);
+              setGridSize({ cols: ev.cols, rows: ev.rows });
+              setTermPixels(
+                measureTerminalPixels(term, ev.cols, ev.rows, fontSize),
+              );
+            }
           }),
           veloxApi.onTeamSessionGone((ev) => {
             if (disposed || ev.peer !== peer || ev.sessionId !== sessionId) {
@@ -480,8 +530,34 @@ export function RemoteTerminalPane({
       }
     })();
 
+    // Defer WebGL addon creation to the next frame so it overlaps with subscription RTT
+    // rather than stalling initial paint.
+    webglRaf = window.requestAnimationFrame(() => {
+      webglRaf = null;
+      if (disposed) return;
+      try {
+        const addon = new WebglAddon();
+        addon.onContextLoss(() => {
+          addon.dispose();
+          if (webglRef.current === addon) webglRef.current = null;
+        });
+        term.loadAddon(addon);
+        webglRef.current = addon;
+        setTermPixels(
+          measureTerminalPixels(term, term.cols, term.rows, fontSize),
+        );
+      } catch {
+        webglRef.current = null;
+      }
+    });
+
     return () => {
       disposed = true;
+      clearWriteQueue();
+      if (webglRaf !== null) {
+        window.cancelAnimationFrame(webglRaf);
+        webglRaf = null;
+      }
       unlistenSnapshot?.();
       unlistenOutput?.();
       unlistenResize?.();

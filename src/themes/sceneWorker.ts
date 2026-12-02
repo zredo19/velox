@@ -40,26 +40,48 @@ const port = self as unknown as {
 };
 
 let loop: SceneLoop | null = null;
+let canvases: OffscreenCanvas[] = [];
+let lastResize: [number, number, number, number] | null = null;
+let lastMode: "live" | "slow" | "paused" = "paused";
+
+function mountScene(kind: string) {
+  loop?.dispose();
+  loop = null;
+  const create = SCENES[kind];
+  if (!create || canvases.length === 0) return;
+  loop = runScene(create(), canvases, (boxes, backdrop) =>
+    port.postMessage({ type: "layout", boxes, backdrop }),
+  );
+  if (lastResize) {
+    loop.resize(...lastResize);
+  }
+  loop.setMode(lastMode);
+}
 
 port.onmessage = ({ data }) => {
   switch (data.type) {
     case "init": {
-      const create = SCENES[data.kind];
-      if (!create) return;
-      loop = runScene(create(), data.canvases, (boxes, backdrop) =>
-        port.postMessage({ type: "layout", boxes, backdrop }),
-      );
+      canvases = data.canvases;
+      mountScene(data.kind);
+      break;
+    }
+    case "switch": {
+      mountScene(data.kind);
       break;
     }
     case "resize":
+      lastResize = [data.width, data.height, data.dpr, data.contentLeft];
       loop?.resize(data.width, data.height, data.dpr, data.contentLeft);
       break;
     case "mode":
+      lastMode = data.mode;
       loop?.setMode(data.mode);
       break;
     case "dispose":
       loop?.dispose();
       loop = null;
+      canvases = [];
+      lastResize = null;
       break;
   }
 };
