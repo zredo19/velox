@@ -11,13 +11,13 @@
 import type { Rect, Scene, SceneMode } from "../types";
 import { context2d, type AnyCanvas } from "./canvas";
 
-const FRAME_MS = 1000 / 60;
+const FRAME_MS = 1000 / 30;
 /* Within this much of a frame counts as due, so timer and vsync jitter never skip one. */
 const FRAME_SLACK_MS = 4;
 /* How long before the next frame is due the timer hands over to requestAnimationFrame. */
 const WAKE_EARLY_MS = 6;
-/** Keeps moving, but cheaper, while the user is working in another window. */
-const SLOW_TICK_MS = 1000 / 5;
+/** Keeps moving softly while unfocused, then pauses after the grace period in ThemeBackground. */
+const SLOW_TICK_MS = 1000 / 2;
 
 export interface SceneLoop {
   resize(width: number, height: number, dpr: number, contentLeft: number): void;
@@ -56,10 +56,12 @@ export function runScene(
       // loop instead of slipping a frame every time.
       const step = 1000 / Math.max(1, item.layer.fps);
       item.due = now - item.due < step ? item.due + step : now + step;
+      const timeSec = now / 1000;
+      if (!force && item.layer.isDirty && !item.layer.isDirty(timeSec, live)) continue;
       const box = item.layer.box();
       item.ctx.setTransform(dpr, 0, 0, dpr, -box.x * dpr, -box.y * dpr);
       item.ctx.clearRect(box.x, box.y, box.width, box.height);
-      item.layer.draw(item.ctx, now / 1000, live);
+      item.layer.draw(item.ctx, timeSec, live);
     }
   };
 

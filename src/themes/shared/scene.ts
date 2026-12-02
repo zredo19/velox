@@ -376,10 +376,10 @@ export function createSpriteScene(style: SceneStyle): Scene {
     },
   };
 
-  /* A few stars twinkle, clouds glide (about one device pixel per frame), rare shooting
-   * stars streak by, and faint glyphs breathe: all slow enough for 15 fps. */
+  /* A few stars twinkle, clouds glide (~0.7 CSS px/step), rare shooting stars streak by,
+   * and faint glyphs breathe: 10 fps keeps motion smooth while cutting full-window fills by 33%. */
   const sky: SceneLayer = {
-    fps: 15,
+    fps: 10,
     box: () => cachedFullBox,
     draw(ctx, t) {
       ctx.fillStyle = "#FFFFFF";
@@ -421,7 +421,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 
   const star: SceneLayer = {
-    fps: 60,
+    fps: 30,
     box: () => cachedStarBox,
     draw(ctx, t, live) {
       const { a, b } = keyframes;
@@ -468,14 +468,32 @@ export function createSpriteScene(style: SceneStyle): Scene {
   const pad = 2;
   let mascotSprite: AnyCanvas | null = null;
   let mascotPose = Number.NaN;
+  let lastWalkerX = Number.NaN;
+  let lastWalkerY = Number.NaN;
+  let lastWalkerPose = Number.NaN;
+
+  const walkerLayout = (t: number) => {
+    const walking = Math.abs(Math.cos(t * MASCOT_STROLL_SPEED)) > 0.35;
+    const pose = mascot.pose(t, walking);
+    const box = cachedWalkerBox;
+    const stroll = Math.sin(t * MASCOT_STROLL_SPEED) * MASCOT_STROLL;
+    const bob = Math.sin(t * mascot.bobSpeed) * mascot.bob;
+    const x = snap(width - MASCOT_RIGHT - mascot.width - MASCOT_STROLL + stroll - pad, box.x);
+    const y = snap(height - MASCOT_BOTTOM - mascot.height + bob - pad, box.y);
+    return { walking, pose, x, y };
+  };
 
   const walker: SceneLayer = {
-    fps: 60,
+    fps: 30,
     box: () => cachedWalkerBox,
+    isDirty(t) {
+      if (!mascotSprite) return false;
+      const { pose, x, y } = walkerLayout(t);
+      return pose !== lastWalkerPose || x !== lastWalkerX || y !== lastWalkerY;
+    },
     draw(ctx, t) {
       if (!mascotSprite) return;
-      const walking = Math.abs(Math.cos(t * MASCOT_STROLL_SPEED)) > 0.35;
-      const pose = mascot.pose(t, walking);
+      const { walking, pose, x, y } = walkerLayout(t);
       if (pose !== mascotPose) {
         mascotPose = pose;
         const sctx = context2d(mascotSprite);
@@ -485,15 +503,15 @@ export function createSpriteScene(style: SceneStyle): Scene {
           mascot.draw(sctx, pad, pad, t, walking);
         }
       }
-      const box = cachedWalkerBox;
-      const stroll = Math.sin(t * MASCOT_STROLL_SPEED) * MASCOT_STROLL;
-      const bob = Math.sin(t * mascot.bobSpeed) * mascot.bob;
+      lastWalkerX = x;
+      lastWalkerY = y;
+      lastWalkerPose = pose;
       ctx.globalAlpha = 0.9;
       // Whole device pixels of this layer's canvas, so the pixel art is copied 1:1.
       ctx.drawImage(
         mascotSprite,
-        snap(width - MASCOT_RIGHT - mascot.width - MASCOT_STROLL + stroll - pad, box.x),
-        snap(height - MASCOT_BOTTOM - mascot.height + bob - pad, box.y),
+        x,
+        y,
         mascotSprite.width / dpr,
         mascotSprite.height / dpr,
       );
@@ -540,6 +558,9 @@ export function createSpriteScene(style: SceneStyle): Scene {
       keyframes.key = Number.NaN;
       mascotSprite = makeCanvas((mascot.width + pad * 2) * dpr, (mascot.height + pad * 2) * dpr);
       mascotPose = Number.NaN;
+      lastWalkerX = Number.NaN;
+      lastWalkerY = Number.NaN;
+      lastWalkerPose = Number.NaN;
     },
 
     backdrop() {

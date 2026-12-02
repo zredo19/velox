@@ -15,9 +15,11 @@ pub struct RingScrollback {
 
 impl RingScrollback {
     /// Creates a new `RingScrollback` with the given maximum byte capacity.
+    /// Starts with a small initial allocation (16 KiB) and grows lazily up to `max_bytes`,
+    /// avoiding eager multi-megabyte reservations for newly opened or lightweight tabs.
     pub fn new(max_bytes: usize) -> Self {
         Self {
-            buf: VecDeque::with_capacity(max_bytes.min(1024 * 1024)), // Cap initial capacity at 1MB
+            buf: VecDeque::with_capacity(max_bytes.min(16 * 1024)),
             max_bytes,
             total: 0,
         }
@@ -49,9 +51,35 @@ impl RingScrollback {
         self.buf.extend(chunk);
     }
 
-    /// Returns a snapshot of all bytes in chronological order.
+    /// Returns a snapshot of all bytes in chronological order using two contiguous copies.
     pub fn snapshot(&self) -> Vec<u8> {
-        self.buf.iter().copied().collect()
+        let (front, back) = self.buf.as_slices();
+        let mut out = Vec::with_capacity(front.len() + back.len());
+        out.extend_from_slice(front);
+        out.extend_from_slice(back);
+        out
+    }
+
+    /// Returns at most the newest `max_bytes` bytes in chronological order without copying
+    /// older scrollback that callers would immediately discard.
+    pub fn snapshot_tail(&self, max_bytes: usize) -> Vec<u8> {
+        let total_len = self.buf.len();
+        if max_bytes == 0 || total_len == 0 {
+            return Vec::new();
+        }
+        if total_len <= max_bytes {
+            return self.snapshot();
+        }
+        let skip = total_len - max_bytes;
+        let (front, back) = self.buf.as_slices();
+        let mut out = Vec::with_capacity(max_bytes);
+        if skip < front.len() {
+            out.extend_from_slice(&front[skip..]);
+            out.extend_from_slice(back);
+        } else {
+            out.extend_from_slice(&back[skip - front.len()..]);
+        }
+        out
     }
 
     /// Stream offset just past the last byte ever pushed.
@@ -140,5 +168,18 @@ mod tests {
         rb.push(b"67890"); // 5 bytes, exactly at capacity
         assert_eq!(rb.len(), 10);
         assert_eq!(rb.snapshot(), b"1234567890");
+    }
+
+    #[test]
+    fn ring_scrollback_snapshot_tail_handles_wrapped_ring_buffer() {
+        let mut rb = RingScrollback::new(10);
+        rb.push(b"0123456789");
+        rb.push(b"ABCDEF"); // wraps VecDeque across front & back slices -> "6789ABCDEF"
+        assert_eq!(rb.snapshot(), b"6789ABCDEF");
+        assert_eq!(rb.snapshot_tail(0), b"");
+        assert_eq!(rb.snapshot_tail(4), b"CDEF");
+        assert_eq!(rb.snapshot_tail(7), b"9ABCDEF");
+        assert_eq!(rb.snapshot_tail(10), b"6789ABCDEF");
+        assert_eq!(rb.snapshot_tail(100), b"6789ABCDEF");
     }
 }

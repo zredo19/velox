@@ -154,7 +154,7 @@ export function useSessions() {
                   s.status === "sleeping" || s.status === "exited"
                     ? 0
                     : (updatedMb ?? s.memoryMb);
-                if (Math.abs(nextMb - s.memoryMb) >= 0.5) {
+                if (Math.round(nextMb) !== Math.round(s.memoryMb)) {
                   changed = true;
                   return { ...s, memoryMb: nextMb };
                 }

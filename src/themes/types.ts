@@ -18,6 +18,11 @@ export interface SceneLayer {
   /** Area this layer paints, in CSS px of the whole background. Read after `resize`. */
   box(): Rect;
   /**
+   * Optional dirty check called before `clearRect` and `draw`. Returning `false` skips
+   * repainting and keeps the previous compositor surface intact (zero GPU upload).
+   */
+  isDirty?(timeSec: number, live: boolean): boolean;
+  /**
    * Draws one frame in whole-background CSS px coordinates. The caller has already set the
    * transform and cleared the layer's box. `live` is false while the window is unfocused
    * and the loop only steps a few times a second: layers that interpolate between cached
