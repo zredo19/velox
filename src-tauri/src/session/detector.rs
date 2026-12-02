@@ -220,14 +220,31 @@ fn detect_claude_activity(title: &str, lines: &[String]) -> Option<AgentActivity
     }
 }
 
-fn detect_agy_activity(lines: &[String]) -> AgentActivity {
+fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
+    static AGY_BUSY_TITLE: OnceLock<Option<Regex>> = OnceLock::new();
     static AGY_SPINNER: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_BG_TASKS: OnceLock<Option<Regex>> = OnceLock::new();
+    static AGY_BG_TASKS_BOTTOM: OnceLock<Option<Regex>> = OnceLock::new();
+    static AGY_BG_TASKS_FOOTER: OnceLock<Option<Regex>> = OnceLock::new();
+    static AGY_RUNNING_TASK_ROW: OnceLock<Option<Regex>> = OnceLock::new();
+    static AGY_WAITING_BG: OnceLock<Option<Regex>> = OnceLock::new();
     static AGY_NAV_CONFIRM: OnceLock<Option<Regex>> = OnceLock::new();
+    static AGY_PROCEED_CHOICE: OnceLock<Option<Regex>> = OnceLock::new();
+    static HORIZ_RULE: OnceLock<Option<Regex>> = OnceLock::new();
+    static AGY_PROMPT_LINE: OnceLock<Option<Regex>> = OnceLock::new();
 
-    const P_SPINNER: &str = r"(?u)^\s*[\u{2800}-\u{28ff}]+\s+\p{L}+ing\b";
-    const P_BG_TASKS: &str = r"(?i)·\s*[1-9]\d*\s+task";
+    const P_BUSY_TITLE: &str = r"^[\u{2801}-\u{28ff}\u{25d0}-\u{25d3}]\s";
+    // Any non-blank braille spinner glyph followed by whitespace and non-whitespace text.
+    // Covers tool calls ("⣟  Running command..."), thinking summaries ("⢿  Let me check..."),
+    // and non-"-ing" status labels.
+    const P_SPINNER: &str = r"^\s*[\u{2801}-\u{28ff}]+\s+\S";
+    const P_BG_TASKS_BOTTOM: &str = r"(?i)·\s*[1-9]\d*\s+(?:running\s+)?(?:background\s+)?(?:tasks?(?:\(s\))?|subagents?(?:\(s\))?|agents?(?:\(s\))?|shells?(?:\(s\))?)";
+    const P_BG_TASKS_FOOTER: &str = r"(?i)\b[1-9]\d*\s+(?:running\s+)?(?:background\s+)?(?:tasks?(?:\(s\))?|subagents?(?:\(s\))?|agents?(?:\(s\))?|shells?(?:\(s\))?)";
+    const P_RUNNING_TASK_ROW: &str = r"(?i)^\s*[●○◉◎\u{25d0}-\u{25d3}]\s+\[\d{2}:\d{2}:\d{2}\].*\brunning\b";
+    const P_WAITING_BG: &str = r"(?i)\bwaiting for [1-9]\d*\s+(?:background\s+)?(?:tasks?|subagents?|agents?|shells?)\b";
     const P_NAV_CONFIRM: &str = r"navigate.*enter\s+(?:to\s+)?(?:confirm|select)";
+    const P_PROCEED_CHOICE: &str = r"(?im)^\s*[>❯]?\s*\d+\.\s*(?:yes|no|allow|deny)\b";
+    const P_HORIZ_RULE: &str = r"^\s*[─━]{8,}";
+    const P_PROMPT_LINE: &str = r"^\s*>";
 
     let all_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
     let screen = join_lower(&all_refs);
@@ -236,34 +253,127 @@ fn detect_agy_activity(lines: &[String]) -> AgentActivity {
         .map(String::as_str)
         .filter(|l| !l.trim().is_empty())
         .collect();
+    let rules: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| matches_re(&HORIZ_RULE, P_HORIZ_RULE, l).then_some(i))
+        .collect();
+    let footer_slice: Vec<&str> = if let Some(&last_rule) = rules.last() {
+        lines[last_rule + 1..].iter().map(String::as_str).collect()
+    } else {
+        filled[filled.len().saturating_sub(4)..].to_vec()
+    };
+    let footer = join_lower(&footer_slice);
     let bottom = &filled[filled.len().saturating_sub(5)..];
     let bottom_lower = join_lower(bottom);
 
+    // Locate the ">" input box between consecutive horizontal rules (scanning bottom-up so a
+    // running background-tasks panel framed by an extra bottom rule does not hide the prompt).
+    let mut prompt_box_top_rule: Option<usize> = None;
+    if rules.len() >= 2 {
+        for r in (0..rules.len() - 1).rev() {
+            let start = rules[r] + 1;
+            let end = rules[r + 1];
+            if start < end
+                && lines[start..end]
+                    .iter()
+                    .any(|l| matches_re(&AGY_PROMPT_LINE, P_PROMPT_LINE, l))
+            {
+                prompt_box_top_rule = Some(rules[r]);
+                break;
+            }
+        }
+    }
+
+    // Blocked prompts take priority over working cues.
     if screen.contains("requesting permission for:")
         && has_any(
             &screen,
             &["do you want to proceed?", "tab amend", "edit command"],
         )
     {
-        return AgentActivity::Blocked;
+        return Some(AgentActivity::Blocked);
     }
-    if matches_re(&AGY_NAV_CONFIRM, P_NAV_CONFIRM, &bottom_lower) {
-        return AgentActivity::Blocked;
-    }
-    if lines
-        .iter()
-        .any(|l| matches_re(&AGY_SPINNER, P_SPINNER, l))
+    if matches_re(&AGY_NAV_CONFIRM, P_NAV_CONFIRM, &bottom_lower)
+        || matches_re(&AGY_NAV_CONFIRM, P_NAV_CONFIRM, &footer)
     {
-        return AgentActivity::Working;
+        return Some(AgentActivity::Blocked);
     }
-    if bottom
-        .iter()
-        .any(|l| matches_re(&AGY_BG_TASKS, P_BG_TASKS, l))
+    if footer.contains("esc to cancel")
+        && has_any(
+            &footer,
+            &[
+                "enter to confirm",
+                "enter to select",
+                "tab to amend",
+                "space to toggle",
+            ],
+        )
     {
-        AgentActivity::Working
-    } else {
-        AgentActivity::Idle
+        return Some(AgentActivity::Blocked);
     }
+    if screen.contains("do you want to proceed?")
+        && matches_re(&AGY_PROCEED_CHOICE, P_PROCEED_CHOICE, &screen)
+    {
+        return Some(AgentActivity::Blocked);
+    }
+
+    // Unambiguous working cues.
+    if matches_re(&AGY_BUSY_TITLE, P_BUSY_TITLE, title) {
+        return Some(AgentActivity::Working);
+    }
+    if has_any(
+        &footer,
+        &[
+            "esc to cancel",
+            "esc to interrupt",
+            "esc cancel",
+            "esc interrupt",
+            "ctrl+c to cancel",
+        ],
+    ) {
+        return Some(AgentActivity::Working);
+    }
+    if matches_re(&AGY_BG_TASKS_FOOTER, P_BG_TASKS_FOOTER, &footer)
+        || bottom
+            .iter()
+            .any(|l| matches_re(&AGY_BG_TASKS_BOTTOM, P_BG_TASKS_BOTTOM, l))
+    {
+        return Some(AgentActivity::Working);
+    }
+    let task_panel: Vec<&str> = match prompt_box_top_rule {
+        Some(top) => lines[top + 1..].iter().map(String::as_str).collect(),
+        None => bottom.to_vec(),
+    };
+    if task_panel
+        .iter()
+        .any(|l| matches_re(&AGY_RUNNING_TASK_ROW, P_RUNNING_TASK_ROW, l))
+    {
+        return Some(AgentActivity::Working);
+    }
+
+    // Inspect only the live region directly above the input box so stale braille glyphs quoted
+    // earlier in chat history cannot keep a finished session stuck in Working.
+    let live_zone: Vec<&str> = match prompt_box_top_rule {
+        Some(top) => {
+            let above: Vec<&str> = lines[..top]
+                .iter()
+                .map(String::as_str)
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            above[above.len().saturating_sub(4)..].to_vec()
+        }
+        None => filled[filled.len().saturating_sub(10)..].to_vec(),
+    };
+    if live_zone.iter().any(|l| {
+        matches_re(&AGY_SPINNER, P_SPINNER, l) || matches_re(&AGY_WAITING_BG, P_WAITING_BG, l)
+    }) {
+        return Some(AgentActivity::Working);
+    }
+
+    // Only report Idle when the mounted ">" input box is visible with zero active cues.
+    // Partial redraws / expanded views return None so callers keep the prior state.
+    prompt_box_top_rule.map(|_| AgentActivity::Idle)
 }
 
 /// Classifies agent activity directly from rendered terminal lines and window title.
@@ -274,7 +384,7 @@ pub fn detect_activity_from_lines(
 ) -> Option<AgentActivity> {
     match kind {
         AgentKind::Claude => detect_claude_activity(title, lines),
-        AgentKind::Agy => Some(detect_agy_activity(lines)),
+        AgentKind::Agy => detect_agy_activity(title, lines),
         AgentKind::Shell => Some(AgentActivity::Idle),
         AgentKind::Codex | AgentKind::OpenCode => {
             let filled: Vec<&str> = lines
@@ -382,8 +492,19 @@ pub fn strip_ansi(input: &str) -> String {
 }
 
 /// Heuristically classify agent lifecycle status from a streamed PTY chunk.
-pub fn detect_status_from_output(_kind: AgentKind, raw_chunk: &[u8]) -> Option<SessionStatus> {
-    let text = String::from_utf8_lossy(raw_chunk);
+pub fn detect_status_from_output(kind: AgentKind, raw_chunk: &[u8]) -> Option<SessionStatus> {
+    static AGY_CHUNK_SPINNER: OnceLock<Option<Regex>> = OnceLock::new();
+    static AGY_CHUNK_NAV: OnceLock<Option<Regex>> = OnceLock::new();
+    const P_AGY_SPINNER: &str = r"(?m)^\s*[\u{2801}-\u{28ff}]+\s+\S";
+    const P_AGY_NAV: &str = r"navigate.*enter\s+(?:to\s+)?(?:confirm|select)";
+
+    // Only inspect the tail of large output bursts (builds/diffs) to keep PTY reads cheap.
+    let slice = if raw_chunk.len() > 4096 {
+        &raw_chunk[raw_chunk.len() - 4096..]
+    } else {
+        raw_chunk
+    };
+    let text = String::from_utf8_lossy(slice);
     let clean = strip_ansi(&text);
     let trimmed = clean.trim();
     if trimmed.is_empty() {
@@ -391,6 +512,51 @@ pub fn detect_status_from_output(_kind: AgentKind, raw_chunk: &[u8]) -> Option<S
     }
 
     let lower = trimmed.to_ascii_lowercase();
+
+    if kind == AgentKind::Agy {
+        let is_agy_blocked = lower.contains("allow once")
+            || lower.contains("do you want to proceed")
+            || lower.contains("requesting permission for:")
+            || lower.contains("[y/n]")
+            || lower.contains("(y/n)")
+            || lower.contains("permission required")
+            || matches_re(&AGY_CHUNK_NAV, P_AGY_NAV, &lower)
+            || (lower.contains("esc to cancel")
+                && has_any(
+                    &lower,
+                    &[
+                        "enter to confirm",
+                        "enter to select",
+                        "tab to amend",
+                        "space to toggle",
+                    ],
+                ));
+        if is_agy_blocked {
+            return Some(SessionStatus::Blocked);
+        }
+
+        // In Antigravity CLI, "esc to cancel" in the footer and braille spinners mean actively
+        // working, and ">" stays painted inside the input box even mid-turn.
+        if has_any(
+            &lower,
+            &[
+                "esc to cancel",
+                "esc to interrupt",
+                "ctrl+c to cancel",
+                "task(s)",
+                "subagent(s)",
+            ],
+        ) || matches_re(&AGY_CHUNK_SPINNER, P_AGY_SPINNER, trimmed)
+        {
+            return Some(SessionStatus::Running);
+        }
+
+        if trimmed.chars().filter(|c| !c.is_control()).count() >= 4 {
+            return Some(SessionStatus::Running);
+        }
+        return None;
+    }
+
     if lower.contains("allow once")
         || lower.contains("do you want to proceed")
         || lower.contains("[y/n]")
@@ -1088,5 +1254,148 @@ Do you trust the contents of this project?\n\
         // Unterminated OSC at end of buffer must preserve previous valid title.
         let raw2 = b"\x1b]0;good\x07\x1b]2;unterminated-tail";
         assert_eq!(last_osc_title(raw2), "good");
+    }
+
+    #[test]
+    fn detect_agy_working_during_thinking_non_ing_tool_calls_footer_and_bg_tasks() {
+        // 1. Thinking summary whose first word does NOT end in "-ing"
+        let agy_thinking = "\
+152.9k in | 19.2k out | 15.3k thinking\n\
+● Read(src/lib/agentActivity.ts) (ctrl+o to expand)\n\
+⢿  Let me check the detector regex before changing anything.\n\
+────────────────────────────────────────────────────────────\n\
+>\n\
+────────────────────────────────────────────────────────────\n\
+esc to cancel                           Gemini 4 Neon · xhigh\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_thinking.as_bytes(), 120, 24),
+            Some(AgentActivity::Working)
+        );
+
+        // 2. Footer "esc to cancel" alone (e.g. pause between tool calls / streaming text with no spinner)
+        let agy_between_tools = "\
+● Bash(cargo test) (ctrl+o to expand)\n\
+  test result: ok.\n\
+────────────────────────────────────────────────────────────\n\
+>\n\
+────────────────────────────────────────────────────────────\n\
+esc to cancel                           Gemini 4 Neon · xhigh\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_between_tools.as_bytes(), 120, 24),
+            Some(AgentActivity::Working)
+        );
+
+        // 3. Spinner with Tip line right above input box (even if footer wasn't painted yet)
+        let agy_spinner_with_tip = "\
+● Edit(src/themes/sceneLoop.ts) (ctrl+o to expand)\n\
+⣾  First, verify frame pacing when unfocused.\n\
+└ Tip: Use /fork to branch the conversation.\n\
+────────────────────────────────────────────────────────────\n\
+>\n\
+────────────────────────────────────────────────────────────\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_spinner_with_tip.as_bytes(), 120, 24),
+            Some(AgentActivity::Working)
+        );
+
+        // 4. Main turn paused/finished, BUT 3 background tasks are STILL running in the 3-rule panel
+        let agy_bg_tasks = "\
+I launched the build and tests in the background.\n\
+────────────────────────────────────────────────────────────\n\
+>\n\
+────────────────────────────────────────────────────────────\n\
+  ● [23:26:20] pnpm build ... running\n\
+  ● [23:25:35] cargo test ... running\n\
+────────────────────────────────────────────────────────────\n\
+? for shortcuts          Gemini 4 Neon · xhigh · 2 task(s) · /tasks\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_bg_tasks.as_bytes(), 120, 24),
+            Some(AgentActivity::Working)
+        );
+
+        // 5. Active background subagent counter in footer
+        let agy_bg_subagent = "\
+Waiting on research worker.\n\
+────────────────────────────────────────────────────────────\n\
+>\n\
+────────────────────────────────────────────────────────────\n\
+? for shortcuts          Gemini 4 Neon · xhigh · 1 subagent(s)\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_bg_subagent.as_bytes(), 120, 24),
+            Some(AgentActivity::Working)
+        );
+
+        // 6. Busy OSC window title
+        let agy_osc_busy = b"\x1b]0;\xe2\xa0\x8b Thinking\x07";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_osc_busy, 100, 24),
+            Some(AgentActivity::Working)
+        );
+    }
+
+    #[test]
+    fn detect_agy_blocked_and_indeterminate_redraw_never_false_idle() {
+        // Permission dialog with esc to cancel + enter to confirm must be Blocked, not Working
+        let agy_dialog_blocked = "\
+Choose an approach:\n\
+  1. Keep current\n\
+  2. Refactor\n\
+────────────────────────────────────────────────────────────\n\
+esc to cancel · enter to select\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_dialog_blocked.as_bytes(), 100, 24),
+            Some(AgentActivity::Blocked)
+        );
+
+        // Mid-redraw / partial frame without ">" prompt box must return None (keep prior state)
+        let agy_partial_redraw = "\
+● Bash(cargo test --manifest-path src-tauri/Cargo.toml)\n\
+  Compiling velox v0.1.0\n\
+  Finished `test` profile\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_partial_redraw.as_bytes(), 100, 24),
+            None
+        );
+
+        // Truly idle screen with mounted prompt box AND stale braille text far up in history
+        let agy_idle_with_old_braille = "\
+⢿  Old quoted spinner text from earlier explanation\n\
+line 1 of final answer\n\
+line 2 of final answer\n\
+line 3 of final answer\n\
+line 4 of final answer\n\
+All tests passed and commits are ready.\n\
+────────────────────────────────────────────────────────────\n\
+>\n\
+────────────────────────────────────────────────────────────\n\
+? for shortcuts                         Gemini 4 Neon · xhigh\n";
+        assert_eq!(
+            detect_screen_activity(AgentKind::Agy, agy_idle_with_old_braille.as_bytes(), 120, 24),
+            Some(AgentActivity::Idle)
+        );
+    }
+
+    #[test]
+    fn detect_status_from_output_handles_agy_chunks_without_false_blocked_or_idle() {
+        // "esc to cancel" + ">" in an agy TUI redraw is Running, NOT Blocked or Idle
+        let agy_working_chunk = b"\x1b[2K\r>\r\n\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\r\nesc to cancel   Gemini 4 Neon";
+        assert_eq!(
+            detect_status_from_output(AgentKind::Agy, agy_working_chunk),
+            Some(SessionStatus::Running)
+        );
+
+        // Braille spinner with non-"-ing" thought text is Running
+        let agy_thought_chunk = "⢿  Let me verify the file contents".as_bytes();
+        assert_eq!(
+            detect_status_from_output(AgentKind::Agy, agy_thought_chunk),
+            Some(SessionStatus::Running)
+        );
+
+        // Real permission prompt in agy IS Blocked
+        let agy_perm_chunk = b"Requesting permission for: run_command\r\nDo you want to proceed?";
+        assert_eq!(
+            detect_status_from_output(AgentKind::Agy, agy_perm_chunk),
+            Some(SessionStatus::Blocked)
+        );
     }
 }
