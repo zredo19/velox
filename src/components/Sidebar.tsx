@@ -320,12 +320,24 @@ export const Sidebar = memo(function Sidebar({
   // Map each session to its global 1-9 shortcut index matching top-to-bottom sidebar order
   const shortcutIndexById = useMemo(() => {
     const map = new Map<string, number>();
-    const visible = getOrderedVisibleSessions(sessions, workspaces);
+    let visible: SessionRecord[];
+    if (!trimmedFilter) {
+      if (workspaceView) {
+        visible = [
+          ...workspaceView.workspaceGroups.flatMap((g) => g.sessions),
+          ...workspaceView.ungrouped.visible,
+        ];
+      } else {
+        visible = flatGroups.visible;
+      }
+    } else {
+      visible = getOrderedVisibleSessions(sessions, workspaces);
+    }
     for (let i = 0; i < Math.min(9, visible.length); i++) {
       map.set(visible[i].id, i + 1);
     }
     return map;
-  }, [sessions, workspaces]);
+  }, [trimmedFilter, workspaceView, flatGroups, sessions, workspaces]);
 
   const onReorderRef = useRef(onReorderSessions);
   onReorderRef.current = onReorderSessions;

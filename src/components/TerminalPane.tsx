@@ -31,7 +31,7 @@ export interface TerminalPaneProps {
 }
 
 /** A hidden pane keeps its WebGL context this long, so quick tab switching stays instant. */
-const WEBGL_RELEASE_DELAY_MS = 30_000;
+const WEBGL_RELEASE_DELAY_MS = 15_000;
 
 function getCwdBasename(cwd: string): string {
   const parts = cwd.split(/[\\/]/).filter(Boolean);
@@ -196,7 +196,7 @@ export const TerminalPane = memo(function TerminalPane({
       allowTransparency: theme.id !== "default",
       cursorBlink: true,
       cursorStyle: "bar",
-      scrollback: 5000,
+      scrollback: 3000,
       allowProposedApi: true,
       fontFamily,
       fontSize,
@@ -609,4 +609,20 @@ export const TerminalPane = memo(function TerminalPane({
       )}
     </div>
   );
-});
+}, (prev, next) =>
+  prev.isActive === next.isActive &&
+  prev.fontFamily === next.fontFamily &&
+  prev.fontSize === next.fontSize &&
+  prev.theme === next.theme &&
+  prev.clearTrigger === next.clearTrigger &&
+  prev.onActivity === next.onActivity &&
+  prev.onWake === next.onWake &&
+  prev.session.id === next.session.id &&
+  prev.session.status === next.session.status &&
+  prev.session.pid === next.session.pid &&
+  prev.session.activeAgent === next.session.activeAgent &&
+  prev.session.agentKind === next.session.agentKind &&
+  prev.session.title === next.session.title &&
+  prev.session.cwd === next.session.cwd &&
+  prev.session.agentSessionId === next.session.agentSessionId,
+);

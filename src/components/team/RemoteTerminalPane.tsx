@@ -17,6 +17,11 @@ import {
 import { getErrorMessage } from "../../lib/errors";
 import { isVeloxGlobalShortcut } from "../../lib/shortcuts";
 import { decodeBase64ToBytes, veloxApi } from "../../lib/tauri";
+import {
+  attachTerminalSelectionCopy,
+  copyTextToClipboard,
+  formatCopiedNotice,
+} from "../../lib/terminalSelectionCopy";
 import { getAgentTheme } from "../../themes/registry";
 import type {
   RemoteSessionInfo,
@@ -195,6 +200,16 @@ export function RemoteTerminalPane({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useState<{ message: string; seq: number } | null>(null);
+  const copyNoticeTimerRef = useRef<number | undefined>(undefined);
+
+  const showCopyNotice = useCallback((message: string) => {
+    window.clearTimeout(copyNoticeTimerRef.current);
+    setCopyNotice((prev) => ({ message, seq: (prev?.seq ?? 0) + 1 }));
+    copyNoticeTimerRef.current = window.setTimeout(() => {
+      setCopyNotice(null);
+    }, 1800);
+  }, []);
 
   const canControl = fullControlActive && peerOnline && !sessionGone;
   const canControlRef = useRef(canControl);
@@ -305,19 +320,26 @@ export function RemoteTerminalPane({
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== "keydown") return true;
       const key = ev.key.toLowerCase();
+      const isKeyC = key === "c" || ev.code === "KeyC";
 
-      if (ev.ctrlKey && ev.shiftKey && !ev.altKey && key === "c") {
+      if (ev.ctrlKey && ev.shiftKey && !ev.altKey && isKeyC) {
         const selection = term.getSelection();
         if (selection) {
-          void navigator.clipboard.writeText(selection).catch(() => {});
+          ev.preventDefault();
+          void copyTextToClipboard(selection).then((ok) => {
+            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection));
+          });
         }
         return false;
       }
 
-      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && key === "c") {
+      if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && isKeyC) {
         const selection = term.getSelection();
         if (selection) {
-          void navigator.clipboard.writeText(selection).catch(() => {});
+          ev.preventDefault();
+          void copyTextToClipboard(selection).then((ok) => {
+            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection));
+          });
           term.clearSelection();
           return false;
         }
@@ -355,6 +377,12 @@ export function RemoteTerminalPane({
 
     term.open(host);
     termRef.current = term;
+
+    const detachSelectionCopy = attachTerminalSelectionCopy(
+      term,
+      host,
+      showCopyNotice,
+    );
 
     setTermPixels(
       measureTerminalPixels(term, initialCols, initialRows, fontSize),
@@ -562,7 +590,10 @@ export function RemoteTerminalPane({
       unlistenOutput?.();
       unlistenResize?.();
       unlistenGone?.();
+      detachSelectionCopy();
       dataDisposable.dispose();
+      window.clearTimeout(copyNoticeTimerRef.current);
+      setCopyNotice(null);
       void veloxApi.teamUnsubscribe(peer, sessionId).catch(() => {});
       webglRef.current?.dispose();
       webglRef.current = null;
@@ -589,7 +620,9 @@ export function RemoteTerminalPane({
       if (!term) return;
       const selection = term.getSelection();
       if (selection) {
-        void navigator.clipboard.writeText(selection).catch(() => {});
+        void copyTextToClipboard(selection).then((ok) => {
+          if (ok) showCopyNotice(formatCopiedNotice(selection));
+        });
         term.clearSelection();
       } else if (canControlRef.current) {
         void navigator.clipboard
@@ -600,7 +633,7 @@ export function RemoteTerminalPane({
           .catch(() => {});
       }
     },
-    [],
+    [showCopyNotice],
   );
 
   const adjustTextareaHeight = (el: HTMLTextAreaElement) => {
@@ -760,6 +793,16 @@ export function RemoteTerminalPane({
               }
             />
           </div>
+
+          {copyNotice && (
+            <div
+              key={copyNotice.seq}
+              role="status"
+              className="pointer-events-none absolute right-3.5 top-3 max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-white/[0.12] text-[12px] text-[var(--velox-ink)] shadow-xl animate-velox-toast-in"
+            >
+              {copyNotice.message}
+            </div>
+          )}
 
           {/* Loading overlay */}
           {connecting && !subscribeError && !sessionGone && (
