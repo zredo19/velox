@@ -1,8 +1,10 @@
 import type { Terminal } from "@xterm/xterm";
+import { decodeBase64ToBytes } from "./tauri.ts";
 
 const CLICK_DRAG_THRESHOLD_PX = 4;
+const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 
-interface XtermMouseCoords {
+export interface XtermMouseCoords {
   col: number;
   row: number;
   x: number;
@@ -101,12 +103,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 function decodeBase64Utf8(b64: string): string | null {
   try {
     const cleaned = b64.replace(/\s+/g, "");
-    const binary = atob(cleaned);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    return utf8Decoder.decode(decodeBase64ToBytes(cleaned));
   } catch {
     return null;
   }
@@ -125,10 +122,20 @@ function decodeBase64Utf8(b64: string): string | null {
  * - Hold Alt while clicking/dragging to pass raw mouse events directly to the TUI.
  * - Handles OSC 52 clipboard writes initiated by TUI apps (e.g. Claude Code /copy, tmux, vim).
  */
+export interface TerminalSelectionOptions {
+  /**
+   * Optional handler invoked on clean left single-clicks (no drag, no Alt/Ctrl/Shift).
+   * Return `true` when the click was handled (e.g., moving the prompt cursor) to skip
+   * forwarding a raw mouse click to mouse-reporting TUIs.
+   */
+  onSingleClick?: (coords: XtermMouseCoords, event: MouseEvent) => boolean;
+}
+
 export function attachTerminalSelectionCopy(
   term: Terminal,
   container: HTMLElement,
   onCopied: (notice: string) => void,
+  options?: TerminalSelectionOptions,
 ): () => void {
   let disposed = false;
   const core = getCore(term);
@@ -167,20 +174,24 @@ export function attachTerminalSelectionCopy(
     });
   };
 
-  const forwardSingleClickToTui = (upEvent: MouseEvent) => {
+  const getClickCoords = (upEvent: MouseEvent): XtermMouseCoords | null => {
     const mouseService = core?._mouseService;
-    const coreMouse = core?.coreMouseService;
     const screenEl = core?.screenElement;
-    if (!mouseService || !coreMouse || !screenEl || !coreMouse.areMouseEventsActive) {
+    if (!mouseService || !screenEl) return null;
+    const sourceEv = downEvent ?? upEvent;
+    if (sourceEv.ctrlKey || sourceEv.shiftKey) return null;
+    if (sourceEv.target instanceof Node && !screenEl.contains(sourceEv.target)) {
+      return null;
+    }
+    return mouseService.getMouseReportCoords(sourceEv, screenEl) ?? null;
+  };
+
+  const forwardSingleClickToTui = (upEvent: MouseEvent, coords: XtermMouseCoords) => {
+    const coreMouse = core?.coreMouseService;
+    if (!coreMouse || !coreMouse.areMouseEventsActive) {
       return;
     }
     const sourceEv = downEvent ?? upEvent;
-    if (sourceEv.ctrlKey) return;
-    if (sourceEv.target instanceof Node && !screenEl.contains(sourceEv.target)) {
-      return;
-    }
-    const coords = mouseService.getMouseReportCoords(sourceEv, screenEl);
-    if (!coords) return;
     // CoreMouseButton.LEFT = 0, CoreMouseAction.DOWN = 1, CoreMouseAction.UP = 0
     coreMouse.triggerMouseEvent({
       col: coords.col,
@@ -206,6 +217,26 @@ export function attachTerminalSelectionCopy(
     });
   };
 
+  let windowListenersAttached = false;
+
+  const attachWindowListeners = () => {
+    if (windowListenersAttached) return;
+    windowListenersAttached = true;
+    window.addEventListener("mousemove", onWindowMouseMove, true);
+    window.addEventListener("mouseup", onWindowMouseUpCapture, true);
+    window.addEventListener("mouseup", onWindowMouseUpBubble);
+    window.addEventListener("blur", onWindowBlur);
+  };
+
+  const detachWindowListeners = () => {
+    if (!windowListenersAttached) return;
+    windowListenersAttached = false;
+    window.removeEventListener("mousemove", onWindowMouseMove, true);
+    window.removeEventListener("mouseup", onWindowMouseUpCapture, true);
+    window.removeEventListener("mouseup", onWindowMouseUpBubble);
+    window.removeEventListener("blur", onWindowBlur);
+  };
+
   const onContainerMouseDown = (ev: MouseEvent) => {
     if (ev.button !== 0) return;
     mouseDragging = true;
@@ -218,6 +249,7 @@ export function attachTerminalSelectionCopy(
     downAltKey = ev.altKey;
     hadSelectionBeforeDown = Boolean(term.getSelection());
     downEvent = ev;
+    attachWindowListeners();
   };
 
   const onWindowMouseMove = (ev: MouseEvent) => {
@@ -247,16 +279,22 @@ export function attachTerminalSelectionCopy(
       !downAltKey &&
       !downMoved &&
       downDetail === 1 &&
-      !hadSelectionBeforeDown &&
       !currentSelection
     ) {
-      forwardSingleClickToTui(ev);
+      const coords = getClickCoords(ev);
+      if (coords) {
+        const handled = options?.onSingleClick?.(coords, ev) ?? false;
+        if (!handled && !hadSelectionBeforeDown) {
+          forwardSingleClickToTui(ev, coords);
+        }
+      }
     }
 
     selectionChangedDuringDrag = false;
     copiedOnMouseUp = false;
     downMoved = false;
     downEvent = null;
+    detachWindowListeners();
   };
 
   const onWindowBlur = () => {
@@ -265,13 +303,10 @@ export function attachTerminalSelectionCopy(
     copiedOnMouseUp = false;
     downMoved = false;
     downEvent = null;
+    detachWindowListeners();
   };
 
   container.addEventListener("mousedown", onContainerMouseDown, true);
-  window.addEventListener("mousemove", onWindowMouseMove, true);
-  window.addEventListener("mouseup", onWindowMouseUpCapture, true);
-  window.addEventListener("mouseup", onWindowMouseUpBubble);
-  window.addEventListener("blur", onWindowBlur);
 
   const selectionDisposable = term.onSelectionChange(() => {
     if (mouseDragging) {
@@ -304,10 +339,7 @@ export function attachTerminalSelectionCopy(
       selectionService.shouldForceSelection = origShouldForceSelection;
     }
     container.removeEventListener("mousedown", onContainerMouseDown, true);
-    window.removeEventListener("mousemove", onWindowMouseMove, true);
-    window.removeEventListener("mouseup", onWindowMouseUpCapture, true);
-    window.removeEventListener("mouseup", onWindowMouseUpBubble);
-    window.removeEventListener("blur", onWindowBlur);
+    detachWindowListeners();
     selectionDisposable.dispose();
     osc52Disposable.dispose();
   };
