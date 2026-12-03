@@ -1,6 +1,6 @@
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{McpBackendStatus, McpGatewayMode, McpGatewaySnapshot};
-use crate::mcp::backend::StdioMcpBackend;
+use crate::mcp::backend::{load_schema_cache_from_disk, DiskSchemaCache, StdioMcpBackend};
 use crate::mcp::config::load_backends_config;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -40,19 +40,32 @@ pub struct McpGatewayManager {
     inner: Arc<GatewayInner>,
 }
 
+fn build_backends_map(
+    backends_path: &PathBuf,
+) -> BTreeMap<String, Arc<StdioMcpBackend>> {
+    let Ok(file) = load_backends_config(backends_path) else {
+        return BTreeMap::new();
+    };
+    if file.backends.is_empty() {
+        return BTreeMap::new();
+    }
+    let disk_cache: DiskSchemaCache = load_schema_cache_from_disk();
+    file.backends
+        .into_iter()
+        .map(|(name, cfg)| {
+            let backend = Arc::new(StdioMcpBackend::new_with_schema_cache(
+                name.clone(),
+                cfg,
+                &disk_cache,
+            ));
+            (name, backend)
+        })
+        .collect()
+}
+
 impl McpGatewayManager {
     pub fn new(backends_path: PathBuf, port: u16) -> Self {
-        let initial_map = load_backends_config(&backends_path)
-            .map(|file| {
-                file.backends
-                    .into_iter()
-                    .map(|(name, cfg)| {
-                        let backend = Arc::new(StdioMcpBackend::new(name.clone(), cfg));
-                        (name, backend)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let initial_map = build_backends_map(&backends_path);
 
         Self {
             inner: Arc::new(GatewayInner {
@@ -76,12 +89,13 @@ impl McpGatewayManager {
     }
 
     pub async fn start(&self) -> VeloxResult<McpGatewaySnapshot> {
-        // Reload backends.json cleanly on start
-        if let Ok(file) = load_backends_config(&self.inner.backends_path) {
-            let mut guard = self.inner.backends.write().await;
-            if guard.is_empty() {
-                for (name, cfg) in file.backends {
-                    guard.insert(name.clone(), Arc::new(StdioMcpBackend::new(name, cfg)));
+        // Load backends.json only if not already populated in `new()`
+        if self.inner.backends.read().await.is_empty() {
+            let loaded = build_backends_map(&self.inner.backends_path);
+            if !loaded.is_empty() {
+                let mut guard = self.inner.backends.write().await;
+                if guard.is_empty() {
+                    *guard = loaded;
                 }
             }
         }
@@ -163,33 +177,35 @@ impl McpGatewayManager {
         let backends: Vec<Arc<StdioMcpBackend>> =
             self.inner.backends.read().await.values().cloned().collect();
 
-        // Collect live PIDs once so we only refresh sysinfo when at least 1 backend is awake
-        let mut pids = Vec::with_capacity(backends.len());
-        for b in &backends {
-            pids.push(b.pid().await);
-        }
+        // Collect live PIDs once (pruning crashed idle backends in the same pass) so we only
+        // refresh sysinfo on a blocking thread when at least 1 backend is awake.
+        let pids: Vec<Option<u32>> = backends.iter().map(|b| b.pid()).collect();
 
-        let any_running = pids.iter().any(Option::is_some);
-        let mem_by_pid: std::collections::HashMap<u32, f64> = if any_running {
-            let mut sys = self.inner.sys.lock().unwrap_or_else(|e| e.into_inner());
-            let target_pids: Vec<Pid> = pids.iter().flatten().map(|&p| Pid::from_u32(p)).collect();
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::Some(&target_pids),
-                true,
-                ProcessRefreshKind::nothing().with_memory(),
-            );
-            target_pids
-                .into_iter()
-                .map(|p| {
-                    let mb = sys
-                        .process(p)
-                        .map(|proc_info| {
-                            ((proc_info.memory() as f64 / BYTES_PER_MB) * 10.0).round() / 10.0
-                        })
-                        .unwrap_or(0.0);
-                    (p.as_u32(), mb)
-                })
-                .collect()
+        let target_pids: Vec<Pid> = pids.iter().flatten().map(|&p| Pid::from_u32(p)).collect();
+        let mem_by_pid: std::collections::HashMap<u32, f64> = if !target_pids.is_empty() {
+            let inner = Arc::clone(&self.inner);
+            tokio::task::spawn_blocking(move || {
+                let mut sys = inner.sys.lock().unwrap_or_else(|e| e.into_inner());
+                sys.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&target_pids),
+                    true,
+                    ProcessRefreshKind::nothing().with_memory(),
+                );
+                target_pids
+                    .into_iter()
+                    .map(|p| {
+                        let mb = sys
+                            .process(p)
+                            .map(|proc_info| {
+                                ((proc_info.memory() as f64 / BYTES_PER_MB) * 10.0).round() / 10.0
+                            })
+                            .unwrap_or(0.0);
+                        (p.as_u32(), mb)
+                    })
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
         } else {
             std::collections::HashMap::new()
         };
@@ -202,7 +218,7 @@ impl McpGatewayManager {
             let mb = pid_opt
                 .and_then(|p| mem_by_pid.get(&p).copied())
                 .unwrap_or(0.0);
-            let st = backend.status(mb).await;
+            let st = backend.status_snapshot(mb);
             if st.running {
                 active_backends += 1;
                 total_memory_mb += st.memory_mb;
@@ -234,9 +250,7 @@ impl McpGatewayManager {
     pub async fn sleep_all(&self) -> VeloxResult<McpGatewaySnapshot> {
         let backends: Vec<Arc<StdioMcpBackend>> =
             self.inner.backends.read().await.values().cloned().collect();
-        for backend in backends {
-            backend.sleep().await;
-        }
+        futures_util::future::join_all(backends.iter().map(|b| b.sleep())).await;
         Ok(self.snapshot().await)
     }
 

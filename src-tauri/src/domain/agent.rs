@@ -3,6 +3,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Supported coding agents and shell runtime kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,14 +101,19 @@ fn roaming_npm_dir() -> PathBuf {
 
 /// Locate the preferred PowerShell executable (`pwsh.exe`, then `powershell.exe`).
 pub fn find_shell_executable() -> String {
-    find_executable(
-        &["pwsh.exe", "powershell.exe"],
-        &[PathBuf::from(
-            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
-        )],
-    )
-    .map(|p| p.to_string_lossy().into_owned())
-    .unwrap_or_else(|| "powershell.exe".to_string())
+    static SHELL_EXE: OnceLock<String> = OnceLock::new();
+    SHELL_EXE
+        .get_or_init(|| {
+            find_executable(
+                &["pwsh.exe", "powershell.exe"],
+                &[PathBuf::from(
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                )],
+            )
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "powershell.exe".to_string())
+        })
+        .clone()
 }
 
 /// Wrap a value in a PowerShell literal single-quoted string (`'` escaped as `''`).
@@ -254,17 +260,56 @@ pub fn claude_profile_names(home: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| looks_like_claude_config(&e.path()))
         .filter_map(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.strip_prefix(".claude-"))
-                .map(ToOwned::to_owned)
+            let os_name = e.file_name();
+            let name = os_name.to_str()?.strip_prefix(".claude-")?;
+            if !is_profile_name(name) {
+                return None;
+            }
+            looks_like_claude_config(&e.path()).then(|| name.to_owned())
         })
-        .filter(|n| is_profile_name(n))
         .collect();
     names.sort();
     names
+}
+
+fn find_executables_batch(specs: &[(&[&str], &[PathBuf])]) -> Vec<Option<PathBuf>> {
+    let mut results: Vec<Option<PathBuf>> = vec![None; specs.len()];
+    let mut remaining = specs.len();
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for (idx, (candidates, _)) in specs.iter().enumerate() {
+                if results[idx].is_some() {
+                    continue;
+                }
+                for name in *candidates {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        results[idx] = Some(candidate);
+                        remaining -= 1;
+                        break;
+                    }
+                }
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+
+    for (idx, (_, fallbacks)) in specs.iter().enumerate() {
+        if results[idx].is_none() {
+            for path in *fallbacks {
+                if path.is_file() {
+                    results[idx] = Some(path.clone());
+                    break;
+                }
+            }
+        }
+    }
+
+    results
 }
 
 /// Build the default list of agent presets auto-detected from the local machine.
@@ -273,22 +318,25 @@ pub fn build_default_presets() -> Vec<AgentPreset> {
     let local_app = local_app_data_dir();
     let npm_dir = roaming_npm_dir();
 
-    let claude_exe = find_executable(
-        &["claude.exe", "claude.cmd", "claude"],
-        &[home.join(".local").join("bin").join("claude.exe")],
-    );
-    let agy_exe = find_executable(
-        &["agy.exe", "agy.cmd", "agy"],
-        &[local_app.join("agy").join("bin").join("agy.exe")],
-    );
-    let codex_exe = find_executable(
-        &["codex.cmd", "codex.exe", "codex"],
-        &[npm_dir.join("codex.cmd")],
-    );
-    let opencode_exe = find_executable(
-        &["opencode.cmd", "opencode.exe", "opencode"],
-        &[npm_dir.join("opencode.cmd")],
-    );
+    let claude_fallback = [home.join(".local").join("bin").join("claude.exe")];
+    let agy_fallback = [local_app.join("agy").join("bin").join("agy.exe")];
+    let codex_fallback = [npm_dir.join("codex.cmd")];
+    let opencode_fallback = [npm_dir.join("opencode.cmd")];
+
+    let mut found = find_executables_batch(&[
+        (&["claude.exe", "claude.cmd", "claude"], &claude_fallback),
+        (&["agy.exe", "agy.cmd", "agy"], &agy_fallback),
+        (&["codex.cmd", "codex.exe", "codex"], &codex_fallback),
+        (
+            &["opencode.cmd", "opencode.exe", "opencode"],
+            &opencode_fallback,
+        ),
+    ])
+    .into_iter();
+    let claude_exe = found.next().flatten();
+    let agy_exe = found.next().flatten();
+    let codex_exe = found.next().flatten();
+    let opencode_exe = found.next().flatten();
     let shell_cmd = find_shell_executable();
     let shell_installed = Path::new(&shell_cmd).is_file();
 
@@ -610,6 +658,13 @@ pub fn resolve_launch_spec_with_options(
         }
     }
 
+    // AGY accounts share one OS credential: give each tab its own log so Velox can see when
+    // this process has read its credential before swapping it to another account.
+    if let Some(log) = ctx.and_then(|c| agy_auth_log_path(preset, c.session_id)) {
+        agent_args.push("--log-file".to_string());
+        agent_args.push(log.to_string_lossy().into_owned());
+    }
+
     if let Some(session_ctx) = ctx {
         if !session_ctx.session_id.trim().is_empty() {
             env.insert(
@@ -662,30 +717,119 @@ pub fn resolve_launch_spec_with_options(
     }
 }
 
-/// Swap the active credential to the preset's profile before spawning, when supported.
-pub fn prepare_agent_profile(preset: &AgentPreset) {
-    if preset.kind != AgentKind::Agy {
-        return;
+/// Per-tab AGY log (`--log-file`) for presets bound to a credential profile.
+pub fn agy_auth_log_path(preset: &AgentPreset, session_id: &str) -> Option<PathBuf> {
+    if preset.kind != AgentKind::Agy || preset.profile.is_none() || !is_profile_name(session_id) {
+        return None;
     }
-    let Some(profile) = preset.profile.as_deref() else {
-        return;
-    };
+    Some(
+        home_dir()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("log")
+            .join(format!("velox-{session_id}.log")),
+    )
+}
+
+/// Log lines AGY writes once it has read the shared credential at startup.
+const AGY_AUTH_MARKERS: [&str; 2] = ["keyringAuth:", "ChainedAuth:"];
+/// Longest a profile switch waits for a starting AGY to read its credential.
+const AGY_AUTH_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// An AGY process started under the active profile that may not have read its credential yet.
+struct PendingAgyAuth {
+    log: PathBuf,
+    offset: u64,
+    deadline: std::time::Instant,
+}
+
+impl PendingAgyAuth {
+    fn has_authenticated(&self) -> bool {
+        let Ok(bytes) = std::fs::read(&self.log) else {
+            return false;
+        };
+        // A log that shrank was rewritten: search all of it.
+        let start = if (bytes.len() as u64) < self.offset { 0 } else { self.offset as usize };
+        let text = String::from_utf8_lossy(&bytes[start..]);
+        AGY_AUTH_MARKERS.iter().any(|m| text.contains(m))
+    }
+}
+
+#[derive(Default)]
+pub struct AgySwapState {
+    active: Option<String>,
+    pending: Vec<PendingAgyAuth>,
+}
+
+impl AgySwapState {
+    /// Block until every AGY started under the current profile has read the credential
+    /// (or timed out), so swapping it cannot hand them another account.
+    fn drain_pending(&mut self) {
+        while !self.pending.is_empty() {
+            let now = std::time::Instant::now();
+            self.pending
+                .retain(|p| now < p.deadline && !p.has_authenticated());
+            if !self.pending.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+    }
+}
+
+static AGY_SWAP: std::sync::Mutex<Option<AgySwapState>> = std::sync::Mutex::new(None);
+
+/// Holds the shared AGY credential on the preset's profile until dropped: spawn the agent
+/// while holding it, then [`AgyProfileLease::track`] its log so the next switch waits for it.
+pub struct AgyProfileLease {
+    guard: std::sync::MutexGuard<'static, Option<AgySwapState>>,
+}
+
+impl AgyProfileLease {
+    /// Current size of `log`, to call before spawning (AGY appends to an existing log).
+    pub fn log_offset(log: &Path) -> u64 {
+        std::fs::metadata(log).map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// Register a just-spawned AGY whose credential read must finish before any switch.
+    pub fn track(&mut self, log: PathBuf, offset: u64) {
+        self.guard
+            .get_or_insert_with(AgySwapState::default)
+            .pending
+            .push(PendingAgyAuth {
+                log,
+                offset,
+                deadline: std::time::Instant::now() + AGY_AUTH_WAIT,
+            });
+    }
+}
+
+/// Swap the active credential to the preset's profile before spawning, when supported.
+/// Returns a lease to hold across the spawn (AGY profiles only).
+pub fn prepare_agent_profile(preset: &AgentPreset) -> Option<AgyProfileLease> {
+    if preset.kind != AgentKind::Agy {
+        return None;
+    }
+    let profile = preset.profile.as_deref()?;
     let helper = home_dir()
         .join(".gemini")
         .join("antigravity-cli")
         .join("agy-profile.ps1");
     if !helper.is_file() {
-        return;
+        return None;
+    }
+
+    // Tabs start in parallel and AGY reads the single shared credential ~1-2 s after launch:
+    // a switch to another account waits until every AGY started on the current one has read it.
+    let mut guard = AGY_SWAP.lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard.get_or_insert_with(AgySwapState::default);
+    if state.active.as_deref() != Some(profile) {
+        state.drain_pending();
     }
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // Tabs now start in parallel (off the IPC thread): two swaps of the single shared
-        // credential must not interleave.
-        static PROFILE_SWAP: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _swap = PROFILE_SWAP.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut cmd = std::process::Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
@@ -693,20 +837,29 @@ pub fn prepare_agent_profile(preset: &AgentPreset) {
             .args(["-Profile", profile, "-PrepareOnly"])
             .creation_flags(CREATE_NO_WINDOW);
 
-        match cmd.status() {
+        let swapped = match cmd.status() {
             Ok(status) if !status.success() => {
                 tracing::warn!(
                     profile,
                     ?status,
                     "agy-profile.ps1 -PrepareOnly exited non-zero"
                 );
+                false
             }
             Err(err) => {
                 tracing::warn!(profile, %err, "Failed to invoke agy-profile.ps1");
+                false
             }
-            _ => {}
-        }
+            _ => true,
+        };
+        state.active = swapped.then(|| profile.to_string());
     }
+    #[cfg(not(windows))]
+    {
+        state.active = Some(profile.to_string());
+    }
+
+    Some(AgyProfileLease { guard })
 }
 
 #[cfg(test)]
@@ -778,6 +931,33 @@ mod tests {
             Some(settings),
         );
         assert_eq!(decoded_ps_script(&spec), "& 'agy.exe'");
+    }
+
+    #[test]
+    fn agy_auth_detected_only_after_offset() {
+        let log = std::env::temp_dir().join(format!("velox-agy-auth-{}.log", uuid::Uuid::new_v4()));
+        std::fs::write(&log, "I keyringAuth: loaded token\n").unwrap();
+        let offset = AgyProfileLease::log_offset(&log);
+        let pending = PendingAgyAuth {
+            log: log.clone(),
+            offset,
+            deadline: std::time::Instant::now() + AGY_AUTH_WAIT,
+        };
+        assert!(!pending.has_authenticated(), "old run's line must not count");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut f, b"I ChainedAuth: authenticated via keyring\n").unwrap();
+        assert!(pending.has_authenticated());
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn agy_log_file_only_for_profiled_agy() {
+        let mut agy = sample_preset(AgentKind::Agy, "agy.exe");
+        assert!(agy_auth_log_path(&agy, "abc-123").is_none());
+        agy.profile = Some("trabajo".to_string());
+        let log = agy_auth_log_path(&agy, "abc-123").unwrap();
+        assert!(log.ends_with("velox-abc-123.log"));
+        assert!(agy_auth_log_path(&agy, "../evil").is_none());
     }
 
     #[test]

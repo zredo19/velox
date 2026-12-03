@@ -1,13 +1,19 @@
 use crate::domain::agent::AgentKind;
 use crate::domain::session::SessionStatus;
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
-static ANSI_RE: OnceLock<Option<Regex>> = OnceLock::new();
-static UUID_RE: OnceLock<Option<Regex>> = OnceLock::new();
+static ANSI_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])")
+        .expect("valid ANSI regex")
+});
+static HORIZ_RULE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*[─━]{8,}").expect("valid HORIZ_RULE regex"));
 
 const MAX_ACTIVITY_SCROLLBACK_BYTES: usize = 256 * 1024;
 
@@ -17,14 +23,6 @@ pub enum AgentActivity {
     Working,
     Blocked,
     Idle,
-}
-
-fn compiled_regex(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
-    cell.get_or_init(|| Regex::new(pattern).ok()).as_ref()
-}
-
-fn matches_re(cell: &'static OnceLock<Option<Regex>>, pattern: &str, text: &str) -> bool {
-    compiled_regex(cell, pattern).is_some_and(|re| re.is_match(text))
 }
 
 fn join_lower(lines: &[&str]) -> String {
@@ -37,7 +35,7 @@ fn has_any(text: &str, needles: &[&str]) -> bool {
 
 /// Extracts the latest OSC window title (`ESC ] 0; ...` or `ESC ] 2; ...`) from raw PTY bytes.
 pub fn last_osc_title(raw: &[u8]) -> String {
-    let mut latest = String::new();
+    let mut latest_range: Option<(usize, usize)> = None;
     let mut i = 0;
     while i + 4 <= raw.len() {
         if raw[i] == 0x1b && raw[i + 1] == b']' && (raw[i + 2] == b'0' || raw[i + 2] == b'2') && raw[i + 3] == b';' {
@@ -57,7 +55,7 @@ pub fn last_osc_title(raw: &[u8]) -> String {
             }
             if let Some(after) = next_i {
                 if end > start {
-                    latest = String::from_utf8_lossy(&raw[start..end]).into_owned();
+                    latest_range = Some((start, end));
                 }
                 i = after;
             } else {
@@ -69,7 +67,10 @@ pub fn last_osc_title(raw: &[u8]) -> String {
         }
         i += 1;
     }
-    latest
+    match latest_range {
+        Some((start, end)) => String::from_utf8_lossy(&raw[start..end]).into_owned(),
+        None => String::new(),
+    }
 }
 
 /// Renders visible terminal viewport lines for `raw_scrollback` via `vt100`.
@@ -91,27 +92,24 @@ pub fn render_screen_lines(raw_scrollback: &[u8], cols: u16, rows: u16) -> Vec<S
 }
 
 fn detect_claude_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
-    static BUSY_TITLE: OnceLock<Option<Regex>> = OnceLock::new();
-    static IDLE_TITLE: OnceLock<Option<Regex>> = OnceLock::new();
-    static INTERRUPT_LINE: OnceLock<Option<Regex>> = OnceLock::new();
-    static SPINNER_LINE: OnceLock<Option<Regex>> = OnceLock::new();
-    static BG_SHELLS: OnceLock<Option<Regex>> = OnceLock::new();
-    static BG_AGENTS: OnceLock<Option<Regex>> = OnceLock::new();
-    static HORIZ_RULE: OnceLock<Option<Regex>> = OnceLock::new();
-    static BOX_PROMPT: OnceLock<Option<Regex>> = OnceLock::new();
-    static EMPTY_PROMPT: OnceLock<Option<Regex>> = OnceLock::new();
-    static PROCEED_CHOICE: OnceLock<Option<Regex>> = OnceLock::new();
-
-    const P_BUSY_TITLE: &str = r"^[\u{2800}-\u{28ff}\u{25d0}-\u{25d3}] ";
-    const P_IDLE_TITLE: &str = r"^✳ ";
-    const P_INTERRUPT: &str = r"^\s*[⏸⏵].*esc to interrupt(?:\s|·|$)";
-    const P_SPINNER: &str = r"^\s*[*·✢✶✻✽]\s+\S.*…(?:\s+\(\d+[smh](?:\s|·)|\s*$)";
-    const P_BG_SHELLS: &str = r"^\s*[⏸⏵].*·\s+[1-9]\d*\s+shells?\s+(?:·|$)";
-    const P_BG_AGENTS: &str = r"^\s*[*·✢✶✻✽]\s+Waiting for [1-9]\d* background agents? to finish\s*$";
-    const P_HORIZ_RULE: &str = r"^\s*[─━]{8,}";
-    const P_BOX_PROMPT: &str = r"^\s*[❯>]";
-    const P_EMPTY_PROMPT: &str = r"^\s*❯\s*$";
-    const P_PROCEED_CHOICE: &str = r"(?im)^\s*❯?\s*\d\.\s*(?:yes|no)\b";
+    static BUSY_TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\u{2800}-\u{28ff}\u{25d0}-\u{25d3}] ").unwrap());
+    static IDLE_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^✳ ").unwrap());
+    static INTERRUPT_LINE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*[⏸⏵].*esc to interrupt(?:\s|·|$)").unwrap());
+    static SPINNER_LINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*[*·✢✶✻✽]\s+\S.*…(?:\s+\(\d+[smh](?:\s|·)|\s*$)").unwrap()
+    });
+    static BG_SHELLS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*[⏸⏵].*·\s+[1-9]\d*\s+shells?\s+(?:·|$)").unwrap());
+    static BG_AGENTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*[*·✢✶✻✽]\s+Waiting for [1-9]\d* background agents? to finish\s*$")
+            .unwrap()
+    });
+    static BOX_PROMPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[❯>]").unwrap());
+    static EMPTY_PROMPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*❯\s*$").unwrap());
+    static PROCEED_CHOICE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?im)^\s*❯?\s*\d\.\s*(?:yes|no)\b").unwrap());
 
     let filled: Vec<&str> = lines
         .iter()
@@ -121,7 +119,7 @@ fn detect_claude_activity(title: &str, lines: &[String]) -> Option<AgentActivity
     let rules: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter_map(|(i, l)| matches_re(&HORIZ_RULE, P_HORIZ_RULE, l).then_some(i))
+        .filter_map(|(i, l)| HORIZ_RULE_RE.is_match(l).then_some(i))
         .collect();
     let footer_slice: Vec<&str> = if let Some(&last_rule) = rules.last() {
         lines[last_rule + 1..].iter().map(String::as_str).collect()
@@ -153,50 +151,37 @@ fn detect_claude_activity(title: &str, lines: &[String]) -> Option<AgentActivity
         return Some(AgentActivity::Blocked);
     }
 
-    if matches_re(&BUSY_TITLE, P_BUSY_TITLE, title) {
+    if BUSY_TITLE.is_match(title) {
         return Some(AgentActivity::Working);
     }
     let recent = &filled[filled.len().saturating_sub(12)..];
-    if recent.iter().any(|l| {
-        matches_re(&INTERRUPT_LINE, P_INTERRUPT, l) || matches_re(&SPINNER_LINE, P_SPINNER, l)
-    }) {
+    if recent
+        .iter()
+        .any(|l| INTERRUPT_LINE.is_match(l) || SPINNER_LINE.is_match(l))
+    {
         return Some(AgentActivity::Working);
     }
     let last_five = &filled[filled.len().saturating_sub(5)..];
-    if last_five
-        .iter()
-        .any(|l| matches_re(&BG_SHELLS, P_BG_SHELLS, l))
-    {
+    if last_five.iter().any(|l| BG_SHELLS.is_match(l)) {
         return Some(AgentActivity::Working);
     }
-    if recent
-        .iter()
-        .any(|l| matches_re(&BG_AGENTS, P_BG_AGENTS, l))
-    {
+    if recent.iter().any(|l| BG_AGENTS.is_match(l)) {
         return Some(AgentActivity::Working);
     }
 
     if rules.len() >= 2 {
         let start = rules[rules.len() - 2] + 1;
         let end = rules[rules.len() - 1];
-        if start < end
-            && lines[start..end]
-                .iter()
-                .any(|l| matches_re(&BOX_PROMPT, P_BOX_PROMPT, l))
-        {
+        if start < end && lines[start..end].iter().any(|l| BOX_PROMPT.is_match(l)) {
             return Some(AgentActivity::Idle);
         }
     }
 
-    if screen.contains("do you want to proceed?")
-        && matches_re(&PROCEED_CHOICE, P_PROCEED_CHOICE, &screen)
-    {
+    if screen.contains("do you want to proceed?") && PROCEED_CHOICE.is_match(&screen) {
         return Some(AgentActivity::Blocked);
     }
 
-    if !lines
-        .iter()
-        .any(|l| matches_re(&EMPTY_PROMPT, P_EMPTY_PROMPT, l))
+    if !lines.iter().any(|l| EMPTY_PROMPT.is_match(l))
         && (has_any(
             &screen,
             &[
@@ -213,7 +198,7 @@ fn detect_claude_activity(title: &str, lines: &[String]) -> Option<AgentActivity
         return Some(AgentActivity::Blocked);
     }
 
-    if matches_re(&IDLE_TITLE, P_IDLE_TITLE, title) {
+    if IDLE_TITLE.is_match(title) {
         Some(AgentActivity::Idle)
     } else {
         None
@@ -221,30 +206,33 @@ fn detect_claude_activity(title: &str, lines: &[String]) -> Option<AgentActivity
 }
 
 fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
-    static AGY_BUSY_TITLE: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_SPINNER: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_BG_TASKS_BOTTOM: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_BG_TASKS_FOOTER: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_RUNNING_TASK_ROW: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_WAITING_BG: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_NAV_CONFIRM: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_PROCEED_CHOICE: OnceLock<Option<Regex>> = OnceLock::new();
-    static HORIZ_RULE: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_PROMPT_LINE: OnceLock<Option<Regex>> = OnceLock::new();
-
-    const P_BUSY_TITLE: &str = r"^[\u{2801}-\u{28ff}\u{25d0}-\u{25d3}]\s";
+    static AGY_BUSY_TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[\u{2801}-\u{28ff}\u{25d0}-\u{25d3}]\s").unwrap());
     // Any non-blank braille spinner glyph followed by whitespace and non-whitespace text.
     // Covers tool calls ("⣟  Running command..."), thinking summaries ("⢿  Let me check..."),
     // and non-"-ing" status labels.
-    const P_SPINNER: &str = r"^\s*[\u{2801}-\u{28ff}]+\s+\S";
-    const P_BG_TASKS_BOTTOM: &str = r"(?i)·\s*[1-9]\d*\s+(?:running\s+)?(?:background\s+)?(?:tasks?(?:\(s\))?|subagents?(?:\(s\))?|agents?(?:\(s\))?|shells?(?:\(s\))?)";
-    const P_BG_TASKS_FOOTER: &str = r"(?i)\b[1-9]\d*\s+(?:running\s+)?(?:background\s+)?(?:tasks?(?:\(s\))?|subagents?(?:\(s\))?|agents?(?:\(s\))?|shells?(?:\(s\))?)";
-    const P_RUNNING_TASK_ROW: &str = r"(?i)^\s*[●○◉◎\u{25d0}-\u{25d3}]\s+\[\d{2}:\d{2}:\d{2}\].*\brunning\b";
-    const P_WAITING_BG: &str = r"(?i)\bwaiting for [1-9]\d*\s+(?:background\s+)?(?:tasks?|subagents?|agents?|shells?)\b";
-    const P_NAV_CONFIRM: &str = r"navigate.*enter\s+(?:to\s+)?(?:confirm|select)";
-    const P_PROCEED_CHOICE: &str = r"(?im)^\s*[>❯]?\s*\d+\.\s*(?:yes|no|allow|deny)\b";
-    const P_HORIZ_RULE: &str = r"^\s*[─━]{8,}";
-    const P_PROMPT_LINE: &str = r"^\s*>";
+    static AGY_SPINNER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*[\u{2801}-\u{28ff}]+\s+\S").unwrap());
+    static AGY_BG_TASKS_BOTTOM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)·\s*[1-9]\d*\s+(?:running\s+)?(?:background\s+)?(?:tasks?(?:\(s\))?|subagents?(?:\(s\))?|agents?(?:\(s\))?|shells?(?:\(s\))?)").unwrap()
+    });
+    static AGY_BG_TASKS_FOOTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b[1-9]\d*\s+(?:running\s+)?(?:background\s+)?(?:tasks?(?:\(s\))?|subagents?(?:\(s\))?|agents?(?:\(s\))?|shells?(?:\(s\))?)").unwrap()
+    });
+    static AGY_RUNNING_TASK_ROW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^\s*[●○◉◎\u{25d0}-\u{25d3}]\s+\[\d{2}:\d{2}:\d{2}\].*\brunning\b").unwrap()
+    });
+    static AGY_WAITING_BG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\bwaiting for [1-9]\d*\s+(?:background\s+)?(?:tasks?|subagents?|agents?|shells?)\b",
+        )
+        .unwrap()
+    });
+    static AGY_NAV_CONFIRM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"navigate.*enter\s+(?:to\s+)?(?:confirm|select)").unwrap());
+    static AGY_PROCEED_CHOICE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?im)^\s*[>❯]?\s*\d+\.\s*(?:yes|no|allow|deny)\b").unwrap());
+    static AGY_PROMPT_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*>").unwrap());
 
     let all_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
     let screen = join_lower(&all_refs);
@@ -256,7 +244,7 @@ fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
     let rules: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter_map(|(i, l)| matches_re(&HORIZ_RULE, P_HORIZ_RULE, l).then_some(i))
+        .filter_map(|(i, l)| HORIZ_RULE_RE.is_match(l).then_some(i))
         .collect();
     let footer_slice: Vec<&str> = if let Some(&last_rule) = rules.last() {
         lines[last_rule + 1..].iter().map(String::as_str).collect()
@@ -274,11 +262,7 @@ fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
         for r in (0..rules.len() - 1).rev() {
             let start = rules[r] + 1;
             let end = rules[r + 1];
-            if start < end
-                && lines[start..end]
-                    .iter()
-                    .any(|l| matches_re(&AGY_PROMPT_LINE, P_PROMPT_LINE, l))
-            {
+            if start < end && lines[start..end].iter().any(|l| AGY_PROMPT_LINE.is_match(l)) {
                 prompt_box_top_rule = Some(rules[r]);
                 break;
             }
@@ -294,9 +278,7 @@ fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
     {
         return Some(AgentActivity::Blocked);
     }
-    if matches_re(&AGY_NAV_CONFIRM, P_NAV_CONFIRM, &bottom_lower)
-        || matches_re(&AGY_NAV_CONFIRM, P_NAV_CONFIRM, &footer)
-    {
+    if AGY_NAV_CONFIRM.is_match(&bottom_lower) || AGY_NAV_CONFIRM.is_match(&footer) {
         return Some(AgentActivity::Blocked);
     }
     if footer.contains("esc to cancel")
@@ -312,14 +294,12 @@ fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
     {
         return Some(AgentActivity::Blocked);
     }
-    if screen.contains("do you want to proceed?")
-        && matches_re(&AGY_PROCEED_CHOICE, P_PROCEED_CHOICE, &screen)
-    {
+    if screen.contains("do you want to proceed?") && AGY_PROCEED_CHOICE.is_match(&screen) {
         return Some(AgentActivity::Blocked);
     }
 
     // Unambiguous working cues.
-    if matches_re(&AGY_BUSY_TITLE, P_BUSY_TITLE, title) {
+    if AGY_BUSY_TITLE.is_match(title) {
         return Some(AgentActivity::Working);
     }
     if has_any(
@@ -334,10 +314,8 @@ fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
     ) {
         return Some(AgentActivity::Working);
     }
-    if matches_re(&AGY_BG_TASKS_FOOTER, P_BG_TASKS_FOOTER, &footer)
-        || bottom
-            .iter()
-            .any(|l| matches_re(&AGY_BG_TASKS_BOTTOM, P_BG_TASKS_BOTTOM, l))
+    if AGY_BG_TASKS_FOOTER.is_match(&footer)
+        || bottom.iter().any(|l| AGY_BG_TASKS_BOTTOM.is_match(l))
     {
         return Some(AgentActivity::Working);
     }
@@ -347,7 +325,7 @@ fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
     };
     if task_panel
         .iter()
-        .any(|l| matches_re(&AGY_RUNNING_TASK_ROW, P_RUNNING_TASK_ROW, l))
+        .any(|l| AGY_RUNNING_TASK_ROW.is_match(l))
     {
         return Some(AgentActivity::Working);
     }
@@ -365,9 +343,10 @@ fn detect_agy_activity(title: &str, lines: &[String]) -> Option<AgentActivity> {
         }
         None => filled[filled.len().saturating_sub(10)..].to_vec(),
     };
-    if live_zone.iter().any(|l| {
-        matches_re(&AGY_SPINNER, P_SPINNER, l) || matches_re(&AGY_WAITING_BG, P_WAITING_BG, l)
-    }) {
+    if live_zone
+        .iter()
+        .any(|l| AGY_SPINNER.is_match(l) || AGY_WAITING_BG.is_match(l))
+    {
         return Some(AgentActivity::Working);
     }
 
@@ -424,9 +403,6 @@ pub fn is_agent_ready_for_input(
     cols: u16,
     rows: u16,
 ) -> bool {
-    static HORIZ_RULE: OnceLock<Option<Regex>> = OnceLock::new();
-    const P_HORIZ_RULE: &str = r"^\s*[─━]{8,}";
-
     let title = last_osc_title(raw_scrollback);
     let lines = render_screen_lines(raw_scrollback, cols, rows);
     let activity = detect_activity_from_lines(kind, &title, &lines);
@@ -441,9 +417,7 @@ pub fn is_agent_ready_for_input(
             Some(AgentActivity::Idle | AgentActivity::Working)
         ),
         AgentKind::Agy => {
-            let has_rule = lines
-                .iter()
-                .any(|l| matches_re(&HORIZ_RULE, P_HORIZ_RULE, l));
+            let has_rule = lines.iter().any(|l| HORIZ_RULE_RE.is_match(l));
             let has_agy_cue = lines.iter().any(|l| {
                 let t = l.trim();
                 t == ">"
@@ -459,53 +433,44 @@ pub fn is_agent_ready_for_input(
                 || t == ">"
                 || t.starts_with("> ")
                 || l.to_ascii_lowercase().contains("ask anything")
-                || matches_re(&HORIZ_RULE, P_HORIZ_RULE, l)
+                || HORIZ_RULE_RE.is_match(l)
         }),
     }
 }
 
-fn ansi_regex() -> Option<&'static Regex> {
-    ANSI_RE
-        .get_or_init(|| {
-            Regex::new(r"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])").ok()
-        })
-        .as_ref()
-}
-
-fn uuid_regex() -> Option<&'static Regex> {
-    UUID_RE
-        .get_or_init(|| {
-            Regex::new(
-                r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-            )
-            .ok()
-        })
-        .as_ref()
+fn strip_ansi_cow(input: &str) -> Cow<'_, str> {
+    if !input.as_bytes().contains(&0x1b) {
+        return Cow::Borrowed(input);
+    }
+    ANSI_RE.replace_all(input, "")
 }
 
 /// Remove CSI and OSC ANSI terminal escape sequences from text.
 pub fn strip_ansi(input: &str) -> String {
-    match ansi_regex() {
-        Some(re) => re.replace_all(input, "").into_owned(),
-        None => input.to_string(),
-    }
+    strip_ansi_cow(input).into_owned()
 }
 
 /// Heuristically classify agent lifecycle status from a streamed PTY chunk.
 pub fn detect_status_from_output(kind: AgentKind, raw_chunk: &[u8]) -> Option<SessionStatus> {
-    static AGY_CHUNK_SPINNER: OnceLock<Option<Regex>> = OnceLock::new();
-    static AGY_CHUNK_NAV: OnceLock<Option<Regex>> = OnceLock::new();
-    const P_AGY_SPINNER: &str = r"(?m)^\s*[\u{2801}-\u{28ff}]+\s+\S";
-    const P_AGY_NAV: &str = r"navigate.*enter\s+(?:to\s+)?(?:confirm|select)";
+    static AGY_CHUNK_SPINNER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*[\u{2801}-\u{28ff}]+\s+\S").unwrap());
+    static AGY_CHUNK_NAV: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"navigate.*enter\s+(?:to\s+)?(?:confirm|select)").unwrap());
 
-    // Only inspect the tail of large output bursts (builds/diffs) to keep PTY reads cheap.
+    // Only inspect the tail of large output bursts (builds/diffs) to keep PTY reads cheap,
+    // aligned to a UTF-8 char boundary so split multi-byte chars do not become U+FFFD.
     let slice = if raw_chunk.len() > 4096 {
-        &raw_chunk[raw_chunk.len() - 4096..]
+        let mut start = raw_chunk.len() - 4096;
+        let limit = (start + 3).min(raw_chunk.len());
+        while start < limit && (raw_chunk[start] & 0xC0) == 0x80 {
+            start += 1;
+        }
+        &raw_chunk[start..]
     } else {
         raw_chunk
     };
     let text = String::from_utf8_lossy(slice);
-    let clean = strip_ansi(&text);
+    let clean = strip_ansi_cow(&text);
     let trimmed = clean.trim();
     if trimmed.is_empty() {
         return None;
@@ -520,7 +485,7 @@ pub fn detect_status_from_output(kind: AgentKind, raw_chunk: &[u8]) -> Option<Se
             || lower.contains("[y/n]")
             || lower.contains("(y/n)")
             || lower.contains("permission required")
-            || matches_re(&AGY_CHUNK_NAV, P_AGY_NAV, &lower)
+            || AGY_CHUNK_NAV.is_match(&lower)
             || (lower.contains("esc to cancel")
                 && has_any(
                     &lower,
@@ -546,7 +511,7 @@ pub fn detect_status_from_output(kind: AgentKind, raw_chunk: &[u8]) -> Option<Se
                 "task(s)",
                 "subagent(s)",
             ],
-        ) || matches_re(&AGY_CHUNK_SPINNER, P_AGY_SPINNER, trimmed)
+        ) || AGY_CHUNK_SPINNER.is_match(trimmed)
         {
             return Some(SessionStatus::Running);
         }
@@ -585,7 +550,8 @@ pub fn detect_status_from_output(kind: AgentKind, raw_chunk: &[u8]) -> Option<Se
 }
 
 pub fn is_uuid(s: &str) -> bool {
-    uuid_regex().is_some_and(|re| re.is_match(s.trim()))
+    let trimmed = s.trim();
+    trimmed.len() == 36 && uuid::Uuid::try_parse(trimmed).is_ok()
 }
 
 fn normalize_path(p: &str) -> String {
@@ -695,28 +661,16 @@ pub fn claude_profile_from_transcript_path(path: &str) -> Option<String> {
     None
 }
 
-/// Locate the transcript file for a Claude session ID, checking `profile` first and falling back
-/// to all Claude config directories so a profile switch inside a tab never loses its conversation.
-/// Returns `(transcript_path, owning_profile)`.
-pub fn find_claude_transcript_with_profile(
-    profile: Option<&str>,
-    session_id: &str,
+fn find_claude_transcript_in_bases(
+    bases: &[PathBuf],
+    file_name: &str,
 ) -> Option<(PathBuf, Option<String>)> {
-    let file_name = format!("{session_id}.jsonl");
-    let mut bases = claude_config_bases(profile);
-    if profile.is_some() {
-        for fallback in claude_config_bases(None) {
-            if !bases.contains(&fallback) {
-                bases.push(fallback);
-            }
-        }
-    }
     for base in bases {
         let Ok(entries) = std::fs::read_dir(base.join("projects")) else {
             continue;
         };
         for entry in entries.flatten() {
-            let candidate = entry.path().join(&file_name);
+            let candidate = entry.path().join(file_name);
             if candidate.is_file() {
                 let owner = base
                     .file_name()
@@ -726,6 +680,28 @@ pub fn find_claude_transcript_with_profile(
                 return Some((candidate, owner));
             }
         }
+    }
+    None
+}
+
+/// Locate the transcript file for a Claude session ID, checking `profile` first and falling back
+/// to all Claude config directories so a profile switch inside a tab never loses its conversation.
+/// Returns `(transcript_path, owning_profile)`.
+pub fn find_claude_transcript_with_profile(
+    profile: Option<&str>,
+    session_id: &str,
+) -> Option<(PathBuf, Option<String>)> {
+    let file_name = format!("{session_id}.jsonl");
+    let primary = claude_config_bases(profile);
+    if let Some(hit) = find_claude_transcript_in_bases(&primary, &file_name) {
+        return Some(hit);
+    }
+    if profile.is_some() {
+        let fallback: Vec<PathBuf> = claude_config_bases(None)
+            .into_iter()
+            .filter(|b| !primary.contains(b))
+            .collect();
+        return find_claude_transcript_in_bases(&fallback, &file_name);
     }
     None
 }
@@ -809,10 +785,34 @@ pub struct AgyHistoryEntry {
     pub conversation_id: Option<String>,
 }
 
-/// Parse `~/.gemini/antigravity-cli/history.jsonl` (one entry per prompt) in file order.
-pub fn read_agy_history() -> Option<Vec<AgyHistoryEntry>> {
-    let raw = std::fs::read_to_string(agy_root()?.join("history.jsonl")).ok()?;
-    Some(
+struct AgyHistoryCache {
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+    entries: Arc<Vec<AgyHistoryEntry>>,
+}
+
+static AGY_HISTORY_CACHE: Mutex<Option<AgyHistoryCache>> = Mutex::new(None);
+
+/// Parse `~/.gemini/antigravity-cli/history.jsonl` (one entry per prompt) in file order,
+/// caching parsed entries by `(path, len, mtime)` so unchanged files are not re-read on 6s ticks.
+pub fn read_agy_history_cached() -> Option<Arc<Vec<AgyHistoryEntry>>> {
+    let path = agy_root()?.join("history.jsonl");
+    let meta = std::fs::metadata(&path).ok()?;
+    let len = meta.len();
+    let modified = meta.modified().ok();
+
+    if let Some(mtime) = modified {
+        let cache = AGY_HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.as_ref() {
+            if entry.path == path && entry.len == len && entry.modified == mtime {
+                return Some(Arc::clone(&entry.entries));
+            }
+        }
+    }
+
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let entries: Arc<Vec<AgyHistoryEntry>> = Arc::new(
         raw.lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .map(|v| AgyHistoryEntry {
@@ -829,7 +829,24 @@ pub fn read_agy_history() -> Option<Vec<AgyHistoryEntry>> {
                     .map(ToOwned::to_owned),
             })
             .collect(),
-    )
+    );
+
+    if let Some(mtime) = modified {
+        let mut cache = AGY_HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some(AgyHistoryCache {
+            path,
+            len,
+            modified: mtime,
+            entries: Arc::clone(&entries),
+        });
+    }
+
+    Some(entries)
+}
+
+/// Parse `~/.gemini/antigravity-cli/history.jsonl` (one entry per prompt) in file order.
+pub fn read_agy_history() -> Option<Vec<AgyHistoryEntry>> {
+    read_agy_history_cached().map(|arc| (*arc).clone())
 }
 
 /// Folder (normalized) where each AGY conversation was first used.
@@ -938,18 +955,6 @@ pub fn check_agent_session_resumable(
     }
 }
 
-/// Whether `session_id` points at a conversation the CLI can actually resume with content.
-pub fn agent_session_is_resumable(
-    kind: AgentKind,
-    profile: Option<&str>,
-    session_id: &str,
-) -> bool {
-    matches!(
-        check_agent_session_resumable(kind, profile, session_id),
-        Resumability::Resumable
-    )
-}
-
 /// Live unlinked AGY tab eligible for unique Enter-timestamp matching against `history.jsonl`.
 #[derive(Debug, Clone)]
 pub struct AgyMatchCandidate {
@@ -976,53 +981,73 @@ pub fn match_agy_history_entries(
         return assignments;
     }
 
+    let min_relevant_entry_ms = unlinked_tabs
+        .iter()
+        .flat_map(|tab| {
+            let min_enter = tab.started_at_ms - AGY_ENTER_FUTURE_TOLERANCE_MS;
+            tab.enter_timestamps_ms
+                .iter()
+                .copied()
+                .filter(move |&enter_ms| enter_ms >= min_enter)
+        })
+        .min()
+        .map(|min_enter| min_enter - AGY_ENTER_FUTURE_TOLERANCE_MS);
+
+    let Some(min_entry_ms) = min_relevant_entry_ms else {
+        return assignments;
+    };
+
     let mut assigned_tabs: HashSet<&str> = HashSet::new();
     let mut claimed: HashSet<String> = claimed_conv_ids.clone();
 
     for entry in history.iter().rev() {
+        if entry.timestamp_ms > 0 && entry.timestamp_ms < min_entry_ms {
+            break;
+        }
         let Some(conv_id) = entry.conversation_id.as_deref() else {
             continue;
         };
-        if claimed.contains(conv_id) || !conv_exists(conv_id) {
+        if claimed.contains(conv_id) {
             continue;
         }
 
-        let matching_tabs: Vec<&str> = unlinked_tabs
-            .iter()
-            .filter(|tab| !assigned_tabs.contains(tab.velox_session_id.as_str()))
-            .filter(|tab| {
-                tab.enter_timestamps_ms.iter().any(|&enter_ms| {
-                    enter_ms >= tab.started_at_ms - AGY_ENTER_FUTURE_TOLERANCE_MS
-                        && entry.timestamp_ms >= enter_ms - AGY_ENTER_FUTURE_TOLERANCE_MS
-                        && entry.timestamp_ms - enter_ms <= AGY_ENTER_LOOKBACK_MS
-                })
-            })
-            .map(|tab| tab.velox_session_id.as_str())
-            .collect();
+        // Match timestamp windows BEFORE calling `conv_exists` so out-of-window or ambiguous
+        // entries never pay disk stat / transcript JSON parse overhead.
+        let mut unique_tab: Option<&str> = None;
+        let mut ambiguous = false;
+        for tab in unlinked_tabs {
+            if assigned_tabs.contains(tab.velox_session_id.as_str()) {
+                continue;
+            }
+            let in_window = tab.enter_timestamps_ms.iter().any(|&enter_ms| {
+                enter_ms >= tab.started_at_ms - AGY_ENTER_FUTURE_TOLERANCE_MS
+                    && entry.timestamp_ms >= enter_ms - AGY_ENTER_FUTURE_TOLERANCE_MS
+                    && entry.timestamp_ms - enter_ms <= AGY_ENTER_LOOKBACK_MS
+            });
+            if in_window {
+                if unique_tab.is_some() {
+                    ambiguous = true;
+                    break;
+                }
+                unique_tab = Some(tab.velox_session_id.as_str());
+            }
+        }
 
-        if matching_tabs.len() == 1 {
-            let tab_id = matching_tabs[0];
-            assigned_tabs.insert(tab_id);
-            claimed.insert(conv_id.to_string());
-            assignments.insert(tab_id.to_string(), conv_id.to_string());
+        if !ambiguous {
+            if let Some(tab_id) = unique_tab {
+                if conv_exists(conv_id) {
+                    assigned_tabs.insert(tab_id);
+                    claimed.insert(conv_id.to_string());
+                    assignments.insert(tab_id.to_string(), conv_id.to_string());
+                    if assigned_tabs.len() == unlinked_tabs.len() {
+                        break;
+                    }
+                }
+            }
         }
     }
 
     assignments
-}
-
-/// Convenience wrapper for matching unlinked live AGY tabs against `~/.gemini/antigravity-cli/history.jsonl`.
-pub fn match_live_agy_tabs_from_history(
-    unlinked_tabs: &[AgyMatchCandidate],
-    claimed_conv_ids: &HashSet<String>,
-) -> HashMap<String, String> {
-    if unlinked_tabs.is_empty() {
-        return HashMap::new();
-    }
-    let Some(history) = read_agy_history() else {
-        return HashMap::new();
-    };
-    match_agy_history_entries(&history, unlinked_tabs, claimed_conv_ids, agy_conversation_exists)
 }
 
 #[cfg(test)]

@@ -44,16 +44,25 @@ pub async fn paste_image(
     extension: String,
     data_b64: String,
 ) -> VeloxResult<String> {
-    let data = BASE64
-        .decode(data_b64)
-        .map_err(|e| VeloxError::InvalidInput(e.to_string()))?;
-    if data.len() as u64 > paste::MAX_IMAGE_BYTES {
-        return Err(too_large());
-    }
+    let data = tauri::async_runtime::spawn_blocking(move || -> VeloxResult<Vec<u8>> {
+        let data = BASE64
+            .decode(data_b64)
+            .map_err(|e| VeloxError::InvalidInput(e.to_string()))?;
+        if data.len() as u64 > paste::MAX_IMAGE_BYTES {
+            return Err(too_large());
+        }
+        Ok(data)
+    })
+    .await
+    .map_err(|e| VeloxError::Pty(e.to_string()))??;
+
     match ssh_target(&state, &session_id).await? {
         Some(target) => paste::upload(&target, &extension, &data).await,
         None => {
-            let path = paste::stage(&extension, &data)?;
+            let path =
+                tauri::async_runtime::spawn_blocking(move || paste::stage(&extension, &data))
+                    .await
+                    .map_err(|e| VeloxError::Pty(e.to_string()))??;
             Ok(paste::quote_local(&path.to_string_lossy()))
         }
     }
@@ -69,17 +78,27 @@ pub async fn paste_files(
     let remote = ssh_target(&state, &session_id).await?;
     let mut pasted = Vec::with_capacity(paths.len());
     for path in paths {
-        let file = Path::new(&path);
-        match &remote {
-            // Images are copied over; any other file keeps its local path.
-            Some(target) if paste::is_image(file) => {
-                if std::fs::metadata(file)?.len() > paste::MAX_IMAGE_BYTES {
-                    return Err(too_large());
-                }
-                let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("png");
-                pasted.push(paste::upload(target, extension, &std::fs::read(file)?).await?);
-            }
-            _ => pasted.push(paste::quote_local(&path)),
+        let is_remote_image = remote.is_some() && paste::is_image(Path::new(&path));
+        if let (Some(target), true) = (&remote, is_remote_image) {
+            let path_clone = path.clone();
+            let (extension, bytes) =
+                tauri::async_runtime::spawn_blocking(move || -> VeloxResult<(String, Vec<u8>)> {
+                    let file = Path::new(&path_clone);
+                    if std::fs::metadata(file)?.len() > paste::MAX_IMAGE_BYTES {
+                        return Err(too_large());
+                    }
+                    let extension = file
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("png")
+                        .to_string();
+                    Ok((extension, std::fs::read(file)?))
+                })
+                .await
+                .map_err(|e| VeloxError::Pty(e.to_string()))??;
+            pasted.push(paste::upload(target, &extension, &bytes).await?);
+        } else {
+            pasted.push(paste::quote_local(&path));
         }
     }
     Ok(pasted.join(" "))

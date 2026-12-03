@@ -30,25 +30,30 @@ const CACHED_METHODS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct CachedBackendEntry {
+pub(crate) struct CachedBackendEntry {
     fingerprint: String,
     methods: HashMap<String, Value>,
 }
 
-type DiskSchemaCache = HashMap<String, CachedBackendEntry>;
+pub(crate) type DiskSchemaCache = HashMap<String, CachedBackendEntry>;
 
 fn schema_cache_path() -> PathBuf {
     velox_config_dir().join("mcp-schema-cache.json")
 }
 
-fn load_cached_methods(name: &str, fingerprint: &str) -> HashMap<String, Value> {
+pub(crate) fn load_schema_cache_from_disk() -> DiskSchemaCache {
     let path = schema_cache_path();
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return HashMap::new();
     };
-    let Ok(store) = serde_json::from_str::<DiskSchemaCache>(&raw) else {
-        return HashMap::new();
-    };
+    serde_json::from_str::<DiskSchemaCache>(&raw).unwrap_or_default()
+}
+
+fn cached_methods_from_store(
+    store: &DiskSchemaCache,
+    name: &str,
+    fingerprint: &str,
+) -> HashMap<String, Value> {
     match store.get(name) {
         Some(entry) if entry.fingerprint == fingerprint => entry.methods.clone(),
         _ => HashMap::new(),
@@ -162,8 +167,17 @@ pub struct StdioMcpBackend {
 
 impl StdioMcpBackend {
     pub fn new(name: String, config: McpBackendConfig) -> Self {
+        let disk_cache = load_schema_cache_from_disk();
+        Self::new_with_schema_cache(name, config, &disk_cache)
+    }
+
+    pub(crate) fn new_with_schema_cache(
+        name: String,
+        config: McpBackendConfig,
+        disk_cache: &DiskSchemaCache,
+    ) -> Self {
         let fingerprint = config_fingerprint(&config);
-        let schema_cache = load_cached_methods(&name, &fingerprint);
+        let schema_cache = cached_methods_from_store(disk_cache, &name, &fingerprint);
         Self {
             name,
             config,
@@ -213,13 +227,18 @@ impl StdioMcpBackend {
         }
     }
 
-    pub async fn pid(&self) -> Option<u32> {
+    pub fn pid(&self) -> Option<u32> {
         self.prune_crashed_idle_nonblocking();
         self.meta.lock().unwrap_or_else(|e| e.into_inner()).pid
     }
 
-    pub async fn status(&self, memory_mb: f64) -> McpBackendStatus {
+    pub fn status(&self, memory_mb: f64) -> McpBackendStatus {
         self.prune_crashed_idle_nonblocking();
+        self.status_snapshot(memory_mb)
+    }
+
+    /// Reads status from `meta` without re-checking `try_lock` on `io` (for callers that already pruned).
+    pub(crate) fn status_snapshot(&self, memory_mb: f64) -> McpBackendStatus {
         let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
         let running = meta.running;
         let pid = meta.pid;
@@ -481,7 +500,12 @@ impl StdioMcpBackend {
                     .insert(method.to_string(), response.clone());
                 meta.schema_cache.clone()
             };
-            persist_cached_methods(&self.name, &self.fingerprint, &snapshot_to_persist);
+            let name = self.name.clone();
+            let fingerprint = self.fingerprint.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                persist_cached_methods(&name, &fingerprint, &snapshot_to_persist);
+            })
+            .await;
         }
 
         Ok(Some(response))

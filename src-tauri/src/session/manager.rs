@@ -1,5 +1,6 @@
 use crate::domain::agent::{
-    build_default_presets, prepare_agent_profile, resolve_launch_spec_with_options, AgentKind,
+    agy_auth_log_path, build_default_presets, prepare_agent_profile,
+    resolve_launch_spec_with_options, AgentKind, AgyProfileLease,
     AgentLaunch, AgentPreset, AgentSpawnSpec, SessionLaunchContext,
 };
 use crate::domain::config::VeloxConfig;
@@ -13,7 +14,7 @@ use crate::session::detector::{
     agent_session_belongs_to_cwd, agy_conversation_exists, check_agent_session_resumable,
     claude_profile_from_transcript_path, detect_status_from_output,
     find_claude_transcript_with_profile, is_agy_subagent_conversation, is_uuid,
-    match_agy_history_entries, read_active_agy_profile, read_agy_history, AgyHistoryEntry,
+    match_agy_history_entries, read_active_agy_profile, read_agy_history_cached, AgyHistoryEntry,
     AgyMatchCandidate, Resumability,
 };
 use crate::session::links::{
@@ -28,7 +29,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
 const MAX_ENTER_TIMESTAMPS_PER_SESSION: usize = 16;
@@ -45,7 +46,8 @@ pub struct SessionManager {
     pty: Arc<PtyManager>,
     config: RwLock<VeloxConfig>,
     presets: Vec<AgentPreset>,
-    last_activity: Arc<Mutex<HashMap<String, Instant>>>,
+    activity_epoch: Instant,
+    last_activity: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
     started_at: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
     enter_timestamps: Arc<Mutex<HashMap<String, VecDeque<i64>>>>,
     shutting_down: Arc<AtomicBool>,
@@ -74,7 +76,6 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn new(config: VeloxConfig) -> Self {
-        let claude_settings = ensure_agent_hooks();
         let presets = build_default_presets();
         let links_dir = agent_links_dir();
         let mut persistence_blocked = false;
@@ -133,12 +134,13 @@ impl SessionManager {
             pty: Arc::new(PtyManager::new(scrollback_bytes)),
             config: RwLock::new(config),
             presets,
-            last_activity: Arc::new(Mutex::new(HashMap::new())),
+            activity_epoch: Instant::now(),
+            last_activity: Arc::new(RwLock::new(HashMap::new())),
             started_at: Arc::new(Mutex::new(HashMap::new())),
             enter_timestamps: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
             persistence_blocked: Arc::new(AtomicBool::new(persistence_blocked)),
-            claude_settings_path: RwLock::new(claude_settings),
+            claude_settings_path: RwLock::new(None),
             pending_sizes: Arc::new(Mutex::new(HashMap::new())),
             pty_sizes: Arc::new(Mutex::new(HashMap::new())),
             tap: Arc::new(RwLock::new(None)),
@@ -175,11 +177,59 @@ impl SessionManager {
 
     fn bump_spawn_token(&self, session_id: &str) -> u64 {
         let token = self.next_spawn_token.fetch_add(1, Ordering::SeqCst);
-        self.spawn_tokens
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string(), token);
+        let mut tokens = self.spawn_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = tokens.get_mut(session_id) {
+            *slot = token;
+        } else {
+            tokens.insert(session_id.to_string(), token);
+        }
         token
+    }
+
+    fn activity_now_ms(&self) -> u64 {
+        self.activity_epoch.elapsed().as_millis() as u64
+    }
+
+    fn activity_slot(&self, session_id: &str) -> Arc<AtomicU64> {
+        let now_ms = self.activity_now_ms();
+        {
+            let guard = self.last_activity.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = guard.get(session_id) {
+                slot.store(now_ms, Ordering::Relaxed);
+                return Arc::clone(slot);
+            }
+        }
+        let mut guard = self.last_activity.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = guard.get(session_id) {
+            slot.store(now_ms, Ordering::Relaxed);
+            Arc::clone(slot)
+        } else {
+            let slot = Arc::new(AtomicU64::new(now_ms));
+            guard.insert(session_id.to_string(), Arc::clone(&slot));
+            slot
+        }
+    }
+
+    fn touch_activity(&self, session_id: &str) {
+        let now_ms = self.activity_now_ms();
+        {
+            let guard = self.last_activity.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = guard.get(session_id) {
+                slot.store(now_ms, Ordering::Relaxed);
+                return;
+            }
+        }
+        let mut guard = self.last_activity.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = guard.get(session_id) {
+            slot.store(now_ms, Ordering::Relaxed);
+        } else {
+            guard.insert(session_id.to_string(), Arc::new(AtomicU64::new(now_ms)));
+        }
+    }
+
+    /// Ensures agent hook scripts and global hook registrations exist on disk.
+    pub fn ensure_hooks_ready(&self) {
+        let _ = self.ensure_claude_settings_path();
     }
 
     fn persist_current_sessions(&self) {
@@ -315,22 +365,24 @@ impl SessionManager {
     }
 
     pub fn update_config(&self, mut next: VeloxConfig) -> VeloxResult<VeloxConfig> {
-        let mut guard = self.config.write().unwrap_or_else(|e| e.into_inner());
-        // Preserve backend-tracked recent directories (most recent first) so saving settings or
-        // toggling zoom/sound never erases folders added since the UI last loaded config.
-        let mut merged_recent = guard.recent_dirs.clone();
-        for dir in next.recent_dirs {
-            if !merged_recent
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(&dir))
-            {
-                merged_recent.push(dir);
+        {
+            let mut guard = self.config.write().unwrap_or_else(|e| e.into_inner());
+            // Preserve backend-tracked recent directories (most recent first) so saving settings or
+            // toggling zoom/sound never erases folders added since the UI last loaded config.
+            let mut merged_recent = guard.recent_dirs.clone();
+            for dir in next.recent_dirs {
+                if !merged_recent
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&dir))
+                {
+                    merged_recent.push(dir);
+                }
             }
+            merged_recent.truncate(12);
+            next.recent_dirs = merged_recent;
+            *guard = next.clone();
         }
-        merged_recent.truncate(12);
-        next.recent_dirs = merged_recent;
         next.save()?;
-        *guard = next.clone();
         Ok(next)
     }
 
@@ -345,9 +397,11 @@ impl SessionManager {
         &self,
         app: AppHandle,
         agent_kind: crate::domain::agent::AgentKind,
+        session_id: &str,
     ) -> (OutputCallback, ExitCallback) {
         let sessions_out = Arc::clone(&self.sessions);
-        let activity_out = Arc::clone(&self.last_activity);
+        let activity_slot = self.activity_slot(session_id);
+        let activity_epoch = self.activity_epoch;
         let tap_out = Arc::clone(&self.tap);
         let app_out = app.clone();
 
@@ -373,17 +427,10 @@ impl SessionManager {
                     tap.on_output(session_id, data, pos);
                 }
 
-                {
-                    let mut activity_guard = activity_out
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let now = Instant::now();
-                    if let Some(slot) = activity_guard.get_mut(session_id) {
-                        *slot = now;
-                    } else {
-                        activity_guard.insert(session_id.to_string(), now);
-                    }
-                }
+                activity_slot.store(
+                    activity_epoch.elapsed().as_millis() as u64,
+                    Ordering::Relaxed,
+                );
 
                 // Skip regex/UTF-8 work on tiny 1-3 byte keystroke echoes unless they carry a prompt glyph.
                 let worth_checking = data.len() >= 4 || data.contains(&b'>');
@@ -393,25 +440,35 @@ impl SessionManager {
                     None
                 };
                 if let Some(detected) = detected {
-                    let updated = {
-                        let mut guard = sessions_out.write().unwrap_or_else(|e| e.into_inner());
-                        if let Some(record) = guard.iter_mut().find(|s| s.id == session_id) {
-                            if record.status != SessionStatus::Sleeping
+                    let needs_write = {
+                        let guard = sessions_out.read().unwrap_or_else(|e| e.into_inner());
+                        guard.iter().find(|s| s.id == session_id).is_some_and(|record| {
+                            record.status != SessionStatus::Sleeping
                                 && record.status != SessionStatus::Exited
                                 && record.status != detected
-                            {
-                                record.status = detected;
-                                record.last_active_at = Utc::now().to_rfc3339();
-                                Some(record.clone())
+                        })
+                    };
+                    if needs_write {
+                        let updated = {
+                            let mut guard = sessions_out.write().unwrap_or_else(|e| e.into_inner());
+                            if let Some(record) = guard.iter_mut().find(|s| s.id == session_id) {
+                                if record.status != SessionStatus::Sleeping
+                                    && record.status != SessionStatus::Exited
+                                    && record.status != detected
+                                {
+                                    record.status = detected;
+                                    record.last_active_at = Utc::now().to_rfc3339();
+                                    Some(record.clone())
+                                } else {
+                                    None
+                                }
                             } else {
                                 None
                             }
-                        } else {
-                            None
+                        };
+                        if let Some(session) = updated {
+                            let _ = app_out.emit("session-updated", SessionUpdatedEvent { session });
                         }
-                    };
-                    if let Some(session) = updated {
-                        let _ = app_out.emit("session-updated", SessionUpdatedEvent { session });
                     }
                 }
             });
@@ -523,16 +580,16 @@ impl SessionManager {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let preset = self.find_preset(preset_id)?.clone();
 
-        // Resolve working directory and persist in recent_dirs without holding overlapping locks
-        let resolved_cwd = {
+        // Resolve working directory and persist in recent_dirs without holding config lock across sync_all
+        let (resolved_cwd, cfg_to_save) = {
             let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
             let dir = cwd
                 .filter(|d| !d.trim().is_empty())
                 .unwrap_or_else(|| cfg.default_cwd.clone());
             cfg.record_recent_dir(&dir);
-            let _ = cfg.save();
-            dir
+            (dir, cfg.clone())
         };
+        let _ = cfg_to_save.save();
 
         let resolved_title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
             Path::new(&resolved_cwd)
@@ -579,10 +636,7 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.clone(), now);
-        self.last_activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.clone(), Instant::now());
+        self.touch_activity(&session_id);
         self.enter_timestamps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -635,7 +689,7 @@ impl SessionManager {
         cols: u16,
         rows: u16,
     ) {
-        let (on_output, on_exit) = self.build_callbacks(app.clone(), preset.kind);
+        let (on_output, on_exit) = self.build_callbacks(app.clone(), preset.kind, session_id);
         let pty = Arc::clone(&self.pty);
         let pending_sizes = Arc::clone(&self.pending_sizes);
         let pty_sizes = Arc::clone(&self.pty_sizes);
@@ -659,9 +713,15 @@ impl SessionManager {
                     == Some(spawn_token)
             };
 
-            if prepare_profile {
-                prepare_agent_profile(&preset);
-            }
+            // Held until this PTY is spawned and tracked, so no other tab can swap the shared
+            // AGY credential to another account before this agent has read it.
+            let mut profile_lease = if prepare_profile {
+                prepare_agent_profile(&preset)
+            } else {
+                None
+            };
+            let auth_log = agy_auth_log_path(&preset, &session_id)
+                .map(|log| (AgyProfileLease::log_offset(&log), log));
             let wanted = |sessions: &RwLock<Vec<SessionRecord>>| {
                 !shutting_down.load(Ordering::SeqCst)
                     && token_is_current()
@@ -685,6 +745,12 @@ impl SessionManager {
             let (cols, rows) = take_size().unwrap_or((cols, rows));
             let result =
                 pty.spawn_with_generation(&session_id, &spec, cols, rows, on_output, on_exit);
+            if let (Some(lease), Some((offset, log)), true) =
+                (profile_lease.as_mut(), auth_log, result.is_ok())
+            {
+                lease.track(log, offset);
+            }
+            drop(profile_lease);
 
             let outcome = {
                 let mut guard = sessions.write().unwrap_or_else(|e| e.into_inner());
@@ -918,10 +984,7 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_string(), now);
-        self.last_activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string(), Instant::now());
+        self.touch_activity(session_id);
         self.enter_timestamps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -985,6 +1048,15 @@ impl SessionManager {
     }
 
     pub fn sleep_session(&self, app: &AppHandle, session_id: &str) -> VeloxResult<SessionRecord> {
+        self.sleep_session_inner(app, session_id, true)
+    }
+
+    fn sleep_session_inner(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        persist: bool,
+    ) -> VeloxResult<SessionRecord> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let _ = self.bump_spawn_token(session_id);
         let started = self
@@ -1026,7 +1098,7 @@ impl SessionManager {
             is_agy_subagent_conversation,
         );
         let agy_history = if hook_link.is_none() && needs_agy_history {
-            read_agy_history()
+            read_agy_history_cached()
         } else {
             None
         };
@@ -1039,7 +1111,7 @@ impl SessionManager {
                 &enters,
                 &claimed,
                 &links_dir,
-                agy_history.as_deref(),
+                agy_history.as_deref().map(Vec::as_slice),
                 agy_conversation_exists,
                 is_agy_subagent_conversation,
             )
@@ -1090,7 +1162,9 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         let _ = self.pty.kill(session_id);
-        self.persist_current_sessions();
+        if persist {
+            self.persist_current_sessions();
+        }
         let _ = app.emit(
             "session-updated",
             SessionUpdatedEvent {
@@ -1120,8 +1194,14 @@ impl SessionManager {
                 .collect()
         };
 
+        let mut any_slept = false;
         for id in targets {
-            let _ = self.sleep_session(app, &id);
+            if self.sleep_session_inner(app, &id, false).is_ok() {
+                any_slept = true;
+            }
+        }
+        if any_slept {
+            self.persist_current_sessions();
         }
 
         Ok(self.list_sessions())
@@ -1147,7 +1227,7 @@ impl SessionManager {
             guard.retain(|s| s.id != session_id);
         }
         self.last_activity
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         self.started_at
@@ -1212,11 +1292,12 @@ impl SessionManager {
         }
 
         let clean = updated.cwd.clone();
-        {
+        let cfg_to_save = {
             let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
             cfg.record_recent_dir(&clean);
-            let _ = cfg.save();
-        }
+            cfg.clone()
+        };
+        let _ = cfg_to_save.save();
 
         if should_cd_shell && self.pty.is_alive(session_id) {
             let escaped = clean.replace('\'', "''");
@@ -1271,17 +1352,18 @@ impl SessionManager {
     }
 
     pub fn write_pty_bytes(&self, session_id: &str, data: &[u8]) -> VeloxResult<()> {
-        self.last_activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string(), Instant::now());
+        self.touch_activity(session_id);
         if data.contains(&b'\r') || data.contains(&b'\n') {
             let now_ms = Utc::now().timestamp_millis();
             let mut enters = self
                 .enter_timestamps
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let queue = enters.entry(session_id.to_string()).or_default();
+            let queue = if let Some(q) = enters.get_mut(session_id) {
+                q
+            } else {
+                enters.entry(session_id.to_string()).or_default()
+            };
             queue.push_back(now_ms);
             while queue.len() > MAX_ENTER_TIMESTAMPS_PER_SESSION {
                 queue.pop_front();
@@ -1304,19 +1386,28 @@ impl SessionManager {
                 .iter()
                 .any(|s| s.id == session_id && s.status == SessionStatus::Starting);
             if starting {
-                self.pending_sizes
+                let mut pending = self
+                    .pending_sizes
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(session_id.to_string(), (cols, rows));
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(slot) = pending.get_mut(session_id) {
+                    *slot = (cols, rows);
+                } else {
+                    pending.insert(session_id.to_string(), (cols, rows));
+                }
             }
             return Ok(());
         }
         self.pty.resize(session_id, cols, rows)?;
         let clamped = (cols.max(10), rows.max(2));
-        self.pty_sizes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_string(), clamped);
+        {
+            let mut sizes = self.pty_sizes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = sizes.get_mut(session_id) {
+                *slot = clamped;
+            } else {
+                sizes.insert(session_id.to_string(), clamped);
+            }
+        }
         if let Some(tap) = self
             .tap
             .read()
@@ -1440,35 +1531,41 @@ impl SessionManager {
         if minutes == 0 {
             return;
         }
-        let threshold = Duration::from_secs(minutes.saturating_mul(60));
-        let now = Instant::now();
+        let threshold_ms = minutes.saturating_mul(60).saturating_mul(1000);
+        let now_ms = self.activity_now_ms();
 
-        let activity = self.last_activity.lock().unwrap_or_else(|e| e.into_inner());
+        let activity = self.last_activity.read().unwrap_or_else(|e| e.into_inner());
         let stale_ids: Vec<String> = {
             let guard = self.sessions.read().unwrap_or_else(|e| e.into_inner());
             guard
                 .iter()
                 .filter(|s| matches!(s.status, SessionStatus::Idle | SessionStatus::Running))
                 .filter(|s| {
-                    activity
-                        .get(&s.id)
-                        .is_some_and(|last| now.duration_since(*last) >= threshold)
+                    activity.get(&s.id).is_some_and(|last| {
+                        now_ms.saturating_sub(last.load(Ordering::Relaxed)) >= threshold_ms
+                    })
                 })
                 .map(|s| s.id.clone())
                 .collect()
         };
         drop(activity);
 
+        let mut any_slept = false;
         for id in stale_ids {
             tracing::info!(session_id = %id, minutes, "Auto-hibernating idle session");
-            let _ = self.sleep_session(app, &id);
+            if self.sleep_session_inner(app, &id, false).is_ok() {
+                any_slept = true;
+            }
+        }
+        if any_slept {
+            self.persist_current_sessions();
         }
     }
 
     /// Reconcile live agent conversation IDs using deterministic hook link files (for Claude &
     /// AGY) and unique Enter-timestamp matching (AGY fallback when unlinked). Never overwrites a
     /// stored ID without strong evidence.
-    fn refresh_live_agent_session_ids(&self) -> (Vec<SessionRecord>, Vec<SessionRecord>) {
+    fn refresh_live_agent_session_ids(&self) -> Vec<SessionRecord> {
         let started_snapshot = self
             .started_at
             .lock()
@@ -1479,49 +1576,129 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let sessions_snapshot = self.sessions.read().unwrap_or_else(|e| e.into_inner()).clone();
 
+        // Perform all disk I/O (hook links, history.jsonl, conv_exists) without holding `sessions`.
         let links_dir = agent_links_dir();
-        let needs_agy_history = {
-            let guard = self.sessions.read().unwrap_or_else(|e| e.into_inner());
-            guard.iter().any(|s| {
-                if matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited)
-                    || s.agent_kind != AgentKind::Agy
-                    || s.agent_session_id.is_some()
-                {
-                    return false;
+        let mut hook_links: Vec<(String, AgentLinkRecord)> = Vec::new();
+        let mut live_agy_candidates: Vec<AgyMatchCandidate> = Vec::new();
+        let mut has_unlinked_agy_with_enters = false;
+        let mut claimed: HashSet<String> = sessions_snapshot
+            .iter()
+            .filter_map(|s| s.agent_session_id.clone())
+            .collect();
+
+        for record in sessions_snapshot {
+            if matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited) {
+                continue;
+            }
+            let Some(started) = started_snapshot.get(&record.id).copied() else {
+                continue;
+            };
+            let min_ms = Some(started.timestamp_millis().saturating_sub(2_000));
+            if let Some(link) =
+                valid_hook_link_for_session(&links_dir, &record, min_ms, is_agy_subagent_conversation)
+            {
+                let mut probe = record.clone();
+                if apply_hook_link_to_record(&mut probe, &link, &self.presets) {
+                    claimed.insert(link.agent_session_id.clone());
+                    hook_links.push((record.id.clone(), link));
                 }
-                let Some(started) = started_snapshot.get(&s.id).copied() else {
-                    return false;
-                };
-                let min_ms = Some(started.timestamp_millis().saturating_sub(2_000));
-                valid_hook_link_for_session(&links_dir, s, min_ms, is_agy_subagent_conversation)
-                    .is_none()
-            })
-        };
-        let agy_history = if needs_agy_history {
-            read_agy_history()
+                if probe.agent_kind == AgentKind::Agy {
+                    let enters = enters_snapshot
+                        .get(&record.id)
+                        .map(|q| q.iter().copied().collect())
+                        .unwrap_or_default();
+                    live_agy_candidates.push(AgyMatchCandidate {
+                        velox_session_id: record.id,
+                        started_at_ms: started.timestamp_millis(),
+                        enter_timestamps_ms: enters,
+                    });
+                }
+                continue;
+            }
+
+            if record.agent_kind == AgentKind::Agy {
+                let enters: Vec<i64> = enters_snapshot
+                    .get(&record.id)
+                    .map(|q| q.iter().copied().collect())
+                    .unwrap_or_default();
+                if record.agent_session_id.is_none() && !enters.is_empty() {
+                    has_unlinked_agy_with_enters = true;
+                }
+                live_agy_candidates.push(AgyMatchCandidate {
+                    velox_session_id: record.id,
+                    started_at_ms: started.timestamp_millis(),
+                    enter_timestamps_ms: enters,
+                });
+            }
+        }
+
+        let agy_matches = if has_unlinked_agy_with_enters {
+            if let Some(history) = read_agy_history_cached() {
+                match_agy_history_entries(&history, &live_agy_candidates, &claimed, |id| {
+                    agy_conversation_exists(id) && !is_agy_subagent_conversation(id)
+                })
+            } else {
+                HashMap::new()
+            }
         } else {
-            None
+            HashMap::new()
         };
+
+        if hook_links.is_empty() && agy_matches.is_empty() {
+            return Vec::new();
+        }
 
         let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
-        let changed = refresh_live_sessions_with(
-            &mut guard,
-            &self.presets,
-            &started_snapshot,
-            &enters_snapshot,
-            &links_dir,
-            agy_history.as_deref(),
-            agy_conversation_exists,
-            is_agy_subagent_conversation,
-        );
-        (changed, guard.clone())
+        let mut changed = Vec::new();
+        let mut changed_ids = HashSet::new();
+
+        for (session_id, link) in hook_links {
+            if let Some(record) = guard.iter_mut().find(|s| s.id == session_id) {
+                if !matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited)
+                    && apply_hook_link_to_record(record, &link, &self.presets)
+                {
+                    if changed_ids.insert(record.id.clone()) {
+                        changed.push(record.clone());
+                    }
+                }
+            }
+        }
+
+        for (tab_id, conv_id) in agy_matches {
+            let already_claimed = guard
+                .iter()
+                .any(|s| s.agent_session_id.as_deref() == Some(conv_id.as_str()));
+            if already_claimed {
+                continue;
+            }
+            if let Some(record) = guard.iter_mut().find(|s| s.id == tab_id) {
+                if !matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited)
+                    && record.agent_session_id.is_none()
+                {
+                    record.agent_session_id = Some(conv_id.clone());
+                    tracing::info!(
+                        session_id = %record.id,
+                        new = %conv_id,
+                        "Assigned AGY conversation ID from unique Enter timestamp"
+                    );
+                    if let Some(existing) = changed.iter_mut().find(|s| s.id == record.id) {
+                        *existing = record.clone();
+                    } else {
+                        changed.push(record.clone());
+                    }
+                }
+            }
+        }
+
+        changed
     }
 
     /// Periodically persist the current conversation IDs so a crash or forced close still
     /// resumes the right conversations.
     pub fn refresh_agent_session_ids(&self, app: &AppHandle) {
-        let (changed, _) = self.refresh_live_agent_session_ids();
+        let changed = self.refresh_live_agent_session_ids();
         if changed.is_empty() {
             return;
         }
@@ -1534,7 +1711,7 @@ impl SessionManager {
     /// Flush live conversation links and persist `sessions.json` without killing PTYs (used on
     /// Windows `WM_QUERYENDSESSION`).
     pub fn persist_snapshot(&self) {
-        let _ = self.refresh_live_agent_session_ids();
+        self.refresh_live_agent_session_ids();
         self.persist_current_sessions();
     }
 
@@ -1542,7 +1719,7 @@ impl SessionManager {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return;
         }
-        let _ = self.refresh_live_agent_session_ids();
+        self.refresh_live_agent_session_ids();
         self.persist_current_sessions();
         self.pty.kill_all();
     }
@@ -1902,6 +2079,7 @@ fn resolve_single_session_id(
 }
 
 /// Core deterministic refresh logic extracted for unit testing.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn refresh_live_sessions_with(
     sessions: &mut [SessionRecord],

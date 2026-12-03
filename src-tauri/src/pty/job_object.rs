@@ -1,5 +1,4 @@
 use crate::domain::error::VeloxResult;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 #[cfg(windows)]
@@ -20,8 +19,6 @@ use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROC
 pub struct ProcessJobObject {
     #[cfg(windows)]
     handle: Mutex<Option<HANDLE>>,
-    #[cfg(windows)]
-    terminated: AtomicBool,
     #[cfg(not(windows))]
     _phantom: (),
 }
@@ -66,7 +63,6 @@ impl ProcessJobObject {
 
             Ok(Self {
                 handle: Mutex::new(Some(handle)),
-                terminated: AtomicBool::new(false),
             })
         }
 
@@ -122,7 +118,6 @@ impl ProcessJobObject {
         {
             let mut handle_opt = self.handle.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(handle) = handle_opt.take() {
-                self.terminated.store(true, Ordering::SeqCst);
                 // SAFETY: TerminateJobObject with valid handle and exit code 1.
                 let result = unsafe { TerminateJobObject(handle, 1) };
                 // SAFETY: Always close the job handle even if TerminateJobObject failed so
@@ -148,19 +143,17 @@ impl Drop for ProcessJobObject {
     fn drop(&mut self) {
         #[cfg(windows)]
         {
-            if !self.terminated.load(Ordering::SeqCst) {
-                let mut handle_opt = self.handle.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(handle) = handle_opt.take() {
-                    // SAFETY: Close handle on drop if not already terminated.
-                    unsafe { CloseHandle(handle) };
-                }
+            let mut handle_opt = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(handle) = handle_opt.take() {
+                // SAFETY: Close handle on drop if not already terminated.
+                unsafe { CloseHandle(handle) };
             }
         }
     }
 }
 
 // ProcessJobObject is Send + Sync because:
-// - On Windows: Mutex<Option<HANDLE>> is Send + Sync, AtomicBool is Send + Sync
+// - On Windows: Mutex<Option<HANDLE>> is Send + Sync
 // - On non-Windows: zero-sized type is trivially Send + Sync
 unsafe impl Send for ProcessJobObject {}
 unsafe impl Sync for ProcessJobObject {}

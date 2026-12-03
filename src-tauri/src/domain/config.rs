@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-static CONFIG_SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static CONFIG_SAVE_LOCK: Mutex<()> = Mutex::new(());
 static NEXT_CONFIG_TMP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Persistent user configuration loaded from `%APPDATA%/velox/config.toml`.
@@ -281,7 +281,6 @@ impl VeloxConfig {
 
     pub fn save_to(&self, path: &Path) -> VeloxResult<()> {
         let _guard = CONFIG_SAVE_LOCK
-            .get_or_init(|| Mutex::new(()))
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = path.parent() {

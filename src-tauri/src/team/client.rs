@@ -32,8 +32,10 @@ const OUT_CHANNEL_CAPACITY: usize = 64;
 /// How long a recently viewed remote mirror stays warm after closing its pane so switching back
 /// renders instantly (<1 ms) without a network roundtrip.
 const MIRROR_GRACE_PERIOD: Duration = Duration::from_secs(90);
-/// Per-session cap for the local warm mirror cache; overflows trigger in-place VT100 compaction.
+/// Per-session cap for the local warm mirror cache; overflows trigger VT100 compaction.
 const MIRROR_CACHE_MAX_BYTES: usize = 128 * 1024;
+/// Minimum new bytes accumulated before re-compacting a mirror cache near `MIRROR_CACHE_MAX_BYTES`.
+const MIRROR_COMPACT_GROWTH_BYTES: usize = 32 * 1024;
 /// Maximum number of inactive remote sessions kept warm concurrently per peer.
 const MAX_CACHED_MIRRORS: usize = 6;
 
@@ -43,6 +45,7 @@ struct CachedMirror {
     cols: u16,
     rows: u16,
     scrollback: RingScrollback,
+    bytes_since_compact: usize,
     last_touched: Instant,
 }
 
@@ -141,7 +144,7 @@ impl PeerClient {
         self.fail_all_pending_reads("Peer client shut down");
     }
 
-    pub fn subscribe(&self, session_id: &str) {
+    pub async fn subscribe(&self, session_id: &str) {
         let tx_opt = self.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let warm_hit = {
             let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
@@ -168,7 +171,13 @@ impl PeerClient {
 
         if let Some((raw, generation, end_offset, cols, rows)) = warm_hit {
             if let Some(hub) = self.hub.upgrade() {
-                let compact = compact_snapshot_bytes(&raw, cols, rows);
+                let compact = if raw.len() > COMPACT_SNAPSHOT_THRESHOLD_BYTES {
+                    tokio::task::spawn_blocking(move || compact_snapshot_bytes(&raw, cols, rows))
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    raw
+                };
                 hub.emit_event(
                     EVT_TEAM_PTY_SNAPSHOT,
                     &TeamPtySnapshotEvent {
@@ -280,7 +289,7 @@ impl PeerClient {
         }
     }
 
-    pub fn send_terminal_input(&self, session_id: String, data_b64: String) -> VeloxResult<()> {
+    fn send_msg(&self, msg: ClientMsg) -> VeloxResult<()> {
         let tx = self
             .tx
             .lock()
@@ -289,15 +298,18 @@ impl PeerClient {
             .ok_or_else(|| {
                 VeloxError::InvalidInput(format!("Peer '{}' is offline", self.peer.name))
             })?;
-        tx.try_send(ClientMsg::TerminalInput {
-            session_id,
-            data_b64,
-        })
-        .map_err(|_| {
+        tx.try_send(msg).map_err(|_| {
             VeloxError::InvalidInput(format!(
                 "Peer '{}' connection is congested or closed",
                 self.peer.name
             ))
+        })
+    }
+
+    pub fn send_terminal_input(&self, session_id: String, data_b64: String) -> VeloxResult<()> {
+        self.send_msg(ClientMsg::TerminalInput {
+            session_id,
+            data_b64,
         })
     }
 
@@ -308,25 +320,11 @@ impl PeerClient {
         from_session: Option<String>,
         text: String,
     ) -> VeloxResult<()> {
-        let tx = self
-            .tx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or_else(|| {
-                VeloxError::InvalidInput(format!("Peer '{}' is offline", self.peer.name))
-            })?;
-        tx.try_send(ClientMsg::TaskRequest {
+        self.send_msg(ClientMsg::TaskRequest {
             request_id,
             session_id,
             from_session,
             text,
-        })
-        .map_err(|_| {
-            VeloxError::InvalidInput(format!(
-                "Peer '{}' connection is congested or closed",
-                self.peer.name
-            ))
         })
     }
 
@@ -338,24 +336,11 @@ impl PeerClient {
             pending.insert(request_id.clone(), otx);
         }
 
-        let send_res = {
-            let tx_opt = self.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            match tx_opt {
-                Some(tx) => tx
-                    .try_send(ClientMsg::ReadRequest {
-                        request_id: request_id.clone(),
-                        session_id: session_id.to_string(),
-                        max_lines,
-                    })
-                    .map_err(|_| {
-                        VeloxError::InvalidInput(format!("Peer '{}' is congested", self.peer.name))
-                    }),
-                None => Err(VeloxError::InvalidInput(format!(
-                    "Peer '{}' is offline",
-                    self.peer.name
-                ))),
-            }
-        };
+        let send_res = self.send_msg(ClientMsg::ReadRequest {
+            request_id: request_id.clone(),
+            session_id: session_id.to_string(),
+            max_lines,
+        });
 
         if let Err(err) = send_res {
             self.pending_reads
@@ -481,7 +466,7 @@ impl PeerClient {
                                         if matches!(msg, ServerMsg::Hello { protocol, .. } if protocol == PROTOCOL_VERSION) {
                                             backoff = INITIAL_BACKOFF;
                                         }
-                                        if let Err(err) = self.handle_server_msg(msg) {
+                                        if let Err(err) = self.handle_server_msg(msg).await {
                                             disconnect_reason = Some(err);
                                             break;
                                         }
@@ -540,7 +525,7 @@ impl PeerClient {
         }
     }
 
-    fn handle_server_msg(&self, msg: ServerMsg) -> Result<(), String> {
+    async fn handle_server_msg(&self, msg: ServerMsg) -> Result<(), String> {
         let Some(hub) = self.hub.upgrade() else {
             return Err("TeamHub dropped".to_string());
         };
@@ -579,7 +564,11 @@ impl PeerClient {
                 };
                 let cached_bytes = if let Some(raw) = decoded {
                     if raw.len() > COMPACT_SNAPSHOT_THRESHOLD_BYTES {
-                        let compacted = compact_snapshot_bytes(&raw, cols, rows);
+                        let compacted = tokio::task::spawn_blocking(move || {
+                            compact_snapshot_bytes(&raw, cols, rows)
+                        })
+                        .await
+                        .unwrap_or_default();
                         data_b64 = BASE64.encode(&compacted);
                         Some(compacted)
                     } else {
@@ -593,7 +582,9 @@ impl PeerClient {
                     let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
                     if m.server_subscribed.contains(&session_id) {
                         if let Some(bytes) = cached_bytes {
-                            let mut scrollback = RingScrollback::new(MIRROR_CACHE_MAX_BYTES);
+                            let mut scrollback = RingScrollback::new(
+                                MIRROR_CACHE_MAX_BYTES + MIRROR_COMPACT_GROWTH_BYTES,
+                            );
                             scrollback.push(&bytes);
                             m.cache.insert(
                                 session_id.clone(),
@@ -603,6 +594,7 @@ impl PeerClient {
                                     cols,
                                     rows,
                                     scrollback,
+                                    bytes_since_compact: 0,
                                     last_touched: Instant::now(),
                                 },
                             );
@@ -634,17 +626,26 @@ impl PeerClient {
                 end_offset,
                 data_b64,
             } => {
-                let should_emit = {
+                // Base64-decode outside `self.mirrors.lock()`.
+                let decoded = if data_b64.is_empty() {
+                    None
+                } else {
+                    BASE64.decode(&data_b64).ok()
+                };
+
+                let (should_emit, compact_job) = {
                     let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut compact_job = None;
                     if let Some(entry) = m.cache.get_mut(&session_id) {
                         if generation >= entry.generation {
                             if generation > entry.generation {
                                 entry.scrollback.clear();
                                 entry.generation = generation;
                                 entry.end_offset = 0;
+                                entry.bytes_since_compact = 0;
                             }
                             if end_offset > entry.end_offset {
-                                if let Ok(bytes) = BASE64.decode(&data_b64) {
+                                if let Some(ref bytes) = decoded {
                                     let start = end_offset.saturating_sub(bytes.len() as u64);
                                     let slice = if start < entry.end_offset {
                                         let skip = (entry.end_offset - start) as usize;
@@ -653,29 +654,32 @@ impl PeerClient {
                                         &bytes[..]
                                     };
                                     if !slice.is_empty() {
-                                        // Compact in-place before the ring evicts earlier screen
-                                        // state (e.g. long spinner bursts on alt-screen).
-                                        if entry.scrollback.len() + slice.len()
-                                            > MIRROR_CACHE_MAX_BYTES
-                                        {
-                                            let prev = entry.scrollback.snapshot();
-                                            let compacted = compact_snapshot_bytes(
-                                                &prev,
-                                                entry.cols,
-                                                entry.rows,
-                                            );
-                                            entry.scrollback.clear();
-                                            entry.scrollback.push(&compacted);
-                                        }
                                         entry.scrollback.push(slice);
+                                        entry.bytes_since_compact =
+                                            entry.bytes_since_compact.saturating_add(slice.len());
                                     }
                                     entry.end_offset = end_offset;
                                     entry.last_touched = Instant::now();
+
+                                    // Compact outside the mutex only after accumulating enough
+                                    // new bytes so near-128 KiB mirrors do not re-compact per chunk.
+                                    if entry.scrollback.len() >= MIRROR_CACHE_MAX_BYTES
+                                        && entry.bytes_since_compact >= MIRROR_COMPACT_GROWTH_BYTES
+                                    {
+                                        entry.bytes_since_compact = 0;
+                                        compact_job = Some((
+                                            entry.scrollback.snapshot(),
+                                            entry.generation,
+                                            entry.end_offset,
+                                            entry.cols,
+                                            entry.rows,
+                                        ));
+                                    }
                                 }
                             }
                         }
                     }
-                    m.active_viewers.contains(&session_id)
+                    (m.active_viewers.contains(&session_id), compact_job)
                 };
 
                 if should_emit {
@@ -683,12 +687,27 @@ impl PeerClient {
                         EVT_TEAM_PTY_OUTPUT,
                         &TeamPtyOutputEvent {
                             peer: self.peer.name.clone(),
-                            session_id,
+                            session_id: session_id.clone(),
                             generation,
                             end_offset,
                             data_b64,
                         },
                     );
+                }
+
+                if let Some((raw, snap_gen, snap_offset, cols, rows)) = compact_job {
+                    if let Ok(compacted) =
+                        tokio::task::spawn_blocking(move || compact_snapshot_bytes(&raw, cols, rows))
+                            .await
+                    {
+                        let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(entry) = m.cache.get_mut(&session_id) {
+                            if entry.generation == snap_gen && entry.end_offset == snap_offset {
+                                entry.scrollback.clear();
+                                entry.scrollback.push(&compacted);
+                            }
+                        }
+                    }
                 }
             }
             ServerMsg::Resize {

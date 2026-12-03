@@ -157,19 +157,18 @@ pub fn parse_ssh_argv(argv: &[String]) -> Option<SshTarget> {
 /// Finds the interactive `ssh` running inside the process tree rooted at `root_pid`.
 pub fn find_ssh_target(root_pid: u32) -> Option<SshTarget> {
     let mut system = System::new();
+    // Pass 1: names and parent links only so local shells never pay PEB cmd/exe reads.
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing()
-            .with_cmd(UpdateKind::Always)
-            .with_exe(UpdateKind::Always),
+        ProcessRefreshKind::nothing(),
     );
 
     let root = Pid::from_u32(root_pid);
-    let mut found: Vec<(u64, SshTarget)> = Vec::new();
+    let mut ssh_pids: Vec<Pid> = Vec::new();
     for (pid, process) in system.processes() {
-        let name = process.name().to_string_lossy().to_ascii_lowercase();
-        if name != "ssh.exe" && name != "ssh" {
+        let name = process.name().to_string_lossy();
+        if !name.eq_ignore_ascii_case("ssh.exe") && !name.eq_ignore_ascii_case("ssh") {
             continue;
         }
         // Walk up the parents; the depth limit guards against recycled-PID cycles.
@@ -181,9 +180,29 @@ pub fn find_ssh_target(root_pid: u32) -> Option<SshTarget> {
                 .and_then(|p| p.parent());
             hit
         });
-        if !descends {
-            continue;
+        if descends {
+            ssh_pids.push(*pid);
         }
+    }
+
+    if ssh_pids.is_empty() {
+        return None;
+    }
+
+    // Pass 2: inspect PEB cmdline/exe only for descendant ssh processes.
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&ssh_pids),
+        false,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
+    );
+
+    let mut found: Vec<(u64, SshTarget)> = Vec::new();
+    for pid in ssh_pids {
+        let Some(process) = system.process(pid) else {
+            continue;
+        };
         let mut argv: Vec<String> = process
             .cmd()
             .iter()

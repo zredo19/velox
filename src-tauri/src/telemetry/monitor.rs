@@ -143,6 +143,13 @@ struct MonitorState {
     /// PIDs for which we already attempted PEB cmd/exe inspection, so protected/inaccessible
     /// processes (e.g. conhost) are not re-queried via OpenProcess on every tick.
     probed_pids: HashSet<u32>,
+    /// Reusable parent -> children PID map cleared and repopulated on each awake sample.
+    children_map: HashMap<u32, Vec<u32>>,
+    /// Cached classification `(start_time, Option<AgentKind>)` per live PID so cmdlines are
+    /// not re-parsed on every 6s tick.
+    classified_cache: HashMap<u32, (u64, Option<AgentKind>)>,
+    bfs_queue: VecDeque<u32>,
+    bfs_visited: HashSet<u32>,
 }
 
 impl TelemetryMonitor {
@@ -151,6 +158,10 @@ impl TelemetryMonitor {
             inner: Mutex::new(MonitorState {
                 sys: System::new(),
                 probed_pids: HashSet::new(),
+                children_map: HashMap::new(),
+                classified_cache: HashMap::new(),
+                bfs_queue: VecDeque::new(),
+                bfs_visited: HashSet::new(),
             }),
         }
     }
@@ -167,13 +178,22 @@ impl TelemetryMonitor {
         mcp_memory_mb: f64,
     ) -> TelemetrySample {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let MonitorState { sys, probed_pids } = &mut *guard;
+        let MonitorState {
+            sys,
+            probed_pids,
+            children_map,
+            classified_cache,
+            bfs_queue,
+            bfs_visited,
+        } = &mut *guard;
         let self_pid = Pid::from_u32(std::process::id());
         let has_awake_pids = sessions.iter().any(|s| {
             !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited) && s.pid.is_some()
         });
 
-        let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        for kids in children_map.values_mut() {
+            kids.clear();
+        }
         if has_awake_pids {
             // Memory for the whole system in one pass (cheap); command line (PEB read) and exe
             // path, the expensive part, only for newly seen script/shell hosts inside awake trees.
@@ -184,6 +204,10 @@ impl TelemetryMonitor {
             );
 
             probed_pids.retain(|&pid| sys.process(Pid::from_u32(pid)).is_some());
+            classified_cache.retain(|&pid, (start_time, _)| {
+                sys.process(Pid::from_u32(pid))
+                    .is_some_and(|p| p.start_time() == *start_time)
+            });
 
             for (pid, proc_info) in sys.processes() {
                 if let Some(parent) = proc_info.parent() {
@@ -193,53 +217,12 @@ impl TelemetryMonitor {
                         .push(pid.as_u32());
                 }
             }
-
-            let needs_cmd: Vec<Pid> = {
-                let mut out = Vec::new();
-                let mut visited = HashSet::new();
-                let mut queue: VecDeque<u32> = sessions
-                    .iter()
-                    .filter(|s| !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited))
-                    .filter_map(|s| s.pid)
-                    .collect();
-                while let Some(pid) = queue.pop_front() {
-                    if !visited.insert(pid) {
-                        continue;
-                    }
-                    if !probed_pids.contains(&pid) {
-                        if let Some(p) = sys.process(Pid::from_u32(pid)) {
-                            let stem = normalize_stem(
-                                &p.name().to_string_lossy(),
-                                &[".exe", ".cmd", ".bat"],
-                            );
-                            let should_probe =
-                                (stem.is_empty() || needs_cmdline_inspection(&stem))
-                                    && p.cmd().is_empty()
-                                    && p.exe().is_none();
-                            probed_pids.insert(pid);
-                            if should_probe {
-                                out.push(Pid::from_u32(pid));
-                            }
-                        }
-                    }
-                    if let Some(kids) = children_map.get(&pid) {
-                        queue.extend(kids.iter().copied());
-                    }
-                }
-                out
-            };
-            if !needs_cmd.is_empty() {
-                sys.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&needs_cmd),
-                    false,
-                    ProcessRefreshKind::nothing()
-                        .with_cmd(UpdateKind::OnlyIfNotSet)
-                        .with_exe(UpdateKind::OnlyIfNotSet),
-                );
-            }
+            children_map.retain(|_, kids| !kids.is_empty());
         } else {
             // Fast path when all tabs are sleeping/exited: refresh only Velox's own PID.
             probed_pids.clear();
+            classified_cache.clear();
+            children_map.clear();
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&[self_pid]),
                 true,
@@ -285,36 +268,82 @@ impl TelemetryMonitor {
             let mut total_bytes = 0u64;
             let mut detected_agent: Option<AgentKind> = None;
             let mut root_alive = false;
-            let mut queue = VecDeque::new();
-            let mut visited = HashSet::new();
-            queue.push_back(root_pid);
-            visited.insert(root_pid);
+            bfs_queue.clear();
+            bfs_visited.clear();
+            bfs_queue.push_back(root_pid);
+            bfs_visited.insert(root_pid);
 
-            while let Some(pid) = queue.pop_front() {
-                if let Some(proc_info) = sys.process(Pid::from_u32(pid)) {
+            while let Some(pid) = bfs_queue.pop_front() {
+                let pid_u = Pid::from_u32(pid);
+                let mut probe_needed = false;
+                let mut classify_needed = false;
+                if let Some(proc_info) = sys.process(pid_u) {
                     if pid == root_pid {
                         root_alive = true;
                     }
                     total_bytes = total_bytes.saturating_add(proc_info.memory());
                     if detected_agent.is_none() {
-                        let name = proc_info.name().to_string_lossy();
-                        let stem = normalize_stem(&name, &[".exe", ".cmd", ".bat"]);
-                        if let Some(agent) = match_agent_stem(&stem) {
-                            detected_agent = Some(agent);
-                        } else if stem.is_empty() || needs_cmdline_inspection(&stem) {
-                            let cmd: Vec<String> = proc_info
-                                .cmd()
-                                .iter()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .collect();
-                            detected_agent = classify_process(&name, proc_info.exe(), &cmd);
+                        let start_time = proc_info.start_time();
+                        if let Some(&(_, cached)) =
+                            classified_cache.get(&pid).filter(|(st, _)| *st == start_time)
+                        {
+                            if let Some(agent) = cached {
+                                detected_agent = Some(agent);
+                            }
+                        } else {
+                            let name = proc_info.name().to_string_lossy();
+                            let stem = normalize_stem(&name, &[".exe", ".cmd", ".bat"]);
+                            if let Some(agent) = match_agent_stem(&stem) {
+                                classified_cache.insert(pid, (start_time, Some(agent)));
+                                detected_agent = Some(agent);
+                            } else if stem.is_empty() || needs_cmdline_inspection(&stem) {
+                                if !probed_pids.contains(&pid)
+                                    && proc_info.cmd().is_empty()
+                                    && proc_info.exe().is_none()
+                                {
+                                    probe_needed = true;
+                                } else {
+                                    classify_needed = true;
+                                }
+                            } else {
+                                classified_cache.insert(pid, (start_time, None));
+                            }
                         }
                     }
                 }
+
+                if probe_needed {
+                    probed_pids.insert(pid);
+                    sys.refresh_processes_specifics(
+                        ProcessesToUpdate::Some(&[pid_u]),
+                        false,
+                        ProcessRefreshKind::nothing()
+                            .with_cmd(UpdateKind::OnlyIfNotSet)
+                            .with_exe(UpdateKind::OnlyIfNotSet),
+                    );
+                    classify_needed = true;
+                }
+
+                if classify_needed {
+                    if let Some(proc_info) = sys.process(pid_u) {
+                        let name = proc_info.name().to_string_lossy();
+                        let cmd: Vec<String> = proc_info
+                            .cmd()
+                            .iter()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .collect();
+                        let agent = classify_process(&name, proc_info.exe(), &cmd);
+                        classified_cache.insert(pid, (proc_info.start_time(), agent));
+                        if let Some(agent) = agent {
+                            detected_agent = Some(agent);
+                        }
+                    }
+                }
+
                 if let Some(kids) = children_map.get(&pid) {
                     for &kid in kids {
-                        if visited.insert(kid) {
-                            queue.push_back(kid);
+                        if bfs_visited.insert(kid) {
+                            bfs_queue.push_back(kid);
                         }
                     }
                 }

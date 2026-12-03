@@ -6,7 +6,9 @@ use crate::domain::config::{PeerConfig, TeamConfig};
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{SessionRecord, SessionStatus};
 use crate::pty::manager::StreamPos;
-use crate::session::detector::{detect_screen_activity, is_agent_ready_for_input, AgentActivity};
+use crate::session::detector::{
+    detect_activity_from_lines, last_osc_title, render_screen_lines, AgentActivity,
+};
 use crate::session::manager::{SessionManager, SessionTap};
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageEvent, LocalMessageReceipt,
@@ -21,7 +23,9 @@ use crate::team::protocol::{
     MAX_TASK_TEXT_BYTES, MAX_TERMINAL_INPUT_BYTES,
 };
 use crate::team::server::spawn_server;
-use crate::team::summary::last_action_summary;
+use crate::team::summary::{
+    refresh_summary_batch, SummaryBatchItem, SummaryBatchResult, TranscriptFileMeta,
+};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::Utc;
@@ -29,24 +33,26 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const DEFAULT_PTY_COLS: u16 = 120;
 const DEFAULT_PTY_ROWS: u16 = 30;
 const HUB_TICK_INTERVAL: Duration = Duration::from_secs(2);
+const IDLE_TASK_EXPIRE_INTERVAL: Duration = Duration::from_secs(30);
 const SUMMARY_CACHE_TTL: Duration = Duration::from_secs(15);
 const TASK_EXPIRY: Duration = Duration::from_secs(30 * 60);
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const RATE_LIMIT_MAX_TASKS: usize = 20;
 const MAX_TICKETS_RETAINED: usize = 200;
 const MAX_TICKETS_RETURNED: usize = 50;
+const ACTIVITY_SCROLLBACK_BYTES: usize = 256 * 1024;
 const MAX_READ_SCROLLBACK_BYTES: usize = 512 * 1024;
 const VT100_SCROLLBACK_LINES: usize = 2000;
 /// Snapshots at or below this threshold are sent verbatim without VT100 compaction overhead.
@@ -130,12 +136,9 @@ pub trait EventSink: Send + Sync {
     fn emit_json(&self, event: &str, payload: Value);
 }
 
-struct TauriEventSink(AppHandle);
-
-impl EventSink for TauriEventSink {
-    fn emit_json(&self, event: &str, payload: Value) {
-        let _ = self.0.emit(event, payload);
-    }
+enum HubEventSink {
+    Tauri(AppHandle),
+    Custom(Arc<dyn EventSink>),
 }
 
 #[derive(Default)]
@@ -193,16 +196,19 @@ async fn resolve_peer_ips(host: &str, port: u16) -> Vec<IpAddr> {
     }
 }
 
-/// Mutual "Control total" rule: active ONLY when BOTH teammates have enabled it for each other.
-pub fn is_mutual_full_control(local_enabled: bool, remote_enabled: bool) -> bool {
-    local_enabled && remote_enabled
-}
-
 fn peers_topology_eq(a: &[PeerConfig], b: &[PeerConfig]) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b.iter())
             .all(|(x, y)| x.name == y.name && x.host == y.host && x.port == y.port)
+}
+
+#[derive(Default)]
+struct SharedSessionsCache {
+    local_sessions: Vec<LocalSessionInfo>,
+    shared_live_ids: HashSet<String>,
+    shared_all_sessions: Vec<RemoteSessionInfo>,
+    shared_all_ids: HashSet<String>,
 }
 
 enum SubPhase {
@@ -224,6 +230,43 @@ struct SubscriberState {
     lagged: HashMap<u64, HashSet<String>>,
 }
 
+impl SubscriberState {
+    fn sync_count(&self, counter: &AtomicUsize) {
+        let total: usize = self.by_session.values().map(HashMap::len).sum();
+        counter.store(total, Ordering::Release);
+    }
+
+    fn cleanup_session_subscribers(
+        &mut self,
+        session_id: &str,
+        lagged_conns: &[u64],
+        dead_conns: &[u64],
+        counter: &AtomicUsize,
+    ) {
+        if lagged_conns.is_empty() && dead_conns.is_empty() {
+            return;
+        }
+        if let Some(map) = self.by_session.get_mut(session_id) {
+            for conn_id in lagged_conns {
+                map.remove(conn_id);
+            }
+            for conn_id in dead_conns {
+                map.remove(conn_id);
+            }
+            if map.is_empty() {
+                self.by_session.remove(session_id);
+            }
+        }
+        for &conn_id in lagged_conns {
+            self.lagged
+                .entry(conn_id)
+                .or_default()
+                .insert(session_id.to_string());
+        }
+        self.sync_count(counter);
+    }
+}
+
 struct StoredTicket {
     seq: u64,
     ticket: TaskTicket,
@@ -234,6 +277,8 @@ struct StoredTicket {
 struct SummaryCacheEntry {
     fetched_at: Instant,
     agent_session_id: Option<String>,
+    transcript_path: Option<PathBuf>,
+    file_meta: Option<TranscriptFileMeta>,
     summary: Option<String>,
 }
 
@@ -292,26 +337,25 @@ enum TargetReadiness {
 pub struct TeamHub {
     self_weak: Weak<Self>,
     sessions: Arc<dyn LocalSessions>,
-    event_sink: RwLock<Option<Arc<dyn EventSink>>>,
+    event_sink: RwLock<Option<HubEventSink>>,
     config: RwLock<TeamConfig>,
     server_state: RwLock<ServerRuntimeState>,
     peer_states: RwLock<HashMap<String, PeerRuntimeState>>,
-    local_sessions: RwLock<Vec<LocalSessionInfo>>,
-    shared_live_ids: RwLock<HashSet<String>>,
-    shared_all_sessions: RwLock<Vec<RemoteSessionInfo>>,
-    shared_all_ids: RwLock<HashSet<String>>,
+    shared_sessions: RwLock<SharedSessionsCache>,
     connections: Mutex<HashMap<u64, ConnectionEntry>>,
     next_conn_id: AtomicU64,
     subscribers: Mutex<SubscriberState>,
+    subscriber_count: AtomicUsize,
     tickets: Mutex<Vec<StoredTicket>>,
     next_ticket_seq: AtomicU64,
     summary_cache: Mutex<HashMap<String, SummaryCacheEntry>>,
-    last_emitted_snapshot: Mutex<Value>,
+    last_emitted_snapshot: Mutex<Option<TeamSnapshot>>,
     local_queues: Mutex<HashMap<String, TargetLocalQueue>>,
     remote_input_queues: Mutex<HashMap<String, TargetRemoteInputQueue>>,
     /// Per-session async mutex serializing multi-chunk `write_prompt_to_pty` writes across the
     /// 150 ms paste-then-Enter delay so concurrent messages never interleave.
     pty_prompt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    tick_notify: Notify,
     shutting_down: AtomicBool,
     lifecycle: tokio::sync::Mutex<LifecycleHandles>,
 }
@@ -329,24 +373,23 @@ impl TeamHub {
         Arc::new_cyclic(|self_weak| Self {
             self_weak: self_weak.clone(),
             sessions,
-            event_sink: RwLock::new(event_sink),
+            event_sink: RwLock::new(event_sink.map(HubEventSink::Custom)),
             config: RwLock::new(config),
             server_state: RwLock::new(ServerRuntimeState::default()),
             peer_states: RwLock::new(HashMap::new()),
-            local_sessions: RwLock::new(Vec::new()),
-            shared_live_ids: RwLock::new(HashSet::new()),
-            shared_all_sessions: RwLock::new(Vec::new()),
-            shared_all_ids: RwLock::new(HashSet::new()),
+            shared_sessions: RwLock::new(SharedSessionsCache::default()),
             connections: Mutex::new(HashMap::new()),
             next_conn_id: AtomicU64::new(1),
             subscribers: Mutex::new(SubscriberState::default()),
+            subscriber_count: AtomicUsize::new(0),
             tickets: Mutex::new(Vec::new()),
             next_ticket_seq: AtomicU64::new(1),
             summary_cache: Mutex::new(HashMap::new()),
-            last_emitted_snapshot: Mutex::new(Value::Null),
+            last_emitted_snapshot: Mutex::new(None),
             local_queues: Mutex::new(HashMap::new()),
             remote_input_queues: Mutex::new(HashMap::new()),
             pty_prompt_locks: Mutex::new(HashMap::new()),
+            tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
                 server: None,
@@ -359,7 +402,7 @@ impl TeamHub {
 
     pub fn start(self: &Arc<Self>, app: AppHandle) {
         *self.event_sink.write().unwrap_or_else(|e| e.into_inner()) =
-            Some(Arc::new(TauriEventSink(app)));
+            Some(HubEventSink::Tauri(app));
         self.start_headless();
     }
 
@@ -367,7 +410,7 @@ impl TeamHub {
     pub fn start_headless(self: &Arc<Self>) {
         let hub = Arc::clone(self);
         spawn_on_runtime(async move {
-            hub.refresh_local_sessions().await;
+            let local = hub.refresh_local_sessions().await;
             {
                 let mut lc = hub.lifecycle.lock().await;
                 if hub.shutting_down.load(Ordering::SeqCst) {
@@ -377,7 +420,7 @@ impl TeamHub {
                 hub.restart_clients_locked(&mut lc).await;
                 hub.start_tick_task_locked(&mut lc).await;
             }
-            hub.emit_snapshot_if_changed(true);
+            hub.emit_snapshot_if_changed(true, Some(local));
         });
     }
 
@@ -429,7 +472,8 @@ impl TeamHub {
 
         // Immediately propagate full_control changes to every connected inbound teammate.
         self.sync_inbound_full_control();
-        self.emit_snapshot_always();
+        self.tick_notify.notify_one();
+        self.emit_snapshot_if_changed(true, None);
     }
 
     pub async fn shutdown(&self) {
@@ -479,7 +523,7 @@ impl TeamHub {
 
     pub async fn subscribe(&self, peer: &str, session_id: &str) -> VeloxResult<()> {
         let client = self.find_peer_client(peer).await?;
-        client.subscribe(session_id);
+        client.subscribe(session_id).await;
         Ok(())
     }
 
@@ -504,18 +548,19 @@ impl TeamHub {
             )));
         }
 
-        let cfg = self.config_snapshot();
-        if !cfg.enabled || cfg.token.trim().is_empty() {
-            return Err(VeloxError::InvalidInput(
-                "Team mode is disabled or token is empty".to_string(),
-            ));
-        }
-
-        let peer_cfg = cfg
-            .peers
-            .iter()
-            .find(|p| p.name == peer)
-            .ok_or_else(|| VeloxError::InvalidInput(format!("Unknown peer: {peer}")))?;
+        let peer_local_fc = {
+            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+            if !cfg.enabled || cfg.token.trim().is_empty() {
+                return Err(VeloxError::InvalidInput(
+                    "Team mode is disabled or token is empty".to_string(),
+                ));
+            }
+            cfg.peers
+                .iter()
+                .find(|p| p.name == peer)
+                .map(|p| p.full_control)
+                .ok_or_else(|| VeloxError::InvalidInput(format!("Unknown peer: {peer}")))?
+        };
 
         let (online, remote_fc) = {
             let ps = self.peer_states.read().unwrap_or_else(|e| e.into_inner());
@@ -527,7 +572,7 @@ impl TeamHub {
         if !online {
             return Err(VeloxError::InvalidInput(format!("Peer '{peer}' is offline")));
         }
-        if !is_mutual_full_control(peer_cfg.full_control, remote_fc) {
+        if !(peer_local_fc && remote_fc) {
             return Err(VeloxError::InvalidInput(format!(
                 "Control total is not active with '{peer}'"
             )));
@@ -544,10 +589,11 @@ impl TeamHub {
 
     /// Triggers an immediate local session refresh (called after session mutations such as `set_session_shared`).
     pub fn sync_local_sessions_now(self: &Arc<Self>) {
+        self.tick_notify.notify_one();
         let hub = Arc::clone(self);
         spawn_on_runtime(async move {
-            hub.refresh_local_sessions().await;
-            hub.emit_snapshot_if_changed(false);
+            let local = hub.refresh_local_sessions().await;
+            hub.emit_snapshot_if_changed(false, Some(local));
         });
     }
 
@@ -722,15 +768,45 @@ impl TeamHub {
         let (tx, mut rx) = oneshot::channel();
         let hub = Arc::clone(self);
         let task = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(HUB_TICK_INTERVAL);
-            interval.tick().await;
             loop {
-                tokio::select! {
-                    _ = &mut rx => return,
-                    _ = interval.tick() => {
-                        hub.refresh_local_sessions().await;
-                        hub.expire_stale_tasks();
-                        hub.emit_snapshot_if_changed(false);
+                let enabled = hub.config.read().unwrap_or_else(|e| e.into_inner()).enabled;
+                if enabled {
+                    let mut interval = tokio::time::interval(HUB_TICK_INTERVAL);
+                    interval.tick().await;
+                    loop {
+                        tokio::select! {
+                            _ = &mut rx => return,
+                            _ = hub.tick_notify.notified() => break,
+                            _ = interval.tick() => {
+                                let local = hub.refresh_local_sessions().await;
+                                hub.expire_stale_tasks();
+                                hub.emit_snapshot_if_changed(false, Some(local));
+                                if !hub.config.read().unwrap_or_else(|e| e.into_inner()).enabled {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let has_pending_tasks = hub
+                        .tickets
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .any(|t| t.ticket.state == TaskState::Pending);
+                    if has_pending_tasks {
+                        tokio::select! {
+                            _ = &mut rx => return,
+                            _ = hub.tick_notify.notified() => {}
+                            _ = tokio::time::sleep(IDLE_TASK_EXPIRE_INTERVAL) => {
+                                hub.expire_stale_tasks();
+                            }
+                        }
+                    } else {
+                        tokio::select! {
+                            _ = &mut rx => return,
+                            _ = hub.tick_notify.notified() => {}
+                        }
                     }
                 }
             }
@@ -749,72 +825,81 @@ impl TeamHub {
             .ok_or_else(|| VeloxError::InvalidInput(format!("Unknown peer: {peer_name}")))
     }
 
-    async fn refresh_local_sessions(&self) {
+    fn collect_stale_summary_items(&self, live: &[&SessionRecord]) -> Vec<SummaryBatchItem> {
+        let cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+        live.iter()
+            .filter_map(|s| {
+                let existing = cache.get(&s.id);
+                let fresh = existing.is_some_and(|entry| {
+                    entry.fetched_at.elapsed() < SUMMARY_CACHE_TTL
+                        && entry.agent_session_id == s.agent_session_id
+                });
+                if fresh {
+                    return None;
+                }
+                let same_sid = existing.filter(|e| e.agent_session_id == s.agent_session_id);
+                Some(SummaryBatchItem {
+                    id: s.id.clone(),
+                    kind: s.active_agent.unwrap_or(s.agent_kind),
+                    profile: s.profile.clone(),
+                    agent_session_id: s.agent_session_id.clone(),
+                    cached_path: same_sid.and_then(|e| e.transcript_path.clone()),
+                    cached_meta: same_sid.and_then(|e| e.file_meta.clone()),
+                    cached_summary: same_sid.and_then(|e| e.summary.clone()),
+                })
+            })
+            .collect()
+    }
+
+    fn store_summary_batch(&self, results: Vec<SummaryBatchResult>) {
+        if results.is_empty() {
+            return;
+        }
+        let mut cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        for res in results {
+            cache.insert(
+                res.id,
+                SummaryCacheEntry {
+                    fetched_at: now,
+                    agent_session_id: res.agent_session_id,
+                    transcript_path: res.transcript_path,
+                    file_meta: res.file_meta,
+                    summary: res.summary,
+                },
+            );
+        }
+    }
+
+    async fn refresh_local_sessions(&self) -> Vec<LocalSessionInfo> {
         let raw_sessions = self.sessions.list_sessions();
         let non_exited: Vec<SessionRecord> = raw_sessions
             .into_iter()
             .filter(|s| s.status != SessionStatus::Exited)
             .collect();
-        let live: Vec<SessionRecord> = non_exited
+        let live: Vec<&SessionRecord> = non_exited
             .iter()
             .filter(|s| is_live_status(s.status))
-            .cloned()
             .collect();
 
-        // Determine which sessions need summary recomputation (cached 5 s).
-        let to_compute: Vec<(String, crate::domain::agent::AgentKind, Option<String>, Option<String>)> = {
-            let cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
-            live.iter()
-                .filter_map(|s| {
-                    let hit = cache.get(&s.id).filter(|entry| {
-                        entry.fetched_at.elapsed() < SUMMARY_CACHE_TTL
-                            && entry.agent_session_id == s.agent_session_id
-                    });
-                    if hit.is_some() {
-                        None
-                    } else {
-                        Some((
-                            s.id.clone(),
-                            s.agent_kind,
-                            s.profile.clone(),
-                            s.agent_session_id.clone(),
-                        ))
-                    }
-                })
-                .collect()
-        };
-
-        if !to_compute.is_empty() {
-            let computed = tokio::task::spawn_blocking(move || {
-                to_compute
-                    .into_iter()
-                    .map(|(id, kind, profile, agent_sid)| {
-                        let summary =
-                            last_action_summary(kind, profile.as_deref(), agent_sid.as_deref());
-                        (id, agent_sid, summary)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
-
-            let mut cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
-            for (id, agent_sid, summary) in computed {
-                cache.insert(
-                    id,
-                    SummaryCacheEntry {
-                        fetched_at: now,
-                        agent_session_id: agent_sid,
-                        summary,
-                    },
-                );
+        // When team mode is disabled, avoid background summary expiration/refresh every 15 s;
+        // MCP/Team queries still refresh summaries on demand.
+        let team_enabled = self.config.read().unwrap_or_else(|e| e.into_inner()).enabled;
+        if team_enabled {
+            let to_compute = self.collect_stale_summary_items(&live);
+            if !to_compute.is_empty() {
+                let computed =
+                    tokio::task::spawn_blocking(move || refresh_summary_batch(to_compute))
+                        .await
+                        .unwrap_or_default();
+                self.store_summary_batch(computed);
             }
         }
 
         let live_ids: HashSet<String> = live.iter().map(|s| s.id.clone()).collect();
         let active_ids: HashSet<String> = non_exited.iter().map(|s| s.id.clone()).collect();
         let mut next_local = Vec::with_capacity(live.len());
+        let mut next_shared_live = Vec::new();
         let mut next_shared_live_ids = HashSet::new();
         let mut next_shared_all = Vec::new();
         let mut next_shared_all_ids = HashSet::new();
@@ -824,105 +909,68 @@ impl TeamHub {
             cache.retain(|id, _| live_ids.contains(id));
 
             for s in non_exited {
-                let (cols, rows) = self
-                    .sessions
-                    .pty_size(&s.id)
-                    .unwrap_or((DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS));
                 let summary = cache.get(&s.id).and_then(|e| e.summary.clone());
                 let is_live = is_live_status(s.status);
-                let info = RemoteSessionInfo {
-                    id: s.id.clone(),
-                    title: s.title,
-                    agent_kind: s.agent_kind,
-                    active_agent: s.active_agent,
-                    status: s.status,
-                    folder: cwd_basename(&s.cwd),
-                    last_active_at: s.last_active_at,
-                    summary,
-                    cols,
-                    rows,
-                };
-                if s.shared {
-                    next_shared_all_ids.insert(s.id.clone());
-                    next_shared_all.push(info.clone());
+                let shared = s.shared;
+                let local_item = self.session_info_from_record(s, summary);
+                if shared {
+                    next_shared_all_ids.insert(local_item.info.id.clone());
+                    next_shared_all.push(local_item.info.clone());
                     if is_live {
-                        next_shared_live_ids.insert(s.id.clone());
+                        next_shared_live_ids.insert(local_item.info.id.clone());
+                        next_shared_live.push(local_item.info.clone());
                     }
                 }
                 if is_live {
-                    next_local.push(LocalSessionInfo {
-                        info,
-                        shared: s.shared,
-                    });
+                    next_local.push(local_item);
                 }
             }
         }
 
-        let prev_shared_live: Vec<RemoteSessionInfo> = {
-            self.local_sessions
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+        let (gone_ids, slept_ids, live_changed, all_changed) = {
+            let mut shared = self
+                .shared_sessions
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+
+            let gone_ids: Vec<String> = shared
+                .shared_all_ids
+                .difference(&next_shared_all_ids)
+                .cloned()
+                .collect();
+            let slept_ids: Vec<String> = shared
+                .shared_live_ids
+                .difference(&next_shared_live_ids)
+                .filter(|id| next_shared_all_ids.contains(*id))
+                .cloned()
+                .collect();
+
+            let prev_shared_live = shared
+                .local_sessions
                 .iter()
                 .filter(|s| s.shared)
-                .map(|s| s.info.clone())
-                .collect()
-        };
-        let prev_shared_all: Vec<RemoteSessionInfo> = {
-            self.shared_all_sessions
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        };
+                .map(|s| &s.info);
+            let live_changed = prev_shared_live.clone().count() != next_shared_live.len()
+                || prev_shared_live.zip(next_shared_live.iter()).any(|(a, b)| a != b);
+            let all_changed = shared.shared_all_sessions != next_shared_all;
 
-        let next_shared_live: Vec<RemoteSessionInfo> = next_local
-            .iter()
-            .filter(|s| s.shared)
-            .map(|s| s.info.clone())
-            .collect();
+            shared.local_sessions = next_local.clone();
+            shared.shared_live_ids = next_shared_live_ids;
+            shared.shared_all_sessions = next_shared_all.clone();
+            shared.shared_all_ids = next_shared_all_ids;
 
-        let prev_shared_live_ids: HashSet<String> = {
-            self.shared_live_ids
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
+            (gone_ids, slept_ids, live_changed, all_changed)
         };
-        let prev_shared_all_ids: HashSet<String> = {
-            self.shared_all_ids
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        };
-
-        *self
-            .local_sessions
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = next_local;
-        *self
-            .shared_live_ids
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = next_shared_live_ids.clone();
-        *self
-            .shared_all_sessions
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = next_shared_all.clone();
-        *self
-            .shared_all_ids
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = next_shared_all_ids.clone();
 
         // Notify ALL subscribers of sessions that were unshared / exited / closed.
-        for gone_id in prev_shared_all_ids.difference(&next_shared_all_ids) {
+        for gone_id in &gone_ids {
             self.notify_session_gone(gone_id);
         }
         // Sessions that went to sleep (still shared): drop non-full-control subscribers only.
-        for slept_id in prev_shared_live_ids.difference(&next_shared_live_ids) {
-            if next_shared_all_ids.contains(slept_id) {
-                self.notify_session_gone_non_full_control(slept_id);
-            }
+        for slept_id in &slept_ids {
+            self.notify_session_gone_non_full_control(slept_id);
         }
 
-        let live_changed = prev_shared_live != next_shared_live;
-        let all_changed = prev_shared_all != next_shared_all;
         if live_changed || all_changed {
             self.broadcast_sessions_to_connections(
                 live_changed.then_some(&next_shared_live),
@@ -935,6 +983,8 @@ impl TeamHub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|id, lock| active_ids.contains(id) || Arc::strong_count(lock) > 1);
+
+        next_local
     }
 
     fn expire_stale_tasks(&self) {
@@ -987,36 +1037,27 @@ impl TeamHub {
             .clone()
     }
 
-    pub(crate) fn shared_sessions(&self) -> Vec<RemoteSessionInfo> {
-        self.shared_sessions_for_full_control(false)
-    }
-
     pub(crate) fn shared_sessions_for_full_control(
         &self,
         include_sleeping: bool,
     ) -> Vec<RemoteSessionInfo> {
-        if include_sleeping {
-            let cached = self
-                .shared_all_sessions
+        {
+            let shared = self
+                .shared_sessions
                 .read()
                 .unwrap_or_else(|e| e.into_inner());
-            if !cached.is_empty() {
-                return cached.clone();
-            }
-            drop(cached);
-        } else {
-            let cached = self
-                .local_sessions
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
-            if !cached.is_empty() {
-                return cached
+            if include_sleeping {
+                if !shared.shared_all_sessions.is_empty() {
+                    return shared.shared_all_sessions.clone();
+                }
+            } else if !shared.local_sessions.is_empty() {
+                return shared
+                    .local_sessions
                     .iter()
                     .filter(|s| s.shared)
                     .map(|s| s.info.clone())
                     .collect();
             }
-            drop(cached);
         }
 
         self.sessions
@@ -1131,8 +1172,10 @@ impl TeamHub {
 
     /// Resolves whether THIS machine enabled `full_control` for a verified `PeerConfig.name`.
     fn local_full_control_for_verified_peer(&self, verified_peer: &str) -> bool {
-        let cfg = self.config_snapshot();
-        cfg.peers
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .peers
             .iter()
             .find(|p| p.name.eq_ignore_ascii_case(verified_peer))
             .is_some_and(|p| p.full_control)
@@ -1149,8 +1192,7 @@ impl TeamHub {
         let Some(name) = verified_peer else {
             return false;
         };
-        let local_fc = self.local_full_control_for_verified_peer(&name);
-        is_mutual_full_control(local_fc, remote_fc)
+        remote_fc && self.local_full_control_for_verified_peer(&name)
     }
 
     fn sync_inbound_full_control(&self) {
@@ -1172,7 +1214,7 @@ impl TeamHub {
                 .as_deref()
                 .map(|n| self.local_full_control_for_verified_peer(n))
                 .unwrap_or(false);
-            let mutual = is_mutual_full_control(local_fc, remote_fc);
+            let mutual = local_fc && remote_fc;
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = conns.get_mut(&cid) {
                 let fc_changed = entry.last_sent_full_control != Some(local_fc);
@@ -1229,6 +1271,7 @@ impl TeamHub {
                 }
                 !map.is_empty()
             });
+            subs.sync_count(&self.subscriber_count);
         }
 
         for (tx, session_id) in gone {
@@ -1277,10 +1320,11 @@ impl TeamHub {
                 map.remove(&conn_id);
                 !map.is_empty()
             });
+            subs.sync_count(&self.subscriber_count);
         }
 
         if had_name {
-            self.emit_snapshot_if_changed(false);
+            self.emit_snapshot_if_changed(false, None);
         }
     }
 
@@ -1304,7 +1348,7 @@ impl TeamHub {
             .as_deref()
             .map(|n| self.local_full_control_for_verified_peer(n))
             .unwrap_or(false);
-        let mutual = is_mutual_full_control(local_fc, remote_full_control);
+        let mutual = local_fc && remote_full_control;
         let tx = {
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             let Some(entry) = conns.get_mut(&conn_id) else {
@@ -1324,7 +1368,7 @@ impl TeamHub {
                 sessions: self.shared_sessions_for_full_control(true),
             });
         }
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
     pub(crate) fn handle_client_full_control(&self, conn_id: u64, remote_full_control: bool) {
@@ -1338,7 +1382,7 @@ impl TeamHub {
             .as_deref()
             .map(|n| self.local_full_control_for_verified_peer(n))
             .unwrap_or(false);
-        let mutual = is_mutual_full_control(local_fc, remote_full_control);
+        let mutual = local_fc && remote_full_control;
 
         let update = {
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
@@ -1360,10 +1404,10 @@ impl TeamHub {
                 });
             }
         }
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
-    pub(crate) fn handle_subscribe(&self, conn_id: u64, session_id: &str) {
+    pub(crate) async fn handle_subscribe(&self, conn_id: u64, session_id: &str) {
         let tx = {
             let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             match conns.get(&conn_id) {
@@ -1423,6 +1467,7 @@ impl TeamHub {
                             },
                         },
                     );
+                subs.sync_count(&self.subscriber_count);
             }
             return;
         }
@@ -1443,6 +1488,7 @@ impl TeamHub {
                         phase: SubPhase::Buffering(Vec::new()),
                     },
                 );
+            subs.sync_count(&self.subscriber_count);
         }
 
         let (bytes, pos) = self
@@ -1452,7 +1498,13 @@ impl TeamHub {
             .sessions
             .pty_size(session_id)
             .unwrap_or((DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS));
-        let payload = compact_snapshot_bytes(&bytes, cols, rows);
+        let payload = if bytes.len() > COMPACT_SNAPSHOT_THRESHOLD_BYTES {
+            tokio::task::spawn_blocking(move || compact_snapshot_bytes(&bytes, cols, rows))
+                .await
+                .unwrap_or_default()
+        } else {
+            bytes
+        };
         let snapshot_msg = ServerMsg::Snapshot {
             session_id: session_id.to_string(),
             generation: pos.generation,
@@ -1487,31 +1539,32 @@ impl TeamHub {
                         || chunk_pos.end_offset > pos.end_offset
                     {
                         if let Err(mpsc::error::TrySendError::Full(_)) = entry.tx.try_send(msg) {
-                            if let Some(m) = subs.by_session.get_mut(session_id) {
-                                m.remove(&conn_id);
-                            }
-                            subs.lagged
-                                .entry(conn_id)
-                                .or_default()
-                                .insert(session_id.to_string());
+                            subs.cleanup_session_subscribers(
+                                session_id,
+                                &[conn_id],
+                                &[],
+                                &self.subscriber_count,
+                            );
                             return;
                         }
                     }
                 }
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
-                if let Some(m) = subs.by_session.get_mut(session_id) {
-                    m.remove(&conn_id);
-                }
-                subs.lagged
-                    .entry(conn_id)
-                    .or_default()
-                    .insert(session_id.to_string());
+                subs.cleanup_session_subscribers(
+                    session_id,
+                    &[conn_id],
+                    &[],
+                    &self.subscriber_count,
+                );
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                if let Some(m) = subs.by_session.get_mut(session_id) {
-                    m.remove(&conn_id);
-                }
+                subs.cleanup_session_subscribers(
+                    session_id,
+                    &[],
+                    &[conn_id],
+                    &self.subscriber_count,
+                );
             }
         }
     }
@@ -1527,9 +1580,10 @@ impl TeamHub {
                 subs.by_session.remove(session_id);
             }
         }
+        subs.sync_count(&self.subscriber_count);
     }
 
-    pub(crate) fn flush_lagged_resubscribes(&self, conn_id: u64) {
+    pub(crate) async fn flush_lagged_resubscribes(&self, conn_id: u64) {
         let sessions_to_resub: Vec<String> = {
             let mut subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
             subs.lagged
@@ -1538,7 +1592,7 @@ impl TeamHub {
                 .unwrap_or_default()
         };
         for session_id in sessions_to_resub {
-            self.handle_subscribe(conn_id, &session_id);
+            self.handle_subscribe(conn_id, &session_id).await;
         }
     }
 
@@ -1671,6 +1725,32 @@ impl TeamHub {
         self.emit_tasks_updated();
     }
 
+    fn fail_remote_task_delivery(
+        &self,
+        request_id: &str,
+        conn_id: u64,
+        from_name: &str,
+        session: &SessionRecord,
+        woke_up: bool,
+        preview: &str,
+        reason: String,
+    ) {
+        self.update_ticket_state(request_id, TaskState::Failed, Some(reason.clone()));
+        self.notify_requester(Some(conn_id), request_id, TaskState::Failed, Some(reason));
+        self.emit_tasks_updated();
+        self.emit_local_message(
+            request_id,
+            None,
+            from_name,
+            &session.id,
+            &session.title,
+            LocalMessageStatus::Failed,
+            woke_up,
+            preview,
+            true,
+        );
+    }
+
     async fn deliver_auto_approved_remote_task(
         self: Arc<Self>,
         request_id: String,
@@ -1705,20 +1785,14 @@ impl TeamHub {
                     );
                 }
                 Err(err) => {
-                    let msg = format!("Failed to wake sleeping session: {err}");
-                    self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
-                    self.notify_requester(Some(conn_id), &request_id, TaskState::Failed, Some(msg));
-                    self.emit_tasks_updated();
-                    self.emit_local_message(
+                    self.fail_remote_task_delivery(
                         &request_id,
-                        None,
+                        conn_id,
                         &from_name,
-                        &session.id,
-                        &session.title,
-                        LocalMessageStatus::Failed,
+                        &session,
                         false,
                         &preview,
-                        true,
+                        format!("Failed to wake sleeping session: {err}"),
                     );
                     return;
                 }
@@ -1737,20 +1811,14 @@ impl TeamHub {
             }
             // Re-check mutual full control and shared flag before writing.
             if !self.is_conn_mutual_full_control(conn_id) {
-                let msg = "Control total was turned off before delivery".to_string();
-                self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
-                self.notify_requester(Some(conn_id), &request_id, TaskState::Failed, Some(msg));
-                self.emit_tasks_updated();
-                self.emit_local_message(
+                self.fail_remote_task_delivery(
                     &request_id,
-                    None,
+                    conn_id,
                     &from_name,
-                    &session.id,
-                    &session.title,
-                    LocalMessageStatus::Failed,
+                    &session,
                     woke_up,
                     &preview,
-                    true,
+                    "Control total was turned off before delivery".to_string(),
                 );
                 return;
             }
@@ -1761,53 +1829,28 @@ impl TeamHub {
                 .find(|s| s.id == session.id && s.shared);
             match current {
                 None => {
-                    let msg = "Target session is unavailable or no longer shared".to_string();
-                    self.update_ticket_state(&request_id, TaskState::Failed, Some(msg.clone()));
-                    self.notify_requester(
-                        Some(conn_id),
+                    self.fail_remote_task_delivery(
                         &request_id,
-                        TaskState::Failed,
-                        Some(msg),
-                    );
-                    self.emit_tasks_updated();
-                    self.emit_local_message(
-                        &request_id,
-                        None,
+                        conn_id,
                         &from_name,
-                        &session.id,
-                        &session.title,
-                        LocalMessageStatus::Failed,
+                        &session,
                         woke_up,
                         &preview,
-                        true,
+                        "Target session is unavailable or no longer shared".to_string(),
                     );
                     return;
                 }
-                Some(cur) => match self.check_local_target_readiness(&cur, woke_up) {
+                Some(cur) => match self.check_local_target_readiness(&cur, woke_up).await {
                     TargetReadiness::Ready => break,
                     TargetReadiness::Gone(reason) => {
-                        self.update_ticket_state(
+                        self.fail_remote_task_delivery(
                             &request_id,
-                            TaskState::Failed,
-                            Some(reason.clone()),
-                        );
-                        self.notify_requester(
-                            Some(conn_id),
-                            &request_id,
-                            TaskState::Failed,
-                            Some(reason),
-                        );
-                        self.emit_tasks_updated();
-                        self.emit_local_message(
-                            &request_id,
-                            None,
+                            conn_id,
                             &from_name,
-                            &session.id,
-                            &session.title,
-                            LocalMessageStatus::Failed,
+                            &session,
                             woke_up,
                             &preview,
-                            true,
+                            reason,
                         );
                         return;
                     }
@@ -1827,32 +1870,14 @@ impl TeamHub {
                             );
                         }
                         if started_wait.elapsed() >= LOCAL_QUEUE_TIMEOUT {
-                            let msg = format!(
-                                "Timed out waiting for \"{}\": {reason}",
-                                session.title
-                            );
-                            self.update_ticket_state(
+                            self.fail_remote_task_delivery(
                                 &request_id,
-                                TaskState::Failed,
-                                Some(msg.clone()),
-                            );
-                            self.notify_requester(
-                                Some(conn_id),
-                                &request_id,
-                                TaskState::Failed,
-                                Some(msg),
-                            );
-                            self.emit_tasks_updated();
-                            self.emit_local_message(
-                                &request_id,
-                                None,
+                                conn_id,
                                 &from_name,
-                                &session.id,
-                                &session.title,
-                                LocalMessageStatus::Failed,
+                                &session,
                                 woke_up,
                                 &preview,
-                                true,
+                                format!("Timed out waiting for \"{}\": {reason}", session.title),
                             );
                             return;
                         }
@@ -2116,7 +2141,7 @@ impl TeamHub {
         }
     }
 
-    pub(crate) fn handle_read_request(
+    pub(crate) async fn handle_read_request(
         &self,
         conn_id: u64,
         request_id: String,
@@ -2146,7 +2171,7 @@ impl TeamHub {
             return;
         }
 
-        let text = render_session_text(self.sessions.as_ref(), &session_id, max_lines);
+        let text = self.render_session_text_async(&session_id, max_lines).await;
         let _ = tx.try_send(ServerMsg::ReadResult {
             request_id,
             text: Some(text),
@@ -2168,7 +2193,7 @@ impl TeamHub {
                 st.tailscale_ip = tailscale_ip;
             }
         }
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
     pub(crate) fn set_peer_hello(&self, peer_name: &str, display_name: String, full_control: bool) {
@@ -2184,7 +2209,7 @@ impl TeamHub {
         }
         // Re-sync inbound connections in case this peer was matched by its newly announced displayName.
         self.sync_inbound_full_control();
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
     pub(crate) fn set_peer_remote_full_control(&self, peer_name: &str, enabled: bool) {
@@ -2193,7 +2218,7 @@ impl TeamHub {
             let entry = ps.entry(peer_name.to_string()).or_default();
             entry.remote_full_control = enabled;
         }
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
     pub(crate) fn set_peer_sessions(&self, peer_name: &str, sessions: Vec<RemoteSessionInfo>) {
@@ -2203,7 +2228,7 @@ impl TeamHub {
             entry.online = true;
             entry.sessions = sessions;
         }
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
     pub(crate) fn set_peer_offline(&self, peer_name: &str, error: Option<String>) {
@@ -2215,7 +2240,7 @@ impl TeamHub {
             entry.sessions.clear();
             entry.last_error = error;
         }
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
     pub(crate) fn set_peer_error(&self, peer_name: &str, error: String) {
@@ -2224,7 +2249,7 @@ impl TeamHub {
             let entry = ps.entry(peer_name.to_string()).or_default();
             entry.last_error = Some(error);
         }
-        self.emit_snapshot_if_changed(false);
+        self.emit_snapshot_if_changed(false, None);
     }
 
     pub(crate) fn handle_remote_task_update(
@@ -2243,49 +2268,43 @@ impl TeamHub {
     }
 
     pub(crate) fn emit_event<T: Serialize>(&self, event: &str, payload: &T) {
-        let sink = self
-            .event_sink
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(sink) = sink {
-            if let Ok(json) = serde_json::to_value(payload) {
-                sink.emit_json(event, json);
+        let sink = self.event_sink.read().unwrap_or_else(|e| e.into_inner());
+        match sink.as_ref() {
+            Some(HubEventSink::Tauri(app)) => {
+                let _ = app.emit(event, payload);
             }
+            Some(HubEventSink::Custom(custom)) => {
+                let custom = Arc::clone(custom);
+                drop(sink);
+                if let Ok(json) = serde_json::to_value(payload) {
+                    custom.emit_json(event, json);
+                }
+            }
+            None => {}
         }
     }
 
-    fn emit_snapshot_if_changed(&self, force: bool) {
-        let snap = self.snapshot();
-        let Ok(json) = serde_json::to_value(&snap) else {
-            return;
-        };
+    fn emit_snapshot_if_changed(
+        &self,
+        force: bool,
+        precomputed_local: Option<Vec<LocalSessionInfo>>,
+    ) {
+        let snap = self.build_snapshot(precomputed_local, false);
         let should_emit = {
             let mut last = self
                 .last_emitted_snapshot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if force || *last != json {
-                *last = json.clone();
+            if force || last.as_ref() != Some(&snap) {
+                *last = Some(snap.clone());
                 true
             } else {
                 false
             }
         };
         if should_emit {
-            let sink = self
-                .event_sink
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if let Some(sink) = sink {
-                sink.emit_json(EVT_TEAM_UPDATED, json);
-            }
+            self.emit_event(EVT_TEAM_UPDATED, &snap);
         }
-    }
-
-    fn emit_snapshot_always(&self) {
-        self.emit_snapshot_if_changed(true);
     }
 
     fn emit_tasks_updated(&self) {
@@ -2294,6 +2313,7 @@ impl TeamHub {
     }
 
     fn insert_ticket(&self, ticket: TaskTicket, requester_conn_id: Option<u64>) {
+        let is_pending = ticket.state == TaskState::Pending;
         let seq = self.next_ticket_seq.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
         guard.push(StoredTicket {
@@ -2303,6 +2323,10 @@ impl TeamHub {
             requester_conn_id,
         });
         Self::prune_tickets(&mut guard);
+        drop(guard);
+        if is_pending {
+            self.tick_notify.notify_one();
+        }
     }
 
     fn remove_ticket(&self, request_id: &str) {
@@ -2387,10 +2411,13 @@ impl TeamHub {
             for set in subs.lagged.values_mut() {
                 set.remove(session_id);
             }
-            subs.by_session
+            let removed = subs
+                .by_session
                 .remove(session_id)
                 .map(|m| m.into_values().map(|e| e.tx).collect())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            subs.sync_count(&self.subscriber_count);
+            removed
         };
 
         for tx in removed_subscribers {
@@ -2433,6 +2460,7 @@ impl TeamHub {
                     subs.by_session.remove(session_id);
                 }
             }
+            subs.sync_count(&self.subscriber_count);
         }
         for tx in removed_txs {
             let _ = tx.try_send(ServerMsg::SessionGone {
@@ -2472,9 +2500,10 @@ impl TeamHub {
 
     fn is_session_shared_and_live(&self, session_id: &str) -> bool {
         if self
-            .shared_live_ids
+            .shared_sessions
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .shared_live_ids
             .contains(session_id)
         {
             return true;
@@ -2603,7 +2632,7 @@ impl TeamHub {
         (None, self.display_name())
     }
 
-    fn check_local_target_readiness(
+    async fn check_local_target_readiness(
         &self,
         session: &SessionRecord,
         waiting_after_wake: bool,
@@ -2625,7 +2654,7 @@ impl TeamHub {
 
         let (raw, _) = self
             .sessions
-            .get_scrollback_tail_with_pos(&session.id, MAX_READ_SCROLLBACK_BYTES);
+            .get_scrollback_tail_with_pos(&session.id, ACTIVITY_SCROLLBACK_BYTES);
         let (cols, rows) = self
             .sessions
             .pty_size(&session.id)
@@ -2644,42 +2673,39 @@ impl TeamHub {
             return TargetReadiness::Ready;
         }
 
-        let activity = detect_screen_activity(kind, &raw, cols, rows);
-        if activity == Some(AgentActivity::Blocked) {
-            return TargetReadiness::Wait(
-                "Target session is blocked on a confirmation prompt".to_string(),
-            );
-        }
+        let status = session.status;
+        tokio::task::spawn_blocking(move || {
+            let title = last_osc_title(&raw);
+            let lines = render_screen_lines(&raw, cols, rows);
+            let activity = detect_activity_from_lines(kind, &title, &lines);
 
-        if waiting_after_wake {
-            if is_agent_ready_for_input(kind, &raw, cols, rows) {
-                return TargetReadiness::Ready;
+            if activity == Some(AgentActivity::Blocked) {
+                return TargetReadiness::Wait(
+                    "Target session is blocked on a confirmation prompt".to_string(),
+                );
             }
-            return TargetReadiness::Wait("Waiting for woken agent prompt".to_string());
-        }
 
-        if kind == AgentKind::Claude && activity.is_none() {
-            return TargetReadiness::Wait("Waiting for Claude prompt".to_string());
-        }
+            if waiting_after_wake {
+                if is_agent_ready_from_screen(kind, activity, &lines) {
+                    return TargetReadiness::Ready;
+                }
+                return TargetReadiness::Wait("Waiting for woken agent prompt".to_string());
+            }
 
-        if session.status == SessionStatus::Blocked && activity != Some(AgentActivity::Idle) {
-            return TargetReadiness::Wait(
-                "Target session is waiting on user confirmation".to_string(),
-            );
-        }
+            if kind == AgentKind::Claude && activity.is_none() {
+                return TargetReadiness::Wait("Waiting for Claude prompt".to_string());
+            }
 
-        TargetReadiness::Ready
-    }
+            if status == SessionStatus::Blocked && activity != Some(AgentActivity::Idle) {
+                return TargetReadiness::Wait(
+                    "Target session is waiting on user confirmation".to_string(),
+                );
+            }
 
-    fn spawn_local_queue_worker(&self, target_id: &str) -> bool {
-        let Some(hub) = self.self_weak.upgrade() else {
-            return false;
-        };
-        let target = target_id.to_string();
-        spawn_on_runtime(async move {
-            hub.drain_local_queue(target).await;
-        });
-        true
+            TargetReadiness::Ready
+        })
+        .await
+        .unwrap_or_else(|_| TargetReadiness::Wait("Readiness check interrupted".to_string()))
     }
 
     async fn drain_local_queue(self: Arc<Self>, target_id: String) {
@@ -2737,7 +2763,7 @@ impl TeamHub {
 
             let outcome: Option<Result<(), String>> = match session {
                 None => Some(Err("Target session no longer exists".to_string())),
-                Some(s) => match self.check_local_target_readiness(&s, waiting_after_wake) {
+                Some(s) => match self.check_local_target_readiness(&s, waiting_after_wake).await {
                     TargetReadiness::Ready => {
                         let kind = s.active_agent.unwrap_or(s.agent_kind);
                         Some(self.write_prompt_to_pty(&target_id, kind, &payload).await)
@@ -2874,7 +2900,7 @@ impl TeamHub {
         if !woke_up
             && !queue_has_pending
             && matches!(
-                self.check_local_target_readiness(&active_target, false),
+                self.check_local_target_readiness(&active_target, false).await,
                 TargetReadiness::Ready
             )
         {
@@ -2960,15 +2986,21 @@ impl TeamHub {
             false,
         );
 
-        if should_spawn && !self.spawn_local_queue_worker(&active_target.id) {
-            let popped = {
-                let mut queues = self.local_queues.lock().unwrap_or_else(|e| e.into_inner());
-                queues.remove(&active_target.id)
+        if should_spawn {
+            let Some(hub) = self.self_weak.upgrade() else {
+                let popped = {
+                    let mut queues = self.local_queues.lock().unwrap_or_else(|e| e.into_inner());
+                    queues.remove(&active_target.id)
+                };
+                drop(popped);
+                return Err(VeloxError::InvalidInput(
+                    "TeamHub is no longer active".to_string(),
+                ));
             };
-            drop(popped);
-            return Err(VeloxError::InvalidInput(
-                "TeamHub is no longer active".to_string(),
-            ));
+            let target = active_target.id.clone();
+            spawn_on_runtime(async move {
+                hub.drain_local_queue(target).await;
+            });
         }
 
         match tokio::time::timeout(LOCAL_SEND_WAIT_TIMEOUT, done_rx).await {
@@ -3005,139 +3037,202 @@ impl TeamHub {
 
 impl SessionTap for TeamHub {
     fn on_output(&self, session_id: &str, data: &[u8], pos: StreamPos) {
-        // Cheap fast-path: skip lock/encoding completely if no one is subscribed to this session.
-        {
-            let subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
-            if !subs
-                .by_session
-                .get(session_id)
-                .is_some_and(|m| !m.is_empty())
-            {
-                return;
-            }
-        }
-
-        if !self.is_session_shared_and_live(session_id) {
-            self.notify_session_gone(session_id);
+        if self.subscriber_count.load(Ordering::Relaxed) == 0 {
             return;
         }
 
-        let msg = ServerMsg::Output {
-            session_id: session_id.to_string(),
-            generation: pos.generation,
-            end_offset: pos.end_offset,
-            data_b64: BASE64.encode(data),
-        };
-
         let mut subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        if !subs
+            .by_session
+            .get(session_id)
+            .is_some_and(|m| !m.is_empty())
+        {
+            return;
+        }
+
+        // Fast check against cached shared_live_ids; only fall back to list_sessions() if absent.
+        let cached_live = self
+            .shared_sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .shared_live_ids
+            .contains(session_id);
+        if !cached_live {
+            drop(subs);
+            if !self.is_session_shared_and_live(session_id) {
+                self.notify_session_gone(session_id);
+                return;
+            }
+            subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        }
+
         let mut lagged_conns = Vec::new();
         let mut dead_conns = Vec::new();
+        let mut encoded_msg: Option<ServerMsg> = None;
 
         if let Some(map) = subs.by_session.get_mut(session_id) {
+            let mut remaining = map.len();
             for (&conn_id, entry) in map.iter_mut() {
-                match &mut entry.phase {
-                    SubPhase::Buffering(buf) => {
-                        buf.push((pos, msg.clone()));
-                    }
-                    SubPhase::Live {
-                        snap_generation,
-                        snap_end_offset,
-                    } => {
-                        if pos.generation == *snap_generation && pos.end_offset <= *snap_end_offset
-                        {
-                            continue;
-                        }
-                        match entry.tx.try_send(msg.clone()) {
-                            Ok(()) => {}
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                lagged_conns.push(conn_id);
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => {
-                                dead_conns.push(conn_id);
-                            }
-                        }
+                remaining -= 1;
+                if let SubPhase::Live {
+                    snap_generation,
+                    snap_end_offset,
+                } = entry.phase
+                {
+                    if pos.generation == snap_generation && pos.end_offset <= snap_end_offset {
+                        continue;
                     }
                 }
-            }
 
-            for conn_id in &lagged_conns {
-                map.remove(conn_id);
-            }
-            for conn_id in &dead_conns {
-                map.remove(conn_id);
-            }
-            if map.is_empty() {
-                subs.by_session.remove(session_id);
+                let base = encoded_msg.get_or_insert_with(|| ServerMsg::Output {
+                    session_id: session_id.to_string(),
+                    generation: pos.generation,
+                    end_offset: pos.end_offset,
+                    data_b64: BASE64.encode(data),
+                });
+                let msg = if remaining == 0 {
+                    encoded_msg.take().expect("just initialized")
+                } else {
+                    base.clone()
+                };
+
+                match &mut entry.phase {
+                    SubPhase::Buffering(buf) => {
+                        buf.push((pos, msg));
+                    }
+                    SubPhase::Live { .. } => match entry.tx.try_send(msg) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            lagged_conns.push(conn_id);
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            dead_conns.push(conn_id);
+                        }
+                    },
+                }
             }
         }
 
-        for conn_id in lagged_conns {
-            subs.lagged
-                .entry(conn_id)
-                .or_default()
-                .insert(session_id.to_string());
-        }
+        subs.cleanup_session_subscribers(
+            session_id,
+            &lagged_conns,
+            &dead_conns,
+            &self.subscriber_count,
+        );
     }
 
     fn on_resize(&self, session_id: &str, cols: u16, rows: u16) {
-        {
-            let subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
-            if !subs
-                .by_session
-                .get(session_id)
-                .is_some_and(|m| !m.is_empty())
-            {
-                return;
-            }
-        }
-
-        if !self.is_session_shared_and_live(session_id) {
-            self.notify_session_gone(session_id);
+        if self.subscriber_count.load(Ordering::Relaxed) == 0 {
             return;
         }
 
-        let msg = ServerMsg::Resize {
-            session_id: session_id.to_string(),
-            cols,
-            rows,
-        };
-
         let mut subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        if !subs
+            .by_session
+            .get(session_id)
+            .is_some_and(|m| !m.is_empty())
+        {
+            return;
+        }
+
+        let cached_live = self
+            .shared_sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .shared_live_ids
+            .contains(session_id);
+        if !cached_live {
+            drop(subs);
+            if !self.is_session_shared_and_live(session_id) {
+                self.notify_session_gone(session_id);
+                return;
+            }
+            subs = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        }
+
         let mut lagged_conns = Vec::new();
         let mut dead_conns = Vec::new();
+        let mut base_msg: Option<ServerMsg> = None;
 
         if let Some(map) = subs.by_session.get_mut(session_id) {
+            let mut remaining = map.len();
             for (&conn_id, entry) in map.iter_mut() {
+                remaining -= 1;
                 if let SubPhase::Live { .. } = entry.phase {
-                    match entry.tx.try_send(msg.clone()) {
+                    let base = base_msg.get_or_insert_with(|| ServerMsg::Resize {
+                        session_id: session_id.to_string(),
+                        cols,
+                        rows,
+                    });
+                    let msg = if remaining == 0 {
+                        base_msg.take().expect("just initialized")
+                    } else {
+                        base.clone()
+                    };
+                    match entry.tx.try_send(msg) {
                         Ok(()) => {}
                         Err(mpsc::error::TrySendError::Full(_)) => lagged_conns.push(conn_id),
                         Err(mpsc::error::TrySendError::Closed(_)) => dead_conns.push(conn_id),
                     }
                 }
             }
-            for conn_id in &lagged_conns {
-                map.remove(conn_id);
-            }
-            for conn_id in &dead_conns {
-                map.remove(conn_id);
-            }
-            if map.is_empty() {
-                subs.by_session.remove(session_id);
-            }
         }
 
-        for conn_id in lagged_conns {
-            subs.lagged
-                .entry(conn_id)
-                .or_default()
-                .insert(session_id.to_string());
-        }
+        subs.cleanup_session_subscribers(
+            session_id,
+            &lagged_conns,
+            &dead_conns,
+            &self.subscriber_count,
+        );
     }
 }
 
-impl TeamApi for TeamHub {
-    fn snapshot(&self) -> TeamSnapshot {
+impl TeamHub {
+    fn collect_local_sessions(
+        &self,
+        live_only: bool,
+        refresh_summaries_if_disabled: bool,
+    ) -> Vec<LocalSessionInfo> {
+        let records: Vec<SessionRecord> = self
+            .sessions
+            .list_sessions()
+            .into_iter()
+            .filter(|s| {
+                if live_only {
+                    is_live_status(s.status)
+                } else {
+                    s.status != SessionStatus::Exited
+                }
+            })
+            .collect();
+
+        if refresh_summaries_if_disabled && !self.config.read().unwrap_or_else(|e| e.into_inner()).enabled
+        {
+            let live: Vec<&SessionRecord> = records
+                .iter()
+                .filter(|s| is_live_status(s.status))
+                .collect();
+            let to_compute = self.collect_stale_summary_items(&live);
+            if !to_compute.is_empty() {
+                self.store_summary_batch(refresh_summary_batch(to_compute));
+            }
+        }
+
+        let cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
+        records
+            .into_iter()
+            .map(|s| {
+                let summary = cache.get(&s.id).and_then(|e| e.summary.clone());
+                self.session_info_from_record(s, summary)
+            })
+            .collect()
+    }
+
+    fn build_snapshot(
+        &self,
+        local_sessions_override: Option<Vec<LocalSessionInfo>>,
+        refresh_summaries_if_disabled: bool,
+    ) -> TeamSnapshot {
         let cfg = self.config_snapshot();
         let srv = self
             .server_state
@@ -3187,8 +3282,7 @@ impl TeamApi for TeamHub {
                     inbound_remote_fc
                 };
                 let full_control_active =
-                    (st.online || inbound_remote_fc)
-                        && is_mutual_full_control(p.full_control, remote_full_control);
+                    (st.online || inbound_remote_fc) && p.full_control && remote_full_control;
                 if full_control_active {
                     push_fc_peer(p.name.clone());
                 }
@@ -3207,26 +3301,8 @@ impl TeamApi for TeamHub {
             })
             .collect();
 
-        // Always read live local sessions (joined with cached summaries) so newly created or woken
-        // tabs are immediately visible to `team_read_session`, `velox read`, and `team_send_task`.
-        let local_sessions = {
-            let cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
-            let cached_summaries: HashMap<String, Option<String>> = cache
-                .iter()
-                .map(|(id, entry)| (id.clone(), entry.summary.clone()))
-                .collect();
-            drop(cache);
-
-            self.sessions
-                .list_sessions()
-                .into_iter()
-                .filter(|s| is_live_status(s.status))
-                .map(|s| {
-                    let summary = cached_summaries.get(&s.id).cloned().flatten();
-                    self.session_info_from_record(s, summary)
-                })
-                .collect()
-        };
+        let local_sessions = local_sessions_override
+            .unwrap_or_else(|| self.collect_local_sessions(true, refresh_summaries_if_disabled));
 
         let watchers: Vec<String> = conn_snapshot.into_iter().map(|(n, _, _)| n).collect();
 
@@ -3241,6 +3317,28 @@ impl TeamApi for TeamHub {
             watchers,
             full_control_peers,
         }
+    }
+
+    async fn render_session_text_async(&self, session_id: &str, max_lines: u32) -> String {
+        let (bytes, _) = self
+            .sessions
+            .get_scrollback_tail_with_pos(session_id, MAX_READ_SCROLLBACK_BYTES);
+        if bytes.is_empty() {
+            return String::new();
+        }
+        let (cols, rows) = self
+            .sessions
+            .pty_size(session_id)
+            .unwrap_or((DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS));
+        tokio::task::spawn_blocking(move || render_session_text_from_bytes(&bytes, cols, rows, max_lines))
+            .await
+            .unwrap_or_default()
+    }
+}
+
+impl TeamApi for TeamHub {
+    fn snapshot(&self) -> TeamSnapshot {
+        self.build_snapshot(None, true)
     }
 
     fn send_task(&self, req: SendTaskRequest) -> BoxFuture<'_, VeloxResult<TaskTicket>> {
@@ -3365,11 +3463,9 @@ impl TeamApi for TeamHub {
                     if !exists {
                         return Err(VeloxError::SessionNotFound(target.session_id));
                     }
-                    Ok(render_session_text(
-                        self.sessions.as_ref(),
-                        &target.session_id,
-                        lines,
-                    ))
+                    Ok(self
+                        .render_session_text_async(&target.session_id, lines)
+                        .await)
                 }
                 Some(peer_name) => {
                     let client = self.find_peer_client(peer_name).await?;
@@ -3380,22 +3476,7 @@ impl TeamApi for TeamHub {
     }
 
     fn all_local_sessions(&self) -> Vec<LocalSessionInfo> {
-        let cache = self.summary_cache.lock().unwrap_or_else(|e| e.into_inner());
-        let cached_summaries: HashMap<String, Option<String>> = cache
-            .iter()
-            .map(|(id, entry)| (id.clone(), entry.summary.clone()))
-            .collect();
-        drop(cache);
-
-        self.sessions
-            .list_sessions()
-            .into_iter()
-            .filter(|s| s.status != SessionStatus::Exited)
-            .map(|s| {
-                let summary = cached_summaries.get(&s.id).cloned().flatten();
-                self.session_info_from_record(s, summary)
-            })
-            .collect()
+        self.collect_local_sessions(false, true)
     }
 
     fn send_local_message(
@@ -3450,6 +3531,50 @@ where
         handle.spawn(fut);
     } else {
         tauri::async_runtime::spawn(fut);
+    }
+}
+
+fn has_horiz_rule(line: &str) -> bool {
+    line.trim_start()
+        .chars()
+        .take_while(|&c| c == '─' || c == '━')
+        .count()
+        >= 8
+}
+
+fn is_agent_ready_from_screen(
+    kind: AgentKind,
+    activity: Option<AgentActivity>,
+    lines: &[String],
+) -> bool {
+    if activity == Some(AgentActivity::Blocked) {
+        return false;
+    }
+    match kind {
+        AgentKind::Shell => lines.iter().any(|l| !l.trim().is_empty()),
+        AgentKind::Claude => matches!(
+            activity,
+            Some(AgentActivity::Idle | AgentActivity::Working)
+        ),
+        AgentKind::Agy => {
+            let has_rule = lines.iter().any(|l| has_horiz_rule(l));
+            let has_agy_cue = lines.iter().any(|l| {
+                let t = l.trim();
+                t == ">"
+                    || t.starts_with("> ")
+                    || l.contains("Antigravity")
+                    || l.contains("Gemini")
+            });
+            has_rule && has_agy_cue
+        }
+        AgentKind::Codex | AgentKind::OpenCode => lines.iter().any(|l| {
+            let t = l.trim();
+            t.starts_with('›')
+                || t == ">"
+                || t.starts_with("> ")
+                || l.to_ascii_lowercase().contains("ask anything")
+                || has_horiz_rule(l)
+        }),
     }
 }
 
@@ -3531,11 +3656,18 @@ pub fn render_session_text(
     max_lines: u32,
 ) -> String {
     let (bytes, _) = sessions.get_scrollback_tail_with_pos(session_id, MAX_READ_SCROLLBACK_BYTES);
-    let tail = bytes.as_slice();
-
     let (raw_cols, raw_rows) = sessions
         .pty_size(session_id)
         .unwrap_or((DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS));
+    render_session_text_from_bytes(&bytes, raw_cols, raw_rows, max_lines)
+}
+
+fn render_session_text_from_bytes(
+    tail: &[u8],
+    raw_cols: u16,
+    raw_rows: u16,
+    max_lines: u32,
+) -> String {
     let cols = raw_cols.max(10);
     let rows = raw_rows.max(2);
 
@@ -3704,14 +3836,6 @@ mod render_tests {
             scrolled.contains("line-068"),
             "recent scrollback line missing after compaction:\n{scrolled}"
         );
-    }
-
-    #[test]
-    fn mutual_full_control_truth_table_all_four_combinations() {
-        assert!(!is_mutual_full_control(false, false));
-        assert!(!is_mutual_full_control(true, false));
-        assert!(!is_mutual_full_control(false, true));
-        assert!(is_mutual_full_control(true, true));
     }
 
     #[tokio::test]

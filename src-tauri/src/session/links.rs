@@ -370,10 +370,6 @@ pub fn read_agent_link_from(links_dir: &Path, velox_session_id: &str) -> Option<
     Some(record)
 }
 
-pub fn read_agent_link(velox_session_id: &str) -> Option<AgentLinkRecord> {
-    read_agent_link_from(&agent_links_dir(), velox_session_id)
-}
-
 pub fn remove_agent_link_from(links_dir: &Path, velox_session_id: &str) {
     if let Some(path) = agent_link_path_in(links_dir, velox_session_id) {
         let _ = std::fs::remove_file(path);

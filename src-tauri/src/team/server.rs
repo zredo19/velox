@@ -203,7 +203,7 @@ async fn handle_socket(
         full_control: false,
     });
     let _ = tx.try_send(ServerMsg::Sessions {
-        sessions: hub.shared_sessions(),
+        sessions: hub.shared_sessions_for_full_control(false),
     });
 
     let last_activity = Arc::new(Mutex::new(Instant::now()));
@@ -225,16 +225,19 @@ async fn handle_socket(
                     let Some(msg) = maybe_msg else {
                         break;
                     };
-                    if send_server_msg(&mut ws_tx, &msg).await.is_err() {
+                    if feed_server_msg(&mut ws_tx, &msg).await.is_err() {
                         break;
                     }
                     while let Ok(next_msg) = rx.try_recv() {
-                        if send_server_msg(&mut ws_tx, &next_msg).await.is_err() {
+                        if feed_server_msg(&mut ws_tx, &next_msg).await.is_err() {
                             return;
                         }
                     }
+                    if ws_tx.flush().await.is_err() {
+                        break;
+                    }
                     if rx.is_empty() {
-                        hub_writer.flush_lagged_resubscribes(conn_id);
+                        hub_writer.flush_lagged_resubscribes(conn_id).await;
                     }
                 }
                 _ = ping_interval.tick() => {
@@ -303,7 +306,7 @@ async fn handle_socket(
                         hub.handle_client_full_control(conn_id, enabled);
                     }
                     Ok(ClientMsg::Subscribe { session_id }) => {
-                        hub.handle_subscribe(conn_id, &session_id);
+                        hub.handle_subscribe(conn_id, &session_id).await;
                     }
                     Ok(ClientMsg::Unsubscribe { session_id }) => {
                         hub.handle_unsubscribe(conn_id, &session_id);
@@ -333,7 +336,8 @@ async fn handle_socket(
                         session_id,
                         max_lines,
                     }) => {
-                        hub.handle_read_request(conn_id, request_id, session_id, max_lines);
+                        hub.handle_read_request(conn_id, request_id, session_id, max_lines)
+                            .await;
                     }
                     Err(err) => {
                         let _ = tx.try_send(ServerMsg::Error {
@@ -357,7 +361,7 @@ async fn handle_socket(
     let _ = writer_task.await;
 }
 
-async fn send_server_msg(
+async fn feed_server_msg(
     ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     msg: &ServerMsg,
 ) -> Result<(), ()> {
@@ -365,7 +369,7 @@ async fn send_server_msg(
         return Ok(());
     };
     ws_tx
-        .send(Message::Text(payload.into()))
+        .feed(Message::Text(payload.into()))
         .await
         .map_err(|_| ())
 }

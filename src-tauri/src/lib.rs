@@ -106,7 +106,9 @@ pub fn run() {
             setup_state.team.start(handle.clone());
 
             let bootstrap_port = if mcp_enabled { mcp_port } else { 0 };
+            let sessions_for_hooks = Arc::clone(&setup_state.sessions);
             tauri::async_runtime::spawn_blocking(move || {
+                sessions_for_hooks.ensure_hooks_ready();
                 session::bootstrap::bootstrap_local_messaging(bootstrap_port);
             });
 
@@ -146,8 +148,8 @@ pub fn run() {
                 let mut ticks: u64 = 0;
                 // Last display-relevant fingerprints sent: sub-1MB RAM noise and per-tick MCP
                 // countdown drift must not wake the WebView React tree.
-                let mut last_telemetry = serde_json::Value::Null;
-                let mut last_mcp = serde_json::Value::Null;
+                let mut last_telemetry: Option<TelemetryFingerprint> = None;
+                let mut last_mcp: Option<McpFingerprint> = None;
                 loop {
                     ticker.tick().await;
                     ticks = ticks.wrapping_add(1);
@@ -171,15 +173,15 @@ pub fn run() {
                     );
 
                     let tel_fp = telemetry_fingerprint(&sample.telemetry);
-                    if tel_fp != last_telemetry {
+                    if last_telemetry.as_ref() != Some(&tel_fp) {
                         let _ = tick_handle.emit("telemetry-updated", sample.telemetry);
-                        last_telemetry = tel_fp;
+                        last_telemetry = Some(tel_fp);
                     }
 
                     let mcp_fp = mcp_fingerprint(&mcp_snap);
-                    if mcp_fp != last_mcp {
+                    if last_mcp.as_ref() != Some(&mcp_fp) {
                         let _ = tick_handle.emit("mcp-updated", mcp_snap);
-                        last_mcp = mcp_fp;
+                        last_mcp = Some(mcp_fp);
                     }
 
                     // Keep persisted conversation links and shell-promoted profiles fresh off the
@@ -219,48 +221,81 @@ pub fn run() {
     });
 }
 
-fn telemetry_fingerprint(t: &crate::domain::session::SystemTelemetry) -> serde_json::Value {
-    let mut ram_map = serde_json::Map::with_capacity(t.session_ram.len());
-    for (id, mb) in &t.session_ram {
-        ram_map.insert(id.clone(), serde_json::json!(mb.round() as i64));
-    }
-    serde_json::json!({
-        "app": t.app_memory_mb.round() as i64,
-        "sessions": t.sessions_memory_mb.round() as i64,
-        "mcp": t.mcp_memory_mb.round() as i64,
-        "total": t.total_memory_mb.round() as i64,
-        "active": t.active_sessions,
-        "sleeping": t.sleeping_sessions,
-        "ram": ram_map,
-    })
+#[derive(PartialEq, Eq)]
+struct TelemetryFingerprint {
+    app: i64,
+    sessions: i64,
+    mcp: i64,
+    total: i64,
+    active: usize,
+    sleeping: usize,
+    ram: Vec<(String, i64)>,
 }
 
-fn mcp_fingerprint(snap: &crate::domain::session::McpGatewaySnapshot) -> serde_json::Value {
-    let backends: Vec<serde_json::Value> = snap
+fn telemetry_fingerprint(t: &crate::domain::session::SystemTelemetry) -> TelemetryFingerprint {
+    let mut ram: Vec<(String, i64)> = t
+        .session_ram
+        .iter()
+        .map(|(id, mb)| (id.clone(), mb.round() as i64))
+        .collect();
+    ram.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    TelemetryFingerprint {
+        app: t.app_memory_mb.round() as i64,
+        sessions: t.sessions_memory_mb.round() as i64,
+        mcp: t.mcp_memory_mb.round() as i64,
+        total: t.total_memory_mb.round() as i64,
+        active: t.active_sessions,
+        sleeping: t.sleeping_sessions,
+        ram,
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct McpBackendFingerprint {
+    name: String,
+    running: bool,
+    pid: Option<u32>,
+    mb: i64,
+    in_flight: usize,
+    cached: usize,
+    rem_bucket: Option<u64>,
+}
+
+#[derive(PartialEq, Eq)]
+struct McpFingerprint {
+    mode: crate::domain::session::McpGatewayMode,
+    addr: String,
+    total: usize,
+    active: usize,
+    mb: i64,
+    error: Option<String>,
+    backends: Vec<McpBackendFingerprint>,
+}
+
+fn mcp_fingerprint(snap: &crate::domain::session::McpGatewaySnapshot) -> McpFingerprint {
+    let backends = snap
         .backends
         .iter()
-        .map(|b| {
-            serde_json::json!({
-                "name": b.name,
-                "running": b.running,
-                "pid": b.pid,
-                "mb": b.memory_mb.round() as i64,
-                "inFlight": b.in_flight,
-                "cached": b.cached_methods,
-                // Bucket countdown to 10s so idle MCP backends do not wake the UI every tick.
-                "remBucket": b.remaining_idle_ms.map(|ms| ms / 10_000),
-            })
+        .map(|b| McpBackendFingerprint {
+            name: b.name.clone(),
+            running: b.running,
+            pid: b.pid,
+            mb: b.memory_mb.round() as i64,
+            in_flight: b.in_flight,
+            cached: b.cached_methods,
+            // Bucket countdown to 10s so idle MCP backends do not wake the UI every tick.
+            rem_bucket: b.remaining_idle_ms.map(|ms| ms / 10_000),
         })
         .collect();
-    serde_json::json!({
-        "mode": snap.mode,
-        "addr": snap.listen_addr,
-        "total": snap.total_backends,
-        "active": snap.active_backends,
-        "mb": snap.total_memory_mb.round() as i64,
-        "error": snap.error,
-        "backends": backends,
-    })
+    McpFingerprint {
+        mode: snap.mode,
+        addr: snap.listen_addr.clone(),
+        total: snap.total_backends,
+        active: snap.active_backends,
+        mb: snap.total_memory_mb.round() as i64,
+        error: snap.error.clone(),
+        backends,
+    }
 }
 
 #[cfg(windows)]

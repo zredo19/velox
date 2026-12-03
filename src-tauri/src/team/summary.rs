@@ -5,12 +5,54 @@ use crate::domain::agent::AgentKind;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const TAIL_BYTES: usize = 64 * 1024;
 const MAX_SUMMARY_CHARS: usize = 80;
 const MAX_BASH_CMD_CHARS: usize = 50;
 const MAX_AGY_PROMPT_CHARS: usize = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TranscriptFileMeta {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
+pub(crate) struct SummaryBatchItem {
+    pub id: String,
+    pub kind: AgentKind,
+    pub profile: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub cached_path: Option<PathBuf>,
+    pub cached_meta: Option<TranscriptFileMeta>,
+    pub cached_summary: Option<String>,
+}
+
+pub(crate) struct SummaryBatchResult {
+    pub id: String,
+    pub agent_session_id: Option<String>,
+    pub transcript_path: Option<PathBuf>,
+    pub file_meta: Option<TranscriptFileMeta>,
+    pub summary: Option<String>,
+}
+
+fn file_meta(path: &Path) -> Option<TranscriptFileMeta> {
+    let md = std::fs::metadata(path).ok()?;
+    Some(TranscriptFileMeta {
+        len: md.len(),
+        modified: md.modified().ok(),
+    })
+}
+
+fn agy_history_path() -> Option<PathBuf> {
+    Some(
+        dirs::home_dir()?
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("history.jsonl"),
+    )
+}
 
 /// Latest agent action as one short line (max 80 chars), e.g. `Edit src/team/hub.rs`,
 /// `Bash: cargo test`, `winhands: run`, or the first line of the latest assistant text.
@@ -27,14 +69,137 @@ pub fn last_action_summary(
             summarize_claude_transcript(&path)
         }
         AgentKind::Agy => {
-            let path = dirs::home_dir()?
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("history.jsonl");
+            let path = agy_history_path()?;
             summarize_agy_history(&path, session_id)
         }
         AgentKind::Codex | AgentKind::OpenCode | AgentKind::Shell => None,
     }
+}
+
+/// Refreshes summaries for a batch of sessions using cached `(PathBuf, len, mtime)` metadata
+/// and reading AGY `history.jsonl` at most once for the whole batch.
+pub(crate) fn refresh_summary_batch(items: Vec<SummaryBatchItem>) -> Vec<SummaryBatchResult> {
+    refresh_summary_batch_with_agy_path(items, agy_history_path())
+}
+
+fn refresh_summary_batch_with_agy_path(
+    items: Vec<SummaryBatchItem>,
+    agy_path_opt: Option<PathBuf>,
+) -> Vec<SummaryBatchResult> {
+    let mut agy_meta_loaded: Option<(Option<PathBuf>, Option<TranscriptFileMeta>)> = None;
+    let mut agy_tail_loaded: Option<Option<String>> = None;
+
+    items
+        .into_iter()
+        .map(|item| {
+            let sid = item
+                .agent_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            let Some(session_id) = sid else {
+                return SummaryBatchResult {
+                    id: item.id,
+                    agent_session_id: item.agent_session_id,
+                    transcript_path: None,
+                    file_meta: None,
+                    summary: None,
+                };
+            };
+
+            match item.kind {
+                AgentKind::Claude => {
+                    if let Some(cached_path) = item.cached_path {
+                        if let Some(meta) = file_meta(&cached_path) {
+                            let summary = if item.cached_meta.as_ref() == Some(&meta) {
+                                item.cached_summary
+                            } else {
+                                summarize_claude_transcript(&cached_path)
+                            };
+                            return SummaryBatchResult {
+                                id: item.id,
+                                agent_session_id: item.agent_session_id,
+                                transcript_path: Some(cached_path),
+                                file_meta: Some(meta),
+                                summary,
+                            };
+                        }
+                    }
+
+                    if let Some(path) = crate::session::detector::find_claude_transcript(
+                        item.profile.as_deref(),
+                        &session_id,
+                    ) {
+                        let meta = file_meta(&path);
+                        let summary = summarize_claude_transcript(&path);
+                        SummaryBatchResult {
+                            id: item.id,
+                            agent_session_id: item.agent_session_id,
+                            transcript_path: Some(path),
+                            file_meta: meta,
+                            summary,
+                        }
+                    } else {
+                        SummaryBatchResult {
+                            id: item.id,
+                            agent_session_id: item.agent_session_id,
+                            transcript_path: None,
+                            file_meta: None,
+                            summary: None,
+                        }
+                    }
+                }
+                AgentKind::Agy => {
+                    let (agy_path, agy_meta) = agy_meta_loaded.get_or_insert_with(|| {
+                        let meta = agy_path_opt.as_deref().and_then(file_meta);
+                        (agy_path_opt.clone(), meta)
+                    });
+
+                    let Some(path) = agy_path.as_ref() else {
+                        return SummaryBatchResult {
+                            id: item.id,
+                            agent_session_id: item.agent_session_id,
+                            transcript_path: None,
+                            file_meta: None,
+                            summary: None,
+                        };
+                    };
+
+                    if agy_meta.is_some() && &item.cached_meta == agy_meta {
+                        return SummaryBatchResult {
+                            id: item.id,
+                            agent_session_id: item.agent_session_id,
+                            transcript_path: Some(path.clone()),
+                            file_meta: agy_meta.clone(),
+                            summary: item.cached_summary,
+                        };
+                    }
+
+                    let tail = agy_tail_loaded
+                        .get_or_insert_with(|| read_tail_utf8(path, TAIL_BYTES))
+                        .as_deref();
+                    let summary = tail.and_then(|t| summarize_agy_history_from_tail(t, &session_id));
+
+                    SummaryBatchResult {
+                        id: item.id,
+                        agent_session_id: item.agent_session_id,
+                        transcript_path: Some(path.clone()),
+                        file_meta: agy_meta.clone(),
+                        summary,
+                    }
+                }
+                AgentKind::Codex | AgentKind::OpenCode | AgentKind::Shell => SummaryBatchResult {
+                    id: item.id,
+                    agent_session_id: item.agent_session_id,
+                    transcript_path: None,
+                    file_meta: None,
+                    summary: None,
+                },
+            }
+        })
+        .collect()
 }
 
 /// Read at most the last `max_bytes` bytes of `path` as lossy UTF-8, dropping any leading
@@ -227,7 +392,7 @@ pub fn summarize_claude_transcript(path: &Path) -> Option<String> {
     let tail = read_tail_utf8(path, TAIL_BYTES)?;
     for line in tail.lines().rev() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || !trimmed.contains("assistant") {
             continue;
         }
         let Ok(entry) = serde_json::from_str::<Value>(trimmed) else {
@@ -240,12 +405,10 @@ pub fn summarize_claude_transcript(path: &Path) -> Option<String> {
     None
 }
 
-/// Summarize the newest prompt for `agent_session_id` from the tail of an AGY `history.jsonl`.
-pub fn summarize_agy_history(path: &Path, agent_session_id: &str) -> Option<String> {
-    let tail = read_tail_utf8(path, TAIL_BYTES)?;
+fn summarize_agy_history_from_tail(tail: &str, agent_session_id: &str) -> Option<String> {
     for line in tail.lines().rev() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || !trimmed.contains(agent_session_id) {
             continue;
         }
         let Ok(entry) = serde_json::from_str::<Value>(trimmed) else {
@@ -266,6 +429,12 @@ pub fn summarize_agy_history(path: &Path, agent_session_id: &str) -> Option<Stri
         }
     }
     None
+}
+
+/// Summarize the newest prompt for `agent_session_id` from the tail of an AGY `history.jsonl`.
+pub fn summarize_agy_history(path: &Path, agent_session_id: &str) -> Option<String> {
+    let tail = read_tail_utf8(path, TAIL_BYTES)?;
+    summarize_agy_history_from_tail(&tail, agent_session_id)
 }
 
 #[cfg(test)]
@@ -419,5 +588,45 @@ mod tests {
         assert_eq!(last_action_summary(AgentKind::Codex, None, Some("123")), None);
         assert_eq!(last_action_summary(AgentKind::Claude, None, None), None);
         assert_eq!(last_action_summary(AgentKind::Claude, None, Some("   ")), None);
+    }
+
+    #[test]
+    fn batch_summary_reuses_cached_meta_and_reads_agy_history_for_multiple_tabs() {
+        let fixture = [
+            r#"{"display":"first prompt","timestamp":1,"conversationId":"conv-a"}"#,
+            r#"{"display":"second prompt","timestamp":2,"conversationId":"conv-b"}"#,
+        ]
+        .join("\n");
+        let path = temp_jsonl("history.jsonl", &fixture);
+        let meta = file_meta(&path).expect("meta");
+
+        let results = refresh_summary_batch_with_agy_path(
+            vec![
+                SummaryBatchItem {
+                    id: "tab-a".into(),
+                    kind: AgentKind::Agy,
+                    profile: None,
+                    agent_session_id: Some("conv-a".into()),
+                    cached_path: None,
+                    cached_meta: None,
+                    cached_summary: None,
+                },
+                SummaryBatchItem {
+                    id: "tab-b".into(),
+                    kind: AgentKind::Agy,
+                    profile: None,
+                    agent_session_id: Some("conv-b".into()),
+                    cached_path: Some(path.clone()),
+                    cached_meta: Some(meta.clone()),
+                    cached_summary: Some("Prompt: cached-b".into()),
+                },
+            ],
+            Some(path.clone()),
+        );
+        cleanup_temp_file(&path);
+
+        assert_eq!(results[0].summary.as_deref(), Some("Prompt: first prompt"));
+        assert_eq!(results[1].summary.as_deref(), Some("Prompt: cached-b"));
+        assert_eq!(results[0].file_meta.as_ref(), Some(&meta));
     }
 }

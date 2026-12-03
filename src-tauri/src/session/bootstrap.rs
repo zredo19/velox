@@ -5,7 +5,6 @@
 //!   global rules files for CLIs without `--append-system-prompt` (Antigravity CLI, Codex, OpenCode).
 
 use crate::domain::agent::claude_profile_names;
-pub use crate::domain::agent::prepend_path_env;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -537,6 +536,7 @@ switch ($cmd.ToLowerInvariant()) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::agent::prepend_path_env;
 
     #[test]
     fn prepend_path_env_puts_bin_dir_first_without_duplicating() {

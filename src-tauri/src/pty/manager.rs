@@ -9,8 +9,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const WRITER_QUEUE_CAPACITY: usize = 1024;
+const COALESCE_WINDOW: Duration = Duration::from_millis(5);
+const QUIET_GAP: Duration = Duration::from_millis(12);
+const MAX_COALESCE_BYTES: usize = 64 * 1024;
 
 /// Position of an output chunk in a PTY's byte stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,8 +37,33 @@ struct SessionData {
     scrollback: Arc<Mutex<RingScrollback>>,
     generation: u64,
     job: Option<ProcessJobObject>,
-    pid: Option<u32>,
     alive: Arc<AtomicBool>,
+}
+
+fn flush_coalesced(
+    pending: &mut Vec<u8>,
+    scrollback: &Mutex<RingScrollback>,
+    on_output: &OutputCallback,
+    session_id: &str,
+    generation: u64,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let end_offset = {
+        let mut sb = scrollback.lock().unwrap_or_else(|e| e.into_inner());
+        sb.push(pending);
+        sb.total()
+    };
+    on_output(
+        session_id,
+        pending,
+        StreamPos {
+            generation,
+            end_offset,
+        },
+    );
+    pending.clear();
 }
 
 fn teardown_session(session_id: &str, mut session: SessionData) {
@@ -153,43 +182,111 @@ impl PtyManager {
         let scrollback_clone = scrollback.clone();
         let on_output_clone = on_output.clone();
 
-        // Spawn dedicated OS reader thread
+        // Spawn dedicated OS pipe reader + coalescing emitter thread:
+        // bursts coalesce up to 5 ms or 64 KiB before base64 + IPC emission, while interactive
+        // output after a >=12 ms quiet gap flushes immediately with 0 ms added latency.
         let mut reader = pair.master.try_clone_reader().map_err(|e| {
             crate::domain::error::VeloxError::Pty(format!("try_clone_reader failed: {e}"))
         })?;
 
-        let reader_handle = thread::Builder::new()
-            .name(format!("pty-reader-{}", session_id))
+        let (chunk_tx, chunk_rx) = mpsc::sync_channel::<Vec<u8>>(32);
+        let session_id_pipe = session_id_reader.clone();
+        let pipe_handle = thread::Builder::new()
+            .name(format!("pty-pipe-{}", session_id))
             .spawn(move || {
                 // 64 KiB: a burst of agent output arrives in a few large chunks instead of many
                 // 8 KiB ones, and every chunk costs an IPC event + base64 + JS dispatch.
-                let mut buf = vec![0u8; 64 * 1024];
+                let mut buf = vec![0u8; MAX_COALESCE_BYTES];
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break, // EOF
                         Ok(n) => {
-                            let data = &buf[..n];
-                            let end_offset = {
-                                let mut sb =
-                                    scrollback_clone.lock().unwrap_or_else(|e| e.into_inner());
-                                sb.push(data);
-                                sb.total()
-                            };
-                            on_output_clone(
-                                &session_id_reader,
-                                data,
-                                StreamPos {
-                                    generation,
-                                    end_offset,
-                                },
-                            );
+                            if chunk_tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
                         }
                         Err(e) => {
-                            tracing::warn!(session_id = %session_id_reader, %e, "PTY read error");
+                            tracing::warn!(session_id = %session_id_pipe, %e, "PTY read error");
                             break;
                         }
                     }
                 }
+            })
+            .map_err(|e| {
+                crate::domain::error::VeloxError::Pty(format!("spawn pipe reader failed: {e}"))
+            })?;
+
+        let reader_handle = thread::Builder::new()
+            .name(format!("pty-reader-{}", session_id))
+            .spawn(move || {
+                let mut pending = Vec::with_capacity(MAX_COALESCE_BYTES);
+                let mut last_chunk_at: Option<Instant> = None;
+                let mut burst_start: Option<Instant> = None;
+
+                loop {
+                    if pending.is_empty() {
+                        let Ok(chunk) = chunk_rx.recv() else {
+                            break;
+                        };
+                        let now = Instant::now();
+                        let quiet = last_chunk_at.is_none_or(|t| now.duration_since(t) >= QUIET_GAP);
+                        last_chunk_at = Some(now);
+                        pending.extend_from_slice(&chunk);
+                        if quiet || pending.len() >= MAX_COALESCE_BYTES {
+                            flush_coalesced(
+                                &mut pending,
+                                &scrollback_clone,
+                                &on_output_clone,
+                                &session_id_reader,
+                                generation,
+                            );
+                        } else {
+                            burst_start = Some(now);
+                        }
+                    } else {
+                        let start = burst_start.unwrap_or_else(Instant::now);
+                        let remaining = COALESCE_WINDOW.saturating_sub(start.elapsed());
+                        match chunk_rx.recv_timeout(remaining) {
+                            Ok(chunk) => {
+                                last_chunk_at = Some(Instant::now());
+                                pending.extend_from_slice(&chunk);
+                                if pending.len() >= MAX_COALESCE_BYTES
+                                    || start.elapsed() >= COALESCE_WINDOW
+                                {
+                                    flush_coalesced(
+                                        &mut pending,
+                                        &scrollback_clone,
+                                        &on_output_clone,
+                                        &session_id_reader,
+                                        generation,
+                                    );
+                                    burst_start = None;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                flush_coalesced(
+                                    &mut pending,
+                                    &scrollback_clone,
+                                    &on_output_clone,
+                                    &session_id_reader,
+                                    generation,
+                                );
+                                burst_start = None;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                flush_coalesced(
+                                    &mut pending,
+                                    &scrollback_clone,
+                                    &on_output_clone,
+                                    &session_id_reader,
+                                    generation,
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = pipe_handle.join();
             })
             .map_err(|e| {
                 crate::domain::error::VeloxError::Pty(format!("spawn reader thread failed: {e}"))
@@ -233,7 +330,6 @@ impl PtyManager {
             scrollback,
             generation,
             job,
-            pid: Some(pid),
             alive: alive.clone(),
         };
 
@@ -398,6 +494,14 @@ impl PtyManager {
         }
     }
 
+    fn scrollback_handle(&self, session_id: &str) -> Option<(Arc<Mutex<RingScrollback>>, u64)> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .map(|s| (Arc::clone(&s.scrollback), s.generation))
+    }
+
     /// Returns at most the newest `max_bytes` of scrollback plus the stream position it covers,
     /// avoiding copying multi-megabyte scrollback buffers when only the tail is needed.
     pub fn get_scrollback_tail_with_pos(
@@ -405,77 +509,57 @@ impl PtyManager {
         session_id: &str,
         max_bytes: usize,
     ) -> (Vec<u8>, StreamPos) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .map(|s| {
-                let sb = s.scrollback.lock().unwrap_or_else(|e| e.into_inner());
-                (
-                    sb.snapshot_tail(max_bytes),
-                    StreamPos {
-                        generation: s.generation,
-                        end_offset: sb.total(),
-                    },
-                )
-            })
-            .unwrap_or((
+        let Some((scrollback, generation)) = self.scrollback_handle(session_id) else {
+            return (
                 Vec::new(),
                 StreamPos {
                     generation: 0,
                     end_offset: 0,
                 },
-            ))
+            );
+        };
+        let sb = scrollback.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            sb.snapshot_tail(max_bytes),
+            StreamPos {
+                generation,
+                end_offset: sb.total(),
+            },
+        )
     }
 
     /// Returns the scrollback buffer plus the stream position it covers, read atomically so the
     /// frontend can merge it with live output without gaps or duplicates.
     pub fn get_scrollback_with_pos(&self, session_id: &str) -> (Vec<u8>, StreamPos) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .map(|s| {
-                let sb = s.scrollback.lock().unwrap_or_else(|e| e.into_inner());
-                (
-                    sb.snapshot(),
-                    StreamPos {
-                        generation: s.generation,
-                        end_offset: sb.total(),
-                    },
-                )
-            })
-            .unwrap_or((
+        let Some((scrollback, generation)) = self.scrollback_handle(session_id) else {
+            return (
                 Vec::new(),
                 StreamPos {
                     generation: 0,
                     end_offset: 0,
                 },
-            ))
+            );
+        };
+        let sb = scrollback.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            sb.snapshot(),
+            StreamPos {
+                generation,
+                end_offset: sb.total(),
+            },
+        )
     }
 
     /// Returns the scrollback buffer for a session.
     pub fn get_scrollback(&self, session_id: &str) -> Vec<u8> {
-        self.sessions
+        let Some((scrollback, _)) = self.scrollback_handle(session_id) else {
+            return Vec::new();
+        };
+        let bytes = scrollback
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .map(|s| {
-                s.scrollback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .snapshot()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Returns the PID of a session if it exists.
-    pub fn get_pid(&self, session_id: &str) -> Option<u32> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .and_then(|s| s.pid)
+            .snapshot();
+        bytes
     }
 
     /// Returns true if the session is alive.
@@ -497,7 +581,6 @@ mod tests {
     fn pty_manager_new_creates_empty_manager() {
         let manager = PtyManager::new(1024);
         assert!(!manager.is_alive("nonexistent"));
-        assert_eq!(manager.get_pid("nonexistent"), None);
         assert_eq!(manager.get_scrollback("nonexistent"), Vec::<u8>::new());
     }
 

@@ -2,12 +2,18 @@ use crate::domain::config::velox_config_dir;
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{SessionRecord, SessionStatus};
 use chrono::Utc;
+use std::collections::HashMap;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-static STORE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+struct SavedSnapshot {
+    main_bytes: Vec<u8>,
+    bak_bytes: Option<Vec<u8>>,
+}
+
+static STORE_WRITE_LOCK: Mutex<Option<HashMap<PathBuf, SavedSnapshot>>> = Mutex::new(None);
 static NEXT_STORE_TMP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Path to persisted Velox sessions (`%APPDATA%/velox/sessions.json`).
@@ -221,10 +227,8 @@ pub fn save_sessions(sessions: &[SessionRecord]) -> VeloxResult<()> {
 /// Atomically persist sessions to an explicit path via `sync_all` + rename, keeping
 /// `<path>.bak` updated with the last known good snapshot.
 pub fn save_sessions_to(path: &Path, sessions: &[SessionRecord]) -> VeloxResult<()> {
-    let _write_guard = STORE_WRITE_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut lock_guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = lock_guard.get_or_insert_with(HashMap::new);
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -232,23 +236,75 @@ pub fn save_sessions_to(path: &Path, sessions: &[SessionRecord]) -> VeloxResult<
 
     let content = serde_json::to_vec_pretty(sessions)?;
     let bak = sessions_backup_path(path);
+    let path_exists = path.is_file();
+    let bak_exists = bak.is_file();
 
+    if path_exists {
+        if let Some(prev) = cache.get_mut(path) {
+            if prev.main_bytes == content {
+                if bak_exists && prev.bak_bytes.as_deref() == Some(content.as_slice()) {
+                    return Ok(());
+                }
+                if let Err(err) = write_synced_atomic(&bak, &content) {
+                    tracing::warn!(bak = %bak.display(), %err, "Failed to update sessions.json.bak");
+                } else {
+                    prev.bak_bytes = Some(content);
+                }
+                return Ok(());
+            }
+
+            let mut new_bak_bytes = prev.bak_bytes.clone();
+            if !bak_exists || prev.bak_bytes.as_deref() != Some(prev.main_bytes.as_slice()) {
+                if let Err(err) = write_synced_atomic(&bak, &prev.main_bytes) {
+                    tracing::warn!(bak = %bak.display(), %err, "Failed to update sessions.json.bak");
+                } else {
+                    new_bak_bytes = Some(prev.main_bytes.clone());
+                }
+            }
+            write_synced_atomic(path, &content)?;
+            prev.main_bytes = content;
+            prev.bak_bytes = new_bak_bytes;
+            return Ok(());
+        }
+    } else {
+        cache.remove(path);
+    }
+
+    let mut bak_bytes = None;
+    let mut skip_main_write = false;
     // Keep `.bak` pointing at the previous valid on-disk snapshot before replacing `path`.
-    if path.is_file() {
+    if path_exists {
         if let Ok(existing_raw) = std::fs::read(path) {
             if serde_json::from_slice::<Vec<SessionRecord>>(&existing_raw).is_ok() {
+                if existing_raw == content {
+                    skip_main_write = true;
+                }
                 if let Err(err) = write_synced_atomic(&bak, &existing_raw) {
                     tracing::warn!(bak = %bak.display(), %err, "Failed to update sessions.json.bak");
+                } else {
+                    bak_bytes = Some(existing_raw);
                 }
             }
         }
-    } else if !bak.is_file() && !sessions.is_empty() {
+    } else if !bak_exists && !sessions.is_empty() {
         if let Err(err) = write_synced_atomic(&bak, &content) {
             tracing::warn!(bak = %bak.display(), %err, "Failed to seed initial sessions.json.bak");
+        } else {
+            bak_bytes = Some(content.clone());
         }
     }
 
-    write_synced_atomic(path, &content)
+    if !skip_main_write {
+        write_synced_atomic(path, &content)?;
+    }
+    cache.insert(
+        path.to_path_buf(),
+        SavedSnapshot {
+            main_bytes: content,
+            bak_bytes,
+        },
+    );
+    Ok(())
 }
 
 #[cfg(test)]
