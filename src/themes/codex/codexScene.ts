@@ -3,18 +3,21 @@ import { bayer } from "../shared/dither";
 import {
   BLOCK,
   CELL,
+  cellShimmerHash,
   createGlyphAtlas,
-  shimmerGlyphAtTick,
+  shimmerGlyphFromHash,
   shimmerTick,
   type GlyphAtlas,
 } from "../shared/glyphs";
 import { createSpriteScene, type Emblem, type Mascot } from "../shared/scene";
-import type { Scene } from "../types";
+import type { ColorMode, Scene } from "../types";
 import { OPENAI_BLOSSOM_PATH } from "./logo";
 
 /* Iconic OpenAI emerald-mint shades for the sampled Blossom emblem. */
-const SHADES = ["#B6FCE0", "#5CF0B8", "#19C37D", "#12915D", "#0B5F3E"] as const;
-const GLYPH_INK = "rgba(7, 20, 15, 0.56)";
+const DARK_SHADES = ["#B6FCE0", "#5CF0B8", "#19C37D", "#12915D", "#0B5F3E"] as const;
+const LIGHT_SHADES = ["#98E8C8", "#6BD8AE", "#3FC291", "#20A674", "#10885B"] as const;
+const DARK_GLYPH_INK = "rgba(7, 20, 15, 0.56)";
+const LIGHT_GLYPH_INK = "rgba(244, 255, 250, 0.56)";
 
 const BLOSSOM_ALPHA = 0.9;
 const SWEEP_SPEED = 1.5;
@@ -27,8 +30,10 @@ interface BlossomCell {
   dx: number;
   dy: number;
   dist: number;
-  angle: number;
+  cosA: number;
+  sinA: number;
   dither: number;
+  hash: number;
 }
 
 /** Sample the real official OpenAI Blossom SVG Path2D into grid cells once per resize. */
@@ -46,28 +51,37 @@ function sampleBlossomCells(radius: number): BlossomCell[] {
       const dx = (col - count / 2) * CELL;
       const dy = (row - count / 2) * CELL;
       const dist = Math.hypot(dx, dy) / (radius * SIZE * 0.52);
+      const angle = Math.atan2(dy, dx);
       cells.push({
         dx,
         dy,
         dist: Math.min(1, dist),
-        angle: Math.atan2(dy, dx),
+        cosA: Math.cos(angle),
+        sinA: Math.sin(angle),
         dither: bayer(col, row) - 0.5,
+        hash: cellShimmerHash(Math.round(dx / CELL), Math.round(dy / CELL)),
       });
     }
   }
   return cells;
 }
 
-function createBlossomEmblem(): Emblem {
+function createBlossomEmblem(mode: ColorMode): Emblem {
+  const shades = mode === "light" ? LIGHT_SHADES : DARK_SHADES;
+  const glyphInk = mode === "light" ? LIGHT_GLYPH_INK : DARK_GLYPH_INK;
   let cells: BlossomCell[] = [];
+  let sampledRadius = Number.NaN;
   let atlas: GlyphAtlas | null = null;
   let atlasDpr = 0;
 
   return {
     prepare(nextRadius, dpr) {
-      cells = sampleBlossomCells(nextRadius);
+      if (sampledRadius !== nextRadius) {
+        sampledRadius = nextRadius;
+        cells = sampleBlossomCells(nextRadius);
+      }
       if (!atlas || atlasDpr !== dpr) {
-        atlas = createGlyphAtlas(dpr, GLYPH_INK, SHADES);
+        atlas = createGlyphAtlas(dpr, glyphInk, shades);
         atlasDpr = dpr;
       }
     },
@@ -82,6 +96,9 @@ function createBlossomEmblem(): Emblem {
       const turn = (t / TURN_SECONDS) * Math.PI * 2;
       const cosT = Math.cos(turn);
       const sinT = Math.sin(turn);
+      const cosDelta = Math.cos(turn - sweep);
+      const sinDelta = Math.sin(turn - sweep);
+      const shadesLen = shades.length;
       const x0 = Math.round(centreX);
       const y0 = Math.round(centreY);
 
@@ -89,10 +106,10 @@ function createBlossomEmblem(): Emblem {
         // Gentle orbital turn around the blossom centre
         const rx = cell.dx * cosT - cell.dy * sinT;
         const ry = cell.dx * sinT + cell.dy * cosT;
-        const light = Math.cos(cell.angle + turn - sweep);
+        const light = cell.cosA * cosDelta - cell.sinA * sinDelta;
         const k = 0.25 + cell.dist * 0.45 + cell.dither * 0.16 - light * 0.26;
-        const shade = Math.min(SHADES.length - 1, Math.max(0, Math.floor(k * SHADES.length)));
-        const glyph = shimmerGlyphAtTick(Math.round(cell.dx / CELL), Math.round(cell.dy / CELL), tick);
+        const shade = Math.min(shadesLen - 1, Math.max(0, Math.floor(k * shadesLen)));
+        const glyph = shimmerGlyphFromHash(cell.hash, tick);
         ctx.drawImage(
           canvas,
           glyph * tile,
@@ -155,7 +172,28 @@ const codexMascot: Mascot = {
   },
 };
 
-export function createCodexScene(): Scene {
+export function createCodexScene(mode: ColorMode = "dark"): Scene {
+  if (mode === "light") {
+    return createSpriteScene({
+      seed: 71,
+      haloColor: "rgba(42, 186, 130, 0.28)",
+      cloudLow: "rgba(56, 178, 128, 0.08)",
+      cloudHigh: "rgba(26, 158, 108, 0.13)",
+      glow: "rgba(32, 178, 122, 0.18)",
+      secondaryGlow: "rgba(104, 212, 168, 0.16)",
+      starOpacityScale: 0,
+      ambientAlphaMax: 0.22,
+      ambientPixelsOnly: true,
+      ambientColors: ["#10B981", "#34D399", "#14B8A6"],
+      ambientGlyphs: ["{", "}", "<", ">", "/", "+", ":", ";"],
+      sparkColors: ["#10B981", "#34D399", "#059669"],
+      sparkAlpha: 0.52,
+      emblemAlpha: 0.72,
+      mascotAlpha: 0.88,
+      createEmblem: () => createBlossomEmblem("light"),
+      mascot: codexMascot,
+    });
+  }
   return createSpriteScene({
     seed: 71,
     haloColor: "rgba(25, 195, 125, 0.36)",
@@ -166,7 +204,7 @@ export function createCodexScene(): Scene {
     ambientGlyphs: ["{", "}", "<", ">", "/", "+", ":", ";"],
     sparkColors: ["#86F0C5", "#19C37D", "#5CF0B8"],
     emblemAlpha: BLOSSOM_ALPHA,
-    createEmblem: createBlossomEmblem,
+    createEmblem: () => createBlossomEmblem("dark"),
     mascot: codexMascot,
   });
 }

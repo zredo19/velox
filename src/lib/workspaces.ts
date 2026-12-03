@@ -39,17 +39,70 @@ export function findMatchingWorkspace(
   sessionCwd: string,
   workspaces: WorkspaceConfig[],
 ): WorkspaceConfig | null {
+  const cwd = normalizeWorkspacePath(sessionCwd);
+  if (!cwd) return null;
+  return findMatchingNormalizedWorkspace(cwd, prepareWorkspaces(workspaces));
+}
+
+interface NormalizedWorkspace {
+  workspace: WorkspaceConfig;
+  normPath: string;
+  prefix: string;
+  len: number;
+}
+
+function prepareWorkspaces(workspaces: WorkspaceConfig[]): NormalizedWorkspace[] {
+  const prepared: NormalizedWorkspace[] = [];
+  for (const workspace of workspaces) {
+    const normPath = normalizeWorkspacePath(workspace.path);
+    if (!normPath) continue;
+    prepared.push({
+      workspace,
+      normPath,
+      prefix: normPath === "/" ? "/" : `${normPath}/`,
+      len: normPath.length,
+    });
+  }
+  return prepared;
+}
+
+function findMatchingNormalizedWorkspace(
+  normCwd: string,
+  prepared: NormalizedWorkspace[],
+): WorkspaceConfig | null {
+  if (!normCwd) return null;
   let best: WorkspaceConfig | null = null;
   let bestLen = -1;
-  for (const ws of workspaces) {
-    if (!isPathInsideWorkspace(sessionCwd, ws.path)) continue;
-    const len = normalizeWorkspacePath(ws.path).length;
-    if (len > bestLen) {
-      best = ws;
-      bestLen = len;
+  for (const ws of prepared) {
+    if (normCwd !== ws.normPath && !normCwd.startsWith(ws.prefix)) continue;
+    if (ws.len > bestLen) {
+      best = ws.workspace;
+      bestLen = ws.len;
     }
   }
   return best;
+}
+
+function partitionSessions(list: SessionRecord[]): {
+  sessions: SessionRecord[];
+  awake: SessionRecord[];
+  sleeping: SessionRecord[];
+  exited: SessionRecord[];
+} {
+  const awake: SessionRecord[] = [];
+  const sleeping: SessionRecord[] = [];
+  const exited: SessionRecord[] = [];
+  for (const s of list) {
+    if (s.status === "sleeping") sleeping.push(s);
+    else if (s.status === "exited") exited.push(s);
+    else awake.push(s);
+  }
+  return {
+    sessions: [...awake, ...sleeping, ...exited],
+    awake,
+    sleeping,
+    exited,
+  };
 }
 
 /**
@@ -87,6 +140,7 @@ export function groupSessionsByWorkspace(
   workspaceGroups: WorkspaceSessionGroup[];
   ungrouped: SessionRecord[];
 } {
+  const prepared = prepareWorkspaces(workspaces);
   const byWsId = new Map<string, SessionRecord[]>();
   for (const ws of workspaces) {
     byWsId.set(ws.id, []);
@@ -94,7 +148,10 @@ export function groupSessionsByWorkspace(
   const ungrouped: SessionRecord[] = [];
 
   for (const session of sessions) {
-    const match = findMatchingWorkspace(session.cwd, workspaces);
+    const match = findMatchingNormalizedWorkspace(
+      normalizeWorkspacePath(session.cwd),
+      prepared,
+    );
     if (match) {
       byWsId.get(match.id)?.push(session);
     } else {
@@ -102,24 +159,10 @@ export function groupSessionsByWorkspace(
     }
   }
 
-  const workspaceGroups: WorkspaceSessionGroup[] = workspaces.map((workspace) => {
-    const list = byWsId.get(workspace.id) ?? [];
-    const awake: SessionRecord[] = [];
-    const sleeping: SessionRecord[] = [];
-    const exited: SessionRecord[] = [];
-    for (const s of list) {
-      if (s.status === "sleeping") sleeping.push(s);
-      else if (s.status === "exited") exited.push(s);
-      else awake.push(s);
-    }
-    return {
-      workspace,
-      sessions: [...awake, ...sleeping, ...exited],
-      awake,
-      sleeping,
-      exited,
-    };
-  });
+  const workspaceGroups: WorkspaceSessionGroup[] = workspaces.map((workspace) => ({
+    workspace,
+    ...partitionSessions(byWsId.get(workspace.id) ?? []),
+  }));
 
   return { workspaceGroups, ungrouped };
 }
@@ -132,20 +175,8 @@ export function getOrderedVisibleSessions(
   sessions: SessionRecord[],
   workspaces: WorkspaceConfig[],
 ): SessionRecord[] {
-  const partition = (list: SessionRecord[]) => {
-    const awake: SessionRecord[] = [];
-    const sleeping: SessionRecord[] = [];
-    const exited: SessionRecord[] = [];
-    for (const s of list) {
-      if (s.status === "sleeping") sleeping.push(s);
-      else if (s.status === "exited") exited.push(s);
-      else awake.push(s);
-    }
-    return [...awake, ...sleeping, ...exited];
-  };
-
   if (workspaces.length === 0) {
-    return partition(sessions);
+    return partitionSessions(sessions).sessions;
   }
 
   const { workspaceGroups, ungrouped } = groupSessionsByWorkspace(sessions, workspaces);
@@ -153,7 +184,7 @@ export function getOrderedVisibleSessions(
   for (const group of workspaceGroups) {
     ordered.push(...group.sessions);
   }
-  ordered.push(...partition(ungrouped));
+  ordered.push(...partitionSessions(ungrouped).sessions);
   return ordered;
 }
 

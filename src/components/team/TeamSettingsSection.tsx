@@ -178,12 +178,12 @@ export function TeamSettingsSection({
   };
 
   return (
-    <section className="space-y-3.5 pt-4 border-t border-white/[0.07]">
+    <section className="space-y-3.5 pt-4 border-t border-[var(--velox-border-subtle)]">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[12.5px] font-medium text-[#E6EAF2]">
+        <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
           Team (Velox Online)
         </h3>
-        <span className="text-[11px] font-mono tabular-nums text-[#7E889E]">
+        <span className="text-[11px] font-mono tabular-nums text-[var(--velox-ink-soft)]">
           Tailscale IP: {teamStatus?.tailscaleIp ?? "not detected"}
         </span>
       </div>
@@ -193,8 +193,8 @@ export function TeamSettingsSection({
         <div
           className={`px-3 py-2 rounded-lg border text-[11.5px] font-mono ${
             teamStatus.listenAddr
-              ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
-              : "bg-rose-500/10 border-rose-500/25 text-rose-300"
+              ? "bg-emerald-500/10 border-emerald-500/28 text-[var(--velox-success-text)]"
+              : "bg-rose-500/10 border-rose-500/28 text-[var(--velox-danger-text)]"
           }`}
         >
           {teamStatus.listenAddr
@@ -203,12 +203,12 @@ export function TeamSettingsSection({
         </div>
       )}
 
-      <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[#11141C] border border-white/[0.06] cursor-pointer">
+      <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
         <div>
-          <div className="text-[12.5px] text-[#E6EAF2]">
+          <div className="text-[12.5px] text-[var(--velox-ink)]">
             Enable team sharing
           </div>
-          <div className="text-[11.5px] text-[#7E889E]">
+          <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
             See teammates&apos; shared sessions and exchange task requests over Tailscale
           </div>
         </div>
@@ -216,13 +216,13 @@ export function TeamSettingsSection({
           type="checkbox"
           checked={value.enabled}
           onChange={(e) => onChange({ ...value, enabled: e.target.checked })}
-          className="w-4 h-4 accent-[#4E8DF5] cursor-pointer"
+          className="w-4 h-4 accent-[var(--velox-accent)] cursor-pointer"
         />
       </label>
 
       <div className="grid grid-cols-3 gap-2.5">
         <div>
-          <label className="block text-[11.5px] text-[#98A2B8] mb-1">
+          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
             Display name
           </label>
           <input
@@ -232,12 +232,12 @@ export function TeamSettingsSection({
             onChange={(e) =>
               onChange({ ...value, displayName: e.target.value })
             }
-            className="w-full h-9 px-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-[12.5px] text-[#E6EAF2] placeholder:text-[#52607A] outline-none focus:border-[#4E8DF5]/60"
+            className="w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
           />
         </div>
 
         <div>
-          <label className="block text-[11.5px] text-[#98A2B8] mb-1">
+          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
             Listen port
           </label>
           <input
@@ -249,16 +249,16 @@ export function TeamSettingsSection({
               const parsed = e.target.value === "" ? 0 : Number(e.target.value);
               onChange({ ...value, listenPort: Math.trunc(parsed) });
             }}
-            className={`w-full h-9 px-2.5 rounded-lg bg-[#0B0D12] border text-[12.5px] font-mono tabular-nums text-[#E6EAF2] outline-none focus:border-[#4E8DF5]/60 ${
+            className={`w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12.5px] font-mono tabular-nums text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60 ${
               validation.listenPortError
                 ? "border-rose-500/50"
-                : "border-white/[0.08]"
+                : "border-[var(--velox-border)]"
             }`}
           />
         </div>
 
         <div>
-          <label className="block text-[11.5px] text-[#98A2B8] mb-1">
+          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
             Bind host
           </label>
           <input
@@ -266,19 +266,19 @@ export function TeamSettingsSection({
             value={value.bindHost}
             placeholder="Auto (Tailscale IP)"
             onChange={(e) => onChange({ ...value, bindHost: e.target.value })}
-            className="w-full h-9 px-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-[12px] font-mono text-[#E6EAF2] placeholder:text-[#52607A] outline-none focus:border-[#4E8DF5]/60"
+            className="w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
           />
         </div>
       </div>
 
       {validation.listenPortError && (
-        <div className="text-[11.5px] text-rose-300">
+        <div className="text-[11.5px] text-[var(--velox-danger-text)]">
           {validation.listenPortError}
         </div>
       )}
 
       <div>
-        <label className="block text-[11.5px] text-[#98A2B8] mb-1">
+        <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
           Shared team token
         </label>
         <div className="flex items-center gap-1.5">
@@ -291,14 +291,14 @@ export function TeamSettingsSection({
                 setTokenError(null);
                 onChange({ ...value, token: e.target.value });
               }}
-              className="w-full h-9 pl-2.5 pr-8 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-[12px] font-mono text-[#E6EAF2] placeholder:text-[#52607A] outline-none focus:border-[#4E8DF5]/60"
+              className="w-full h-9 pl-2.5 pr-8 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
             />
             <button
               type="button"
               onClick={() => setShowToken((v) => !v)}
               title={showToken ? "Hide token" : "Show token"}
               aria-label={showToken ? "Hide token" : "Show token"}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 flex items-center justify-center rounded text-[#7E889E] hover:text-[#E6EAF2] cursor-pointer"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] cursor-pointer"
             >
               {showToken ? (
                 <EyeOff className="w-3.5 h-3.5" />
@@ -312,9 +312,9 @@ export function TeamSettingsSection({
             type="button"
             disabled={generating}
             onClick={() => void handleGenerateToken()}
-            className="h-9 px-2.5 rounded-lg bg-[#1C2130] hover:bg-[#232A3D] disabled:opacity-50 border border-white/[0.08] text-[12px] text-[#E6EAF2] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="h-9 px-2.5 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] disabled:opacity-50 border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
-            <KeyRound className="w-3.5 h-3.5 text-[#9CC2FF]" />
+            <KeyRound className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
             <span>{generating ? "..." : "Generate"}</span>
           </button>
 
@@ -322,27 +322,27 @@ export function TeamSettingsSection({
             type="button"
             disabled={!value.token}
             onClick={() => void handleCopyToken()}
-            className="h-9 px-2.5 rounded-lg bg-[#1C2130] hover:bg-[#232A3D] disabled:opacity-40 border border-white/[0.08] text-[12px] text-[#E6EAF2] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="h-9 px-2.5 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] disabled:opacity-40 border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             {copied ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <Check className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
             ) : (
-              <Copy className="w-3.5 h-3.5 text-[#98A2B8]" />
+              <Copy className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)]" />
             )}
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
         </div>
         {tokenError && (
-          <div className="mt-1 text-[11.5px] text-rose-300">{tokenError}</div>
+          <div className="mt-1 text-[11.5px] text-[var(--velox-danger-text)]">{tokenError}</div>
         )}
       </div>
 
-      <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[#11141C] border border-white/[0.06] cursor-pointer">
+      <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
         <div>
-          <div className="text-[12.5px] text-[#E6EAF2]">
+          <div className="text-[12.5px] text-[var(--velox-ink)]">
             Auto-approve tasks from this PC
           </div>
-          <div className="text-[11.5px] text-[#7E889E]">
+          <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
             Skip confirmation for tasks sent between your own local sessions
           </div>
         </div>
@@ -352,18 +352,18 @@ export function TeamSettingsSection({
           onChange={(e) =>
             onChange({ ...value, autoApproveLocal: e.target.checked })
           }
-          className="w-4 h-4 accent-[#4E8DF5] cursor-pointer"
+          className="w-4 h-4 accent-[var(--velox-accent)] cursor-pointer"
         />
       </label>
 
       {/* Peers editor */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[12px] text-[#98A2B8]">Teammate peers</span>
+          <span className="text-[12px] text-[var(--velox-ink-secondary)]">Teammate peers</span>
           <button
             type="button"
             onClick={addPeer}
-            className="h-7 px-2.5 rounded-md bg-[#4E8DF5]/15 hover:bg-[#4E8DF5]/25 border border-[#4E8DF5]/30 text-[11.5px] font-medium text-[#9CC2FF] inline-flex items-center gap-1 cursor-pointer"
+            className="h-7 px-2.5 rounded-md bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 border border-[var(--velox-accent)]/30 text-[11.5px] font-medium text-[var(--velox-accent-soft)] inline-flex items-center gap-1 cursor-pointer"
           >
             <Plus className="w-3 h-3" />
             <span>Add peer</span>
@@ -371,7 +371,7 @@ export function TeamSettingsSection({
         </div>
 
         {value.peers.length === 0 ? (
-          <div className="px-3 py-2.5 rounded-lg bg-[#11141C] border border-white/[0.06] text-[11.5px] text-[#7E889E]">
+          <div className="px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] text-[11.5px] text-[var(--velox-ink-soft)]">
             No teammates added yet.
           </div>
         ) : (
@@ -388,24 +388,24 @@ export function TeamSettingsSection({
                 togglingPeer === peer.name.trim().toLowerCase();
 
               let fcStatusLabel = "Apagado";
-              let fcStatusClass = "text-[#7E889E]";
+              let fcStatusClass = "text-[var(--velox-ink-soft)]";
               if (mutualActive) {
                 fcStatusLabel = "Activo";
                 fcStatusClass =
-                  "px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-medium";
+                  "px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[var(--velox-success-text)] font-medium";
               } else if (localOn) {
                 fcStatusLabel = `Esperando a que ${peerLabel} lo active`;
                 fcStatusClass =
-                  "px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-300";
+                  "px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-[var(--velox-warning-text)]";
               } else if (remoteOn) {
                 fcStatusLabel = `${peerLabel} lo activó · actívalo aquí para conectar`;
-                fcStatusClass = "text-sky-300";
+                fcStatusClass = "text-[var(--velox-info-text)]";
               }
 
               return (
                 <div
                   key={index}
-                  className="p-2.5 rounded-lg bg-[#11141C] border border-white/[0.06] space-y-2"
+                  className="p-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] space-y-2"
                 >
                   <div className="flex items-center gap-1.5">
                     <input
@@ -415,8 +415,8 @@ export function TeamSettingsSection({
                       onChange={(e) =>
                         updatePeer(index, { name: e.target.value })
                       }
-                      className={`w-[32%] h-8 px-2.5 rounded-lg bg-[#0B0D12] border text-[12px] text-[#E6EAF2] placeholder:text-[#52607A] outline-none focus:border-[#4E8DF5]/60 ${
-                        rowError ? "border-rose-500/50" : "border-white/[0.08]"
+                      className={`w-[32%] h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
+                        rowError ? "border-rose-500/50" : "border-[var(--velox-border)]"
                       }`}
                     />
                     <input
@@ -426,7 +426,7 @@ export function TeamSettingsSection({
                       onChange={(e) =>
                         updatePeer(index, { host: e.target.value })
                       }
-                      className="flex-1 h-8 px-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-[12px] font-mono text-[#E6EAF2] placeholder:text-[#52607A] outline-none focus:border-[#4E8DF5]/60"
+                      className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
                     />
                     <input
                       type="number"
@@ -438,8 +438,8 @@ export function TeamSettingsSection({
                           e.target.value === "" ? 0 : Number(e.target.value);
                         updatePeer(index, { port: Math.trunc(parsed) });
                       }}
-                      className={`w-[82px] h-8 px-2 rounded-lg bg-[#0B0D12] border text-[12px] font-mono tabular-nums text-[#E6EAF2] outline-none focus:border-[#4E8DF5]/60 ${
-                        rowError ? "border-rose-500/50" : "border-white/[0.08]"
+                      className={`w-[82px] h-8 px-2 rounded-lg bg-[var(--velox-canvas)] border text-[12px] font-mono tabular-nums text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60 ${
+                        rowError ? "border-rose-500/50" : "border-[var(--velox-border)]"
                       }`}
                     />
                     <button
@@ -447,23 +447,23 @@ export function TeamSettingsSection({
                       onClick={() => removePeer(index)}
                       title="Remove peer"
                       aria-label="Remove peer"
-                      className="h-8 w-8 flex items-center justify-center rounded-lg text-[#7E889E] hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
+                      className="h-8 w-8 flex items-center justify-center rounded-lg text-[var(--velox-ink-soft)] hover:text-[var(--velox-danger-text)] hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
                   {/* Mutual "Control total" toggle per peer */}
-                  <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-white/[0.05]">
+                  <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-[var(--velox-border-subtle)]">
                     <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                      <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#E6EAF2]">
+                      <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--velox-ink)]">
                         <ShieldAlert
                           className={`w-3.5 h-3.5 shrink-0 ${
                             mutualActive
-                              ? "text-emerald-400"
+                              ? "text-[var(--velox-success-text)]"
                               : localOn
-                                ? "text-amber-300"
-                                : "text-[#7E889E]"
+                                ? "text-[var(--velox-warning-text)]"
+                                : "text-[var(--velox-ink-soft)]"
                           }`}
                         />
                         <span>Control total</span>
@@ -485,7 +485,7 @@ export function TeamSettingsSection({
                           ? mutualActive
                             ? "bg-emerald-500 border-emerald-400"
                             : "bg-amber-500 border-amber-400"
-                          : "bg-[#1C2130] border-white/[0.12]"
+                          : "bg-[var(--velox-elevated)] border-[var(--velox-border-strong)]"
                       }`}
                     >
                       <span
@@ -497,7 +497,7 @@ export function TeamSettingsSection({
                   </div>
 
                   {rowError && (
-                    <div className="text-[11px] text-rose-300 pl-1">
+                    <div className="text-[11px] text-[var(--velox-danger-text)] pl-1">
                       {rowError}
                     </div>
                   )}
@@ -507,7 +507,7 @@ export function TeamSettingsSection({
           </div>
         )}
         {fullControlError && (
-          <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11.5px] text-rose-300">
+          <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11.5px] text-[var(--velox-danger-text)]">
             {fullControlError}
           </div>
         )}

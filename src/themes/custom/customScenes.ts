@@ -2,13 +2,14 @@ import { bayer } from "../shared/dither";
 import {
   BLOCK,
   CELL,
+  cellShimmerHash,
   createGlyphAtlas,
-  shimmerGlyphAtTick,
+  shimmerGlyphFromHash,
   shimmerTick,
   type GlyphAtlas,
 } from "../shared/glyphs";
-import { createSpriteScene, type Emblem, type Mascot } from "../shared/scene";
-import type { Scene } from "../types";
+import { createSpriteScene, makePixelMascot, type Emblem } from "../shared/scene";
+import type { ColorMode, Scene } from "../types";
 
 interface ShapeCell {
   cx: number;
@@ -18,8 +19,10 @@ interface ShapeCell {
   nx: number;
   ny: number;
   dist: number;
-  angle: number;
+  cosA: number;
+  sinA: number;
   dither: number;
+  hash: number;
 }
 
 function createShapeEmblem(config: {
@@ -29,7 +32,7 @@ function createShapeEmblem(config: {
   floatPx?: number;
   floatSpeed?: number;
   test: (nx: number, ny: number, dist: number, angle: number) => boolean;
-  shadeAt: (cell: ShapeCell, t: number, sweep: number) => number;
+  shadeAt: (cell: ShapeCell, t: number, cosSweep: number, sinSweep: number) => number;
 }): Emblem {
   let radius = 90;
   let atlas: GlyphAtlas | null = null;
@@ -66,8 +69,10 @@ function createShapeEmblem(config: {
           nx,
           ny,
           dist,
-          angle,
+          cosA: Math.cos(angle),
+          sinA: Math.sin(angle),
           dither: bayer(cx, cy) - 0.5,
+          hash: cellShimmerHash(cx, cy),
         });
       }
     }
@@ -93,12 +98,14 @@ function createShapeEmblem(config: {
       const { canvas, tile } = atlas;
       const tick = shimmerTick(t);
       const sweep = t * config.sweepSpeed;
+      const cosSweep = Math.cos(sweep);
+      const sinSweep = Math.sin(sweep);
       const count = config.shades.length;
 
       for (const cell of cellsFor(bx, by)) {
-        const k = config.shadeAt(cell, t, sweep);
+        const k = config.shadeAt(cell, t, cosSweep, sinSweep);
         const shade = Math.min(count - 1, Math.max(0, Math.floor(k * count)));
-        const glyph = shimmerGlyphAtTick(cell.cx, cell.cy, tick);
+        const glyph = shimmerGlyphFromHash(cell.hash, tick);
         ctx.drawImage(
           canvas,
           glyph * tile,
@@ -111,44 +118,6 @@ function createShapeEmblem(config: {
           BLOCK,
         );
       }
-    },
-  };
-}
-
-function makePixelMascot(config: {
-  bodyMap: readonly string[];
-  feet: readonly [string, string];
-  colors: Record<string, string>;
-  blinkBg: string;
-  bob?: number;
-  bobSpeed?: number;
-  px?: number;
-}): Mascot {
-  const px = config.px ?? 5;
-  const blinking = (t: number) => t % 4.1 < 0.16;
-  const step = (t: number, walking: boolean) => (walking && Math.floor(t * 3.2) % 2 === 1 ? 1 : 0);
-
-  return {
-    width: config.bodyMap[0].length * px,
-    height: (config.bodyMap.length + 1) * px,
-    bob: config.bob ?? 3,
-    bobSpeed: config.bobSpeed ?? 2.0,
-    pose: (t, walking) => step(t, walking) * 2 + (blinking(t) ? 1 : 0),
-    draw(ctx, x, y, t, walking) {
-      const blink = blinking(t);
-      const s = step(t, walking);
-      const paint = (rows: readonly string[], offset: number) => {
-        rows.forEach((line, r) => {
-          for (let c = 0; c < line.length; c++) {
-            const ch = line[c];
-            if (ch === ".") continue;
-            ctx.fillStyle = ch === "E" && blink ? config.blinkBg : (config.colors[ch] ?? "#FFFFFF");
-            ctx.fillRect(x + c * px, y + (r + offset) * px, px - 0.5, px - 0.5);
-          }
-        });
-      };
-      paint(config.bodyMap, 0);
-      paint([config.feet[s]], config.bodyMap.length);
     },
   };
 }
@@ -178,21 +147,34 @@ const tokyoMascot = makePixelMascot({
   bob: 4,
 });
 
-export function createTokyoNightScene(): Scene {
+export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
+  const light = mode === "light";
   return createSpriteScene({
     seed: 109,
-    haloColor: "rgba(122, 162, 247, 0.36)",
-    cloudLow: "rgba(122, 162, 247, 0.09)",
-    cloudHigh: "rgba(187, 154, 247, 0.16)",
-    glow: "rgba(122, 162, 247, 0.09)",
-    ambientColors: ["#7AA2F7", "#BB9AF7", "#7DCFFF"],
+    haloColor: light ? "rgba(84, 128, 232, 0.28)" : "rgba(122, 162, 247, 0.36)",
+    cloudLow: light ? "rgba(96, 140, 232, 0.085)" : "rgba(122, 162, 247, 0.09)",
+    cloudHigh: light ? "rgba(138, 118, 228, 0.13)" : "rgba(187, 154, 247, 0.16)",
+    glow: light ? "rgba(92, 118, 232, 0.18)" : "rgba(122, 162, 247, 0.09)",
+    ...(light
+      ? {
+          secondaryGlow: "rgba(116, 182, 244, 0.16)",
+          starOpacityScale: 0,
+          ambientAlphaMax: 0.22,
+          ambientPixelsOnly: true,
+          sparkAlpha: 0.52,
+          mascotAlpha: 0.88,
+        }
+      : {}),
+    ambientColors: light ? ["#5A7CE8", "#60A5FA", "#9D7CF0"] : ["#7AA2F7", "#BB9AF7", "#7DCFFF"],
     ambientGlyphs: ["{", "}", "λ", ":", ".", "+", "/", "*"],
-    sparkColors: ["#7DCFFF", "#BB9AF7", "#F7768E"],
-    emblemAlpha: 0.9,
+    sparkColors: light ? ["#38BDF8", "#6366F1", "#EC4899"] : ["#7DCFFF", "#BB9AF7", "#F7768E"],
+    emblemAlpha: light ? 0.72 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
-        shades: ["#C0CAF5", "#7DCFFF", "#7AA2F7", "#BB9AF7", "#565F89"],
-        ink: "rgba(19, 21, 34, 0.56)",
+        shades: light
+          ? ["#93C5FD", "#7CA8F8", "#658AF2", "#7E74E8", "#5A65D6"]
+          : ["#C0CAF5", "#7DCFFF", "#7AA2F7", "#BB9AF7", "#565F89"],
+        ink: light ? "rgba(255, 255, 255, 0.55)" : "rgba(19, 21, 34, 0.56)",
         sweepSpeed: 1.35,
         floatPx: 6,
         floatSpeed: 1.15,
@@ -205,8 +187,8 @@ export function createTokyoNightScene(): Scene {
           const rightPillar = ny >= -0.46 && ny <= 0.82 && Math.abs(nx - 0.46) <= 0.11;
           return topBeam || midBeam || centerPost || leftPillar || rightPillar;
         },
-        shadeAt: (cell, _t, sweep) =>
-          0.35 + (cell.ny + 0.8) * 0.28 + cell.dither * 0.16 - Math.cos(cell.angle - sweep) * 0.24,
+        shadeAt: (cell, _t, cosSweep, sinSweep) =>
+          0.35 + (cell.ny + 0.8) * 0.28 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.24,
       }),
     mascot: tokyoMascot,
   });
@@ -237,21 +219,34 @@ const catppuccinMascot = makePixelMascot({
   bob: 3,
 });
 
-export function createCatppuccinScene(): Scene {
+export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
+  const light = mode === "light";
   return createSpriteScene({
     seed: 131,
-    haloColor: "rgba(203, 166, 247, 0.34)",
-    cloudLow: "rgba(203, 166, 247, 0.09)",
-    cloudHigh: "rgba(245, 194, 231, 0.15)",
-    glow: "rgba(203, 166, 247, 0.08)",
-    ambientColors: ["#CBA6F7", "#F5C2E7", "#89B4FA", "#94E2D5"],
+    haloColor: light ? "rgba(168, 118, 242, 0.28)" : "rgba(203, 166, 247, 0.34)",
+    cloudLow: light ? "rgba(168, 128, 238, 0.085)" : "rgba(203, 166, 247, 0.09)",
+    cloudHigh: light ? "rgba(224, 120, 184, 0.13)" : "rgba(245, 194, 231, 0.15)",
+    glow: light ? "rgba(168, 118, 242, 0.19)" : "rgba(203, 166, 247, 0.08)",
+    ...(light
+      ? {
+          secondaryGlow: "rgba(236, 152, 200, 0.16)",
+          starOpacityScale: 0,
+          ambientAlphaMax: 0.22,
+          ambientPixelsOnly: true,
+          sparkAlpha: 0.52,
+          mascotAlpha: 0.88,
+        }
+      : {}),
+    ambientColors: light ? ["#A855F7", "#EC4899", "#60A5FA", "#14B8A6"] : ["#CBA6F7", "#F5C2E7", "#89B4FA", "#94E2D5"],
     ambientGlyphs: ["✦", "·", "{", "}", "+", ":", ".", "*"],
-    sparkColors: ["#F5C2E7", "#CBA6F7", "#F9E2AF"],
-    emblemAlpha: 0.9,
+    sparkColors: light ? ["#EC4899", "#A855F7", "#F59E0B"] : ["#F5C2E7", "#CBA6F7", "#F9E2AF"],
+    emblemAlpha: light ? 0.72 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
-        shades: ["#F5E0DC", "#F5C2E7", "#CBA6F7", "#89B4FA", "#585B70"],
-        ink: "rgba(24, 24, 37, 0.55)",
+        shades: light
+          ? ["#F0A8CE", "#E28EC8", "#C88FF2", "#AA74EA", "#8B54DC"]
+          : ["#F5E0DC", "#F5C2E7", "#CBA6F7", "#89B4FA", "#585B70"],
+        ink: light ? "rgba(255, 255, 255, 0.55)" : "rgba(24, 24, 37, 0.55)",
         sweepSpeed: 1.25,
         floatPx: 7,
         floatSpeed: 1.1,
@@ -261,8 +256,8 @@ export function createCatppuccinScene(): Scene {
           const inStar = Math.abs(nx - 0.44) + Math.abs(ny + 0.24) <= 0.2;
           return inMoon || inStar;
         },
-        shadeAt: (cell, _t, sweep) =>
-          0.26 + cell.dist * 0.42 + cell.dither * 0.16 - Math.cos(cell.angle - sweep) * 0.26,
+        shadeAt: (cell, _t, cosSweep, sinSweep) =>
+          0.26 + cell.dist * 0.42 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.26,
       }),
     mascot: catppuccinMascot,
   });
@@ -293,21 +288,34 @@ const synthwaveMascot = makePixelMascot({
   bobSpeed: 1.8,
 });
 
-export function createSynthwaveScene(): Scene {
+export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
+  const light = mode === "light";
   return createSpriteScene({
     seed: 157,
-    haloColor: "rgba(255, 46, 151, 0.38)",
-    cloudLow: "rgba(189, 147, 249, 0.10)",
-    cloudHigh: "rgba(255, 46, 151, 0.16)",
-    glow: "rgba(255, 46, 151, 0.10)",
-    ambientColors: ["#FF2E97", "#00F0FF", "#FFD319"],
+    haloColor: light ? "rgba(232, 88, 162, 0.28)" : "rgba(255, 46, 151, 0.38)",
+    cloudLow: light ? "rgba(176, 118, 236, 0.085)" : "rgba(189, 147, 249, 0.10)",
+    cloudHigh: light ? "rgba(232, 98, 168, 0.13)" : "rgba(255, 46, 151, 0.16)",
+    glow: light ? "rgba(232, 82, 158, 0.18)" : "rgba(255, 46, 151, 0.10)",
+    ...(light
+      ? {
+          secondaryGlow: "rgba(56, 200, 232, 0.16)",
+          starOpacityScale: 0,
+          ambientAlphaMax: 0.22,
+          ambientPixelsOnly: true,
+          sparkAlpha: 0.52,
+          mascotAlpha: 0.88,
+        }
+      : {}),
+    ambientColors: light ? ["#E11D80", "#06B6D4", "#F59E0B"] : ["#FF2E97", "#00F0FF", "#FFD319"],
     ambientGlyphs: ["/", "\\", "=", "+", ":", ".", "*", "^"],
-    sparkColors: ["#00F0FF", "#FF2E97", "#FFD319"],
-    emblemAlpha: 0.92,
+    sparkColors: light ? ["#06B6D4", "#EC4899", "#F59E0B"] : ["#00F0FF", "#FF2E97", "#FFD319"],
+    emblemAlpha: light ? 0.72 : 0.92,
     createEmblem: () =>
       createShapeEmblem({
-        shades: ["#FFF275", "#FFD319", "#FF8C42", "#FF2E97", "#9D2EC5"],
-        ink: "rgba(18, 11, 31, 0.52)",
+        shades: light
+          ? ["#F8CF62", "#F5A64E", "#EE729A", "#DF4C91", "#AE5CD8"]
+          : ["#FFF275", "#FFD319", "#FF8C42", "#FF2E97", "#9D2EC5"],
+        ink: light ? "rgba(255, 255, 255, 0.54)" : "rgba(18, 11, 31, 0.52)",
         sweepSpeed: 1.5,
         floatPx: 6,
         floatSpeed: 1.25,
@@ -353,21 +361,34 @@ const nordMascot = makePixelMascot({
   bob: 3,
 });
 
-export function createNordScene(): Scene {
+export function createNordScene(mode: ColorMode = "dark"): Scene {
+  const light = mode === "light";
   return createSpriteScene({
     seed: 181,
-    haloColor: "rgba(136, 192, 208, 0.34)",
-    cloudLow: "rgba(129, 161, 193, 0.10)",
-    cloudHigh: "rgba(216, 222, 233, 0.16)",
-    glow: "rgba(136, 192, 208, 0.08)",
-    ambientColors: ["#88C0D0", "#81A1C1", "#E5E9F0"],
+    haloColor: light ? "rgba(74, 148, 192, 0.28)" : "rgba(136, 192, 208, 0.34)",
+    cloudLow: light ? "rgba(92, 152, 192, 0.085)" : "rgba(129, 161, 193, 0.10)",
+    cloudHigh: light ? "rgba(76, 130, 174, 0.13)" : "rgba(216, 222, 233, 0.16)",
+    glow: light ? "rgba(68, 154, 198, 0.18)" : "rgba(136, 192, 208, 0.08)",
+    ...(light
+      ? {
+          secondaryGlow: "rgba(116, 182, 218, 0.16)",
+          starOpacityScale: 0,
+          ambientAlphaMax: 0.22,
+          ambientPixelsOnly: true,
+          sparkAlpha: 0.52,
+          mascotAlpha: 0.88,
+        }
+      : {}),
+    ambientColors: light ? ["#38BDF8", "#60A5FA", "#64748B"] : ["#88C0D0", "#81A1C1", "#E5E9F0"],
     ambientGlyphs: ["*", "+", "·", ":", ".", "<", ">", "/"],
-    sparkColors: ["#ECEFF4", "#88C0D0", "#8FBCBB"],
-    emblemAlpha: 0.88,
+    sparkColors: light ? ["#38BDF8", "#22D3EE", "#5E81AC"] : ["#ECEFF4", "#88C0D0", "#8FBCBB"],
+    emblemAlpha: light ? 0.74 : 0.88,
     createEmblem: () =>
       createShapeEmblem({
-        shades: ["#ECEFF4", "#D8DEE9", "#88C0D0", "#81A1C1", "#5E81AC"],
-        ink: "rgba(24, 30, 40, 0.56)",
+        shades: light
+          ? ["#98CFE8", "#76B6DA", "#5A9DC8", "#4782B2", "#386B98"]
+          : ["#ECEFF4", "#D8DEE9", "#88C0D0", "#81A1C1", "#5E81AC"],
+        ink: light ? "rgba(255, 255, 255, 0.56)" : "rgba(24, 30, 40, 0.56)",
         sweepSpeed: 1.2,
         floatPx: 5,
         floatSpeed: 1.0,
@@ -382,8 +403,8 @@ export function createNordScene(): Scene {
           const onBranch = dist > 0.42 && dist < 0.78 && Math.abs(perp - (dist - 0.42) * 0.75) < 0.075;
           return onArm || onBranch;
         },
-        shadeAt: (cell, _t, sweep) =>
-          0.22 + cell.dist * 0.52 + cell.dither * 0.16 - Math.cos(cell.angle - sweep) * 0.24,
+        shadeAt: (cell, _t, cosSweep, sinSweep) =>
+          0.22 + cell.dist * 0.52 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.24,
       }),
     mascot: nordMascot,
   });
@@ -413,21 +434,56 @@ const draculaMascot = makePixelMascot({
   bobSpeed: 2.3,
 });
 
-export function createDraculaScene(): Scene {
+const draculaLightMascot = makePixelMascot({
+  bodyMap: [
+    ".B.......B.",
+    "BBB..B..BBB",
+    "BBBBBBBBBBB",
+    "BBBEBBBEBBB",
+    ".BBBBBBBBB.",
+    "..BBAAABB..",
+    "...BBBBB...",
+    "....B.B....",
+  ],
+  feet: ["....B.B....", "...B...B..."],
+  colors: {
+    B: "#8E6BF2",
+    A: "#EC6DB8",
+    E: "#1E1240",
+  },
+  blinkBg: "#8E6BF2",
+  bob: 6,
+  bobSpeed: 2.3,
+});
+
+export function createDraculaScene(mode: ColorMode = "dark"): Scene {
+  const light = mode === "light";
   return createSpriteScene({
     seed: 211,
-    haloColor: "rgba(189, 147, 249, 0.36)",
-    cloudLow: "rgba(189, 147, 249, 0.09)",
-    cloudHigh: "rgba(255, 121, 198, 0.14)",
-    glow: "rgba(189, 147, 249, 0.08)",
-    ambientColors: ["#BD93F9", "#FF79C6", "#50FA7B", "#8BE9FD"],
+    haloColor: light ? "rgba(146, 108, 240, 0.28)" : "rgba(189, 147, 249, 0.36)",
+    cloudLow: light ? "rgba(154, 122, 236, 0.085)" : "rgba(189, 147, 249, 0.09)",
+    cloudHigh: light ? "rgba(226, 114, 186, 0.13)" : "rgba(255, 121, 198, 0.14)",
+    glow: light ? "rgba(138, 100, 238, 0.19)" : "rgba(189, 147, 249, 0.08)",
+    ...(light
+      ? {
+          secondaryGlow: "rgba(232, 132, 196, 0.16)",
+          starOpacityScale: 0,
+          ambientAlphaMax: 0.22,
+          ambientPixelsOnly: true,
+          sparkAlpha: 0.52,
+          mascotAlpha: 0.88,
+        }
+      : {}),
+    ambientColors: light ? ["#8B5CF6", "#EC4899", "#10B981", "#38BDF8"] : ["#BD93F9", "#FF79C6", "#50FA7B", "#8BE9FD"],
     ambientGlyphs: ["{", "}", ";", "+", ":", ".", "*", "^"],
-    sparkColors: ["#FF79C6", "#BD93F9", "#50FA7B"],
-    emblemAlpha: 0.9,
+    sparkColors: light ? ["#EC4899", "#8B5CF6", "#10B981"] : ["#FF79C6", "#BD93F9", "#50FA7B"],
+    emblemAlpha: light ? 0.72 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
-        shades: ["#F8F8F2", "#FF79C6", "#BD93F9", "#8E63D6", "#58418C"],
-        ink: "rgba(23, 24, 36, 0.56)",
+        shades: light
+          ? ["#E69ED6", "#D48CEB", "#B890F8", "#9B70F0", "#7D4FE2"]
+          : ["#F8F8F2", "#FF79C6", "#BD93F9", "#8E63D6", "#58418C"],
+        ink: light ? "rgba(255, 255, 255, 0.55)" : "rgba(23, 24, 36, 0.56)",
         sweepSpeed: 1.45,
         floatPx: 7,
         floatSpeed: 1.35,
@@ -443,10 +499,10 @@ export function createDraculaScene(): Scene {
           const ears = ax >= 0.06 && ax <= 0.2 && ny >= -0.42 && ny <= -0.18;
           return ring || wing || ears;
         },
-        shadeAt: (cell, _t, sweep) =>
-          0.32 + cell.dist * 0.38 + cell.dither * 0.16 - Math.cos(cell.angle - sweep) * 0.26,
+        shadeAt: (cell, _t, cosSweep, sinSweep) =>
+          0.32 + cell.dist * 0.38 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.26,
       }),
-    mascot: draculaMascot,
+    mascot: light ? draculaLightMascot : draculaMascot,
   });
 }
 
@@ -475,21 +531,34 @@ const gruvboxMascot = makePixelMascot({
   bob: 3,
 });
 
-export function createGruvboxScene(): Scene {
+export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
+  const light = mode === "light";
   return createSpriteScene({
     seed: 239,
-    haloColor: "rgba(250, 189, 47, 0.34)",
-    cloudLow: "rgba(213, 196, 161, 0.08)",
-    cloudHigh: "rgba(250, 189, 47, 0.14)",
-    glow: "rgba(254, 128, 25, 0.08)",
-    ambientColors: ["#FABD2F", "#FE8019", "#B8BB26", "#83A598"],
+    haloColor: light ? "rgba(218, 146, 26, 0.28)" : "rgba(250, 189, 47, 0.34)",
+    cloudLow: light ? "rgba(206, 152, 46, 0.08)" : "rgba(213, 196, 161, 0.08)",
+    cloudHigh: light ? "rgba(218, 122, 34, 0.13)" : "rgba(250, 189, 47, 0.14)",
+    glow: light ? "rgba(222, 152, 32, 0.18)" : "rgba(254, 128, 25, 0.08)",
+    ...(light
+      ? {
+          secondaryGlow: "rgba(226, 146, 72, 0.16)",
+          starOpacityScale: 0,
+          ambientAlphaMax: 0.22,
+          ambientPixelsOnly: true,
+          sparkAlpha: 0.52,
+          mascotAlpha: 0.88,
+        }
+      : {}),
+    ambientColors: light ? ["#D97706", "#EA580C", "#65A30D", "#0D9488"] : ["#FABD2F", "#FE8019", "#B8BB26", "#83A598"],
     ambientGlyphs: ["$", ">", "{", "}", "+", ":", ".", ";"],
-    sparkColors: ["#FBF1C7", "#FABD2F", "#FE8019"],
-    emblemAlpha: 0.9,
+    sparkColors: light ? ["#D97706", "#EA580C", "#CA8A04"] : ["#FBF1C7", "#FABD2F", "#FE8019"],
+    emblemAlpha: light ? 0.72 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
-        shades: ["#FBF1C7", "#FABD2F", "#FE8019", "#D65D0E", "#9D4208"],
-        ink: "rgba(27, 25, 23, 0.56)",
+        shades: light
+          ? ["#F0C45C", "#E8A63C", "#DE8626", "#CA681C", "#AE4F14"]
+          : ["#FBF1C7", "#FABD2F", "#FE8019", "#D65D0E", "#9D4208"],
+        ink: light ? "rgba(255, 250, 240, 0.55)" : "rgba(27, 25, 23, 0.56)",
         sweepSpeed: 1.3,
         floatPx: 5,
         floatSpeed: 1.1,
@@ -502,8 +571,8 @@ export function createGruvboxScene(): Scene {
             (Math.abs(ny) <= 0.1 && Math.abs(nx) <= 1.0);
           return core || ring || cardinal;
         },
-        shadeAt: (cell, _t, sweep) =>
-          0.26 + cell.dist * 0.46 + cell.dither * 0.16 - Math.cos(cell.angle - sweep) * 0.25,
+        shadeAt: (cell, _t, cosSweep, sinSweep) =>
+          0.26 + cell.dist * 0.46 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.25,
       }),
     mascot: gruvboxMascot,
   });
@@ -534,21 +603,34 @@ const matrixMascot = makePixelMascot({
   bob: 3,
 });
 
-export function createMatrixScene(): Scene {
+export function createMatrixScene(mode: ColorMode = "dark"): Scene {
+  const light = mode === "light";
   return createSpriteScene({
     seed: 277,
-    haloColor: "rgba(0, 255, 127, 0.32)",
-    cloudLow: "rgba(0, 230, 118, 0.08)",
-    cloudHigh: "rgba(57, 255, 20, 0.14)",
-    glow: "rgba(0, 255, 127, 0.08)",
-    ambientColors: ["#00FF7F", "#39FF14", "#00C853"],
+    haloColor: light ? "rgba(32, 178, 108, 0.28)" : "rgba(0, 255, 127, 0.32)",
+    cloudLow: light ? "rgba(44, 174, 112, 0.08)" : "rgba(0, 230, 118, 0.08)",
+    cloudHigh: light ? "rgba(24, 152, 92, 0.13)" : "rgba(57, 255, 20, 0.14)",
+    glow: light ? "rgba(28, 174, 104, 0.18)" : "rgba(0, 255, 127, 0.08)",
+    ...(light
+      ? {
+          secondaryGlow: "rgba(86, 206, 144, 0.16)",
+          starOpacityScale: 0,
+          ambientAlphaMax: 0.22,
+          ambientPixelsOnly: true,
+          sparkAlpha: 0.52,
+          mascotAlpha: 0.88,
+        }
+      : {}),
+    ambientColors: light ? ["#10B981", "#16A34A", "#34D399"] : ["#00FF7F", "#39FF14", "#00C853"],
     ambientGlyphs: ["0", "1", "ﾊ", "ﾐ", "ﾋ", ":", ".", "+"],
-    sparkColors: ["#B9F6CA", "#00FF7F", "#39FF14"],
-    emblemAlpha: 0.9,
+    sparkColors: light ? ["#16A34A", "#10B981", "#059669"] : ["#B9F6CA", "#00FF7F", "#39FF14"],
+    emblemAlpha: light ? 0.72 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
-        shades: ["#D4FFE8", "#69F0AE", "#00E676", "#00A152", "#005C2E"],
-        ink: "rgba(4, 18, 8, 0.62)",
+        shades: light
+          ? ["#8AE6B6", "#5CD696", "#34BE76", "#1CA25C", "#0E8547"]
+          : ["#D4FFE8", "#69F0AE", "#00E676", "#00A152", "#005C2E"],
+        ink: light ? "rgba(244, 255, 248, 0.55)" : "rgba(4, 18, 8, 0.62)",
         sweepSpeed: 1.8,
         floatPx: 4,
         floatSpeed: 1.0,

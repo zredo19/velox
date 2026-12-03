@@ -4,8 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Velox</title>
+    <script>
+      try {
+        if (window.localStorage.getItem("velox.colorMode") === "light") {
+          document.documentElement.classList.remove("dark");
+          document.documentElement.classList.add("light");
+          document.documentElement.setAttribute("data-color-mode", "light");
+        }
+      } catch {}
+    </script>
   </head>
-  <body class="bg-[#0B0D12] text-[#E6EAF2] antialiased selection:bg-[#4E8DF5]/30 overflow-hidden">
+  <body class="antialiased selection:bg-[var(--velox-accent)]/25 overflow-hidden">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

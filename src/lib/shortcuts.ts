@@ -1,4 +1,4 @@
-const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t"]);
+const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l"]);
 const VELOX_CTRL_KEYS = new Set([
   "n",
   ",",

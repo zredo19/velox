@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 import { ANTIGRAVITY_PATH, ANTIGRAVITY_RAMPS } from "../../themes/agy/logo";
 import { OPENAI_BLOSSOM_PATH } from "../../themes/codex/logo";
 import { OPENCODE_INNER_BLOCK_PATH, OPENCODE_OUTER_PATH } from "../../themes/opencode/logo";
@@ -19,29 +19,54 @@ const GLOW = {
 } as const;
 
 const ACTIVE_COLORS: Record<AgentKind, string> = {
-  claude: "#F08F69",
-  agy: "#4285F4",
-  codex: "#19C37D",
-  opencode: "#F4F2F0",
-  shell: "#94A3B8",
+  claude: "var(--velox-agent-claude)",
+  agy: "var(--velox-agent-agy)",
+  codex: "var(--velox-agent-codex)",
+  opencode: "var(--velox-agent-opencode)",
+  shell: "var(--velox-agent-shell)",
 };
 
 const MUTED_COLORS: Record<AgentKind, string> = {
-  claude: "#A2604A",
+  claude: "var(--velox-agent-claude-muted)",
   agy: "#3F6DB4",
-  codex: "#177A54",
-  opencode: "#87827E",
-  shell: "#52607A",
+  codex: "var(--velox-agent-codex-muted)",
+  opencode: "var(--velox-agent-opencode-muted)",
+  shell: "var(--velox-agent-shell-muted)",
 };
+
+const makeRampStops = (colors: readonly string[]) =>
+  colors.map((color, i) => (
+    <stop key={color} offset={i / (colors.length - 1)} stopColor={color} />
+  ));
+
+const ANTIGRAVITY_LEFT_STOPS = makeRampStops(ANTIGRAVITY_RAMPS.left);
+const ANTIGRAVITY_RIGHT_STOPS = makeRampStops(ANTIGRAVITY_RAMPS.right);
+const ANTIGRAVITY_MASK_STOPS = (
+  <>
+    <stop offset="0.36" stopColor="#000" />
+    <stop offset="0.64" stopColor="#fff" />
+  </>
+);
+
+const VELOX_BG_STOPS = (
+  <>
+    <stop offset="0" stopColor="#1B2233" />
+    <stop offset="1" stopColor="#0C1019" />
+  </>
+);
+
+const VELOX_RIM_STOPS = (
+  <>
+    <stop offset="0" stopColor="#F08F69" />
+    <stop offset="0.5" stopColor="#7AA8FF" />
+    <stop offset="1" stopColor="#19C37D" />
+  </>
+);
 
 /** The Antigravity arch painted like its CLI does: two vertical ramps blended left to right. */
 function AntigravityMark({ className, active, blocked }: MarkProps) {
   // Ids are per instance: a gradient defined inside a hidden icon would not paint others.
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const stops = (colors: readonly string[]) =>
-    colors.map((color, i) => (
-      <stop key={color} offset={i / (colors.length - 1)} stopColor={color} />
-    ));
 
   return (
     <svg
@@ -62,14 +87,13 @@ function AntigravityMark({ className, active, blocked }: MarkProps) {
         <>
           <defs>
             <linearGradient id={`${id}l`} x1="0" y1="0" x2="0" y2="1">
-              {stops(ANTIGRAVITY_RAMPS.left)}
+              {ANTIGRAVITY_LEFT_STOPS}
             </linearGradient>
             <linearGradient id={`${id}r`} x1="0" y1="0" x2="0" y2="1">
-              {stops(ANTIGRAVITY_RAMPS.right)}
+              {ANTIGRAVITY_RIGHT_STOPS}
             </linearGradient>
             <linearGradient id={`${id}f`} x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0.36" stopColor="#000" />
-              <stop offset="0.64" stopColor="#fff" />
+              {ANTIGRAVITY_MASK_STOPS}
             </linearGradient>
             <mask id={`${id}m`}>
               <rect width="24" height="24" fill={`url(#${id}f)`} />
@@ -89,7 +113,7 @@ interface MarkProps {
   blocked: boolean;
 }
 
-export function AgentIcon({
+export const AgentIcon = memo(function AgentIcon({
   kind,
   className = "w-4 h-4",
   active = true,
@@ -144,7 +168,7 @@ export function AgentIcon({
           {/* Inner lower counter block characteristic of the official OpenCode mark */}
           <path
             d={OPENCODE_INNER_BLOCK_PATH}
-            fill={blocked ? BLOCKED_COLOR : active ? "#6B6662" : "#4A4644"}
+            fill={blocked ? BLOCKED_COLOR : active ? "var(--velox-agent-opencode-inner)" : "var(--velox-agent-opencode-muted)"}
             fillOpacity={blocked ? 0.35 : 0.85}
           />
           <path d={OPENCODE_OUTER_PATH} fill={color} fillRule="evenodd" />
@@ -175,26 +199,23 @@ export function AgentIcon({
         </svg>
       );
   }
-}
+});
 
 /**
  * Velox mark: a terminal window running several agents at once. The prompt chevron leads
  * three output lanes, one per agent colour (Claude, Antigravity, Codex), with the cursor
  * blinking at the end of the shortest one.
  */
-export function VeloxLogo({ className = "w-4 h-4" }: { className?: string }) {
+export const VeloxLogo = memo(function VeloxLogo({ className = "w-4 h-4" }: { className?: string }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
       <defs>
         <linearGradient id={`${id}bg`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#1B2233" />
-          <stop offset="1" stopColor="#0C1019" />
+          {VELOX_BG_STOPS}
         </linearGradient>
         <linearGradient id={`${id}rim`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#F08F69" />
-          <stop offset="0.5" stopColor="#7AA8FF" />
-          <stop offset="1" stopColor="#19C37D" />
+          {VELOX_RIM_STOPS}
         </linearGradient>
       </defs>
       <rect x="1.25" y="1.25" width="21.5" height="21.5" rx="5.5" fill={`url(#${id}bg)`} />
@@ -221,4 +242,4 @@ export function VeloxLogo({ className = "w-4 h-4" }: { className?: string }) {
       <rect x="15.2" y="14.6" width="2.3" height="2.4" rx="0.5" fill="#F2F5FB" fillOpacity="0.85" />
     </svg>
   );
-}
+});

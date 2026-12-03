@@ -51,6 +51,8 @@ export interface Scene {
   layers: SceneLayer[];
 }
 
+export type ColorMode = "dark" | "light";
+
 export type CustomThemeId =
   | "tokyo-night"
   | "catppuccin"
@@ -67,19 +69,25 @@ export type ThemePreference = "auto" | AgentThemeId;
 export interface ThemeMeta {
   id: ThemePreference;
   label: string;
+  lightLabel?: string;
   description: string;
+  lightDescription?: string;
   category: "auto" | "custom" | "agent";
-  /** [canvas, surface, accent, accentSoft] preview dots */
+  /** [canvas, surface, accent, accentSoft] preview dots for dark mode */
   swatches: readonly [string, string, string, string];
+  /** [canvas, surface, accent, accentSoft] preview dots for light mode */
+  lightSwatches: readonly [string, string, string, string];
 }
 
 export interface AgentTheme {
   /** Used as the `data-agent-theme` attribute on the app root. */
   id: AgentThemeId;
+  /** Used as the `data-color-mode` attribute on the app root. */
+  mode: ColorMode;
   /** Opaque CSS colour painted behind the canvas. */
   background: string;
-  /** xterm palette. When `createScene` is set, `xterm.background` must be fully transparent. */
+  /** xterm palette. When `hasScene` is true, `xterm.background` must be fully transparent. */
   xterm: ITheme;
-  /** `null` means a plain static background. */
-  createScene: (() => Scene) | null;
+  /** `false` means a plain static background. */
+  hasScene: boolean;
 }

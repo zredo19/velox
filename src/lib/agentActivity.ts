@@ -30,18 +30,28 @@ const AGY_WAITING_BG =
 const AGY_NAV_CONFIRM = /navigate.*enter\s+(?:to\s+)?(?:confirm|select)/;
 const AGY_PROCEED_CHOICE = /^\s*[>❯]?\s*\d+\.\s*(?:yes|no|allow|deny)\b/im;
 const AGY_PROMPT_LINE = /^\s*>/;
+const AGY_PERMISSION_PROMPT = /requesting permission for:/i;
+const AGY_PROCEED_PROMPT = /do you want to proceed\?/i;
 
 const lower = (lines: string[]) => lines.join("\n").toLowerCase();
 const has = (text: string, ...needles: string[]) => needles.some((n) => text.includes(n));
 
+function findHorizontalRules(lines: string[]): number[] {
+  const rules: number[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (HORIZONTAL_RULE.test(lines[i])) rules.push(i);
+  }
+  return rules;
+}
+
 function detectClaude(title: string, lines: string[]): AgentActivity | null {
   const filled = lines.filter((l) => l.trim());
-  const rules = lines.flatMap((l, i) => (HORIZONTAL_RULE.test(l) ? [i] : []));
-  const footer = lower(rules.length ? lines.slice(rules[rules.length - 1] + 1) : lines);
-  const screen = lower(lines);
 
   // The transcript viewer says nothing about the live turn.
   if (lower(filled.slice(-3)).includes("showing detailed transcript")) return null;
+
+  const rules = findHorizontalRules(lines);
+  const footer = lower(rules.length ? lines.slice(rules[rules.length - 1] + 1) : lines);
 
   // A question or confirmation form. Checked first: its footer is unambiguous.
   if (
@@ -67,6 +77,7 @@ function detectClaude(title: string, lines: string[]): AgentActivity | null {
     if (box.some((l) => /^\s*[❯>]/.test(l))) return "idle";
   }
 
+  const screen = lower(lines);
   if (screen.includes("do you want to proceed?") && /^\s*❯?\s*\d\.\s*(yes|no)\b/im.test(screen)) {
     return "blocked";
   }
@@ -89,32 +100,14 @@ function detectClaude(title: string, lines: string[]): AgentActivity | null {
 }
 
 function detectAgy(title: string, lines: string[]): AgentActivity | null {
-  const screen = lower(lines);
   const filled = lines.filter((l) => l.trim());
-  const rules = lines.flatMap((l, i) => (HORIZONTAL_RULE.test(l) ? [i] : []));
+  const rules = findHorizontalRules(lines);
   const footerLines = rules.length ? lines.slice(rules[rules.length - 1] + 1) : filled.slice(-4);
   const footer = lower(footerLines);
   const bottom = filled.slice(-5);
   const bottomLower = lower(bottom);
 
-  // Locate the ">" input box between consecutive horizontal rules (scanning from the bottom so
-  // an extra task-panel rule below the input box does not mask it).
-  let promptBoxTopRule = -1;
-  for (let r = rules.length - 2; r >= 0; r -= 1) {
-    const between = lines.slice(rules[r] + 1, rules[r + 1]);
-    if (between.some((l) => AGY_PROMPT_LINE.test(l))) {
-      promptBoxTopRule = rules[r];
-      break;
-    }
-  }
-
   // Permission / selection / confirmation dialogs take priority over busy cues.
-  if (
-    screen.includes("requesting permission for:") &&
-    has(screen, "do you want to proceed?", "tab amend", "edit command")
-  ) {
-    return "blocked";
-  }
   if (AGY_NAV_CONFIRM.test(bottomLower) || AGY_NAV_CONFIRM.test(footer)) return "blocked";
   if (
     footer.includes("esc to cancel") &&
@@ -122,8 +115,24 @@ function detectAgy(title: string, lines: string[]): AgentActivity | null {
   ) {
     return "blocked";
   }
-  if (screen.includes("do you want to proceed?") && AGY_PROCEED_CHOICE.test(screen)) {
-    return "blocked";
+
+  let cachedScreen: string | null = null;
+  const getScreen = () => (cachedScreen ??= lower(lines));
+
+  if (lines.some((l) => AGY_PERMISSION_PROMPT.test(l))) {
+    const screen = getScreen();
+    if (
+      screen.includes("requesting permission for:") &&
+      has(screen, "do you want to proceed?", "tab amend", "edit command")
+    ) {
+      return "blocked";
+    }
+  }
+  if (lines.some((l) => AGY_PROCEED_PROMPT.test(l))) {
+    const screen = getScreen();
+    if (screen.includes("do you want to proceed?") && AGY_PROCEED_CHOICE.test(screen)) {
+      return "blocked";
+    }
   }
 
   // Unambiguous working signals: busy OSC title, active footer ("esc to cancel"),
@@ -144,6 +153,18 @@ function detectAgy(title: string, lines: string[]): AgentActivity | null {
   if (AGY_BG_TASKS_FOOTER.test(footer) || bottom.some((l) => AGY_BG_TASKS_BOTTOM.test(l))) {
     return "working";
   }
+
+  // Lazily locate the ">" input box between consecutive horizontal rules (scanning from the
+  // bottom so an extra task-panel rule below the input box does not mask it).
+  let promptBoxTopRule = -1;
+  for (let r = rules.length - 2; r >= 0; r -= 1) {
+    const between = lines.slice(rules[r] + 1, rules[r + 1]);
+    if (between.some((l) => AGY_PROMPT_LINE.test(l))) {
+      promptBoxTopRule = rules[r];
+      break;
+    }
+  }
+
   const taskPanelLines =
     promptBoxTopRule >= 0 ? lines.slice(promptBoxTopRule + 1) : bottom;
   if (taskPanelLines.some((l) => AGY_RUNNING_TASK_ROW.test(l))) {

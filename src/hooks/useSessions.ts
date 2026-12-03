@@ -5,7 +5,6 @@ import type {
   AgentPreset,
   SessionRecord,
   SessionUpdatedEvent,
-  SystemTelemetry,
   VeloxConfig,
 } from "../types/ipc";
 
@@ -72,7 +71,6 @@ export function useSessions() {
   useEffect(() => {
     let mounted = true;
     let unlistenSession: (() => void) | undefined;
-    let unlistenTelemetry: (() => void) | undefined;
     let unlistenSpawnFailed: (() => void) | undefined;
 
     async function init() {
@@ -109,66 +107,35 @@ export function useSessions() {
       if (!mounted) return;
 
       try {
-        const uSession = await veloxApi.onSessionUpdated(
-          (ev: SessionUpdatedEvent) => {
+        // create/wake return as soon as the tab exists; a spawn that then fails is reported here.
+        const [uSession, uSpawnFailed] = await Promise.all([
+          veloxApi.onSessionUpdated((ev: SessionUpdatedEvent) => {
             if (!mounted) return;
             setSessions((prev) => upsertSession(prev, ev.session));
-          },
-        );
+          }),
+          veloxApi.onSessionSpawnFailed((ev) => {
+            if (!mounted) return;
+            setError(ev.message || "Failed to start session");
+            if (!ev.removed) return;
+            setSessions((prev) => {
+              const next = prev.filter((s) => s.id !== ev.sessionId);
+              if (activeIdRef.current === ev.sessionId) {
+                const awake = next.find(
+                  (s) => s.status !== "sleeping" && s.status !== "exited",
+                );
+                setActiveSessionId(awake?.id ?? next[next.length - 1]?.id ?? null);
+              }
+              return next;
+            });
+          }),
+        ]);
         if (!mounted) {
           uSession();
-          return;
-        }
-        unlistenSession = uSession;
-
-        // create/wake return as soon as the tab exists; a spawn that then fails is reported here.
-        const uSpawnFailed = await veloxApi.onSessionSpawnFailed((ev) => {
-          if (!mounted) return;
-          setError(ev.message || "Failed to start session");
-          if (!ev.removed) return;
-          setSessions((prev) => {
-            const next = prev.filter((s) => s.id !== ev.sessionId);
-            if (activeIdRef.current === ev.sessionId) {
-              const awake = next.find(
-                (s) => s.status !== "sleeping" && s.status !== "exited",
-              );
-              setActiveSessionId(awake?.id ?? next[next.length - 1]?.id ?? null);
-            }
-            return next;
-          });
-        });
-        if (!mounted) {
           uSpawnFailed();
           return;
         }
+        unlistenSession = uSession;
         unlistenSpawnFailed = uSpawnFailed;
-
-        const uTelemetry = await veloxApi.onTelemetryUpdated(
-          (ev: SystemTelemetry) => {
-            if (!mounted) return;
-            setSessions((prev) => {
-              let changed = false;
-              const next = prev.map((s) => {
-                const updatedMb = ev.sessionRam[s.id];
-                const nextMb =
-                  s.status === "sleeping" || s.status === "exited"
-                    ? 0
-                    : (updatedMb ?? s.memoryMb);
-                if (Math.round(nextMb) !== Math.round(s.memoryMb)) {
-                  changed = true;
-                  return { ...s, memoryMb: nextMb };
-                }
-                return s;
-              });
-              return changed ? next : prev;
-            });
-          },
-        );
-        if (!mounted) {
-          uTelemetry();
-          return;
-        }
-        unlistenTelemetry = uTelemetry;
       } catch {
         // Ignore event subscription failures outside Tauri runtime
       }
@@ -179,7 +146,6 @@ export function useSessions() {
     return () => {
       mounted = false;
       unlistenSession?.();
-      unlistenTelemetry?.();
       unlistenSpawnFailed?.();
     };
   }, []);

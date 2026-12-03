@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Loader2, Terminal, X } from "lucide-react";
 import { getErrorMessage } from "../../lib/errors";
 import type { TaskTicket } from "../../types/ipc";
@@ -10,7 +10,10 @@ export interface TaskInboxProps {
 
 const MAX_VISIBLE_CARDS = 3;
 
-export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
+export const TaskInbox = memo(function TaskInbox({
+  pendingIncoming,
+  onRespond,
+}: TaskInboxProps) {
   const [pendingAction, setPendingAction] = useState<
     Record<string, "accept" | "reject">
   >({});
@@ -111,7 +114,7 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
       className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2.5 w-[368px] max-w-[calc(100vw-2rem)] pointer-events-none"
     >
       {extraCount > 0 && (
-        <div className="self-end pointer-events-auto px-2.5 py-1 rounded-full bg-[var(--velox-elevated)] border border-white/[0.1] text-[11px] font-mono tabular-nums text-[var(--velox-ink-secondary)] shadow-lg">
+        <div className="self-end pointer-events-auto px-2.5 py-1 rounded-full bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] text-[11px] font-mono tabular-nums text-[var(--velox-ink-secondary)] shadow-[var(--velox-shadow-toast)]">
           +{extraCount} more
         </div>
       )}
@@ -127,10 +130,10 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
         return (
           <div
             key={task.requestId}
-            className={`pointer-events-auto rounded-xl bg-[var(--velox-elevated)] border shadow-2xl p-3.5 space-y-2.5 animate-velox-pop-in transition-colors ${
+            className={`pointer-events-auto rounded-xl bg-[var(--velox-elevated)] border shadow-[var(--velox-shadow-popover)] p-3.5 space-y-2.5 animate-velox-pop-in transition-colors ${
               isPulsing
-                ? "border-amber-400/50 velox-task-pulse"
-                : "border-white/[0.1]"
+                ? "border-amber-500/50 velox-task-pulse"
+                : "border-[var(--velox-border-strong)]"
             }`}
           >
             {/* Header */}
@@ -138,11 +141,11 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
               <div className="min-w-0 space-y-0.5">
                 <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--velox-ink)] min-w-0">
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 bg-amber-400 ${
+                    className={`w-2 h-2 rounded-full shrink-0 bg-amber-500 ${
                       isPulsing ? "velox-dot-pulse" : ""
                     }`}
                   />
-                  <span className="truncate" style={{ color: "#F5B971" }}>
+                  <span className="truncate" style={{ color: "var(--velox-peer-text)" }}>
                     {sender}
                   </span>
                   <ArrowRight className="w-3 h-3 shrink-0 text-[var(--velox-ink-muted)]" />
@@ -161,18 +164,18 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
                 )}
               </div>
 
-              <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/25">
+              <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-[var(--velox-warning-text)] border border-amber-500/28">
                 Task request
               </span>
             </div>
 
             {/* Task text */}
-            <div className="max-h-[160px] overflow-y-auto rounded-lg bg-[var(--velox-canvas)] border border-white/[0.06] px-3 py-2 font-mono text-[12px] leading-relaxed text-[var(--velox-ink)] whitespace-pre-wrap break-words select-text">
+            <div className="max-h-[160px] overflow-y-auto rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border-subtle)] px-3 py-2 font-mono text-[12px] leading-relaxed text-[var(--velox-ink)] whitespace-pre-wrap break-words select-text">
               {task.text}
             </div>
 
             {cardError && (
-              <div className="px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/25 text-[11.5px] text-rose-300">
+              <div className="px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/25 text-[11.5px] text-[var(--velox-danger-text)]">
                 {cardError}
               </div>
             )}
@@ -183,7 +186,7 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
                 type="button"
                 disabled={busy}
                 onClick={() => void handleDecision(task.requestId, false)}
-                className="h-8 px-3 rounded-lg bg-[#1C2130] hover:bg-[#252C40] disabled:opacity-50 disabled:cursor-not-allowed border border-white/[0.08] text-[12px] font-medium text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-[var(--velox-surface)] hover:bg-[var(--velox-hover)] disabled:opacity-50 disabled:cursor-not-allowed border border-[var(--velox-border)] text-[12px] font-medium text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 {activeAction === "reject" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -197,7 +200,7 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
                 type="button"
                 disabled={busy}
                 onClick={() => void handleDecision(task.requestId, true)}
-                className="h-8 px-3.5 rounded-lg bg-[#4E8DF5] hover:bg-[#5E98F7] disabled:opacity-50 disabled:cursor-not-allowed text-[#080B12] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-8 px-3.5 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-[var(--velox-accent-fg)] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 {activeAction === "accept" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -212,4 +215,4 @@ export function TaskInbox({ pendingIncoming, onRespond }: TaskInboxProps) {
       })}
     </div>
   );
-}
+});

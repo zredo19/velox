@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Copy,
   Cpu,
   Keyboard,
   Minus,
+  Moon,
   Palette,
   PanelLeft,
   Plus,
@@ -12,18 +13,28 @@ import {
   Settings,
   ShieldAlert,
   Square,
+  Sun,
   Users,
   X,
 } from "lucide-react";
+import {
+  useMcpSnapshot,
+  useSystemTelemetrySnapshot,
+} from "../hooks/useSystemTelemetry";
+import { getFolderBasename } from "../lib/workspaces";
+import type { ColorMode } from "../themes/types";
 import type {
-  McpGatewaySnapshot,
   SessionRecord,
-  SystemTelemetry,
   TaskTicket,
   TeamSnapshot,
 } from "../types/ipc";
 import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
-import { TeamTasksPopover } from "./team/TeamTasksPopover";
+
+const TeamTasksPopover = lazy(() =>
+  import("./team/TeamTasksPopover").then((m) => ({
+    default: m.TeamTasksPopover,
+  })),
+);
 
 export interface TitleBarProps {
   sidebarOpen: boolean;
@@ -31,25 +42,20 @@ export interface TitleBarProps {
   onOpenLauncher: () => void;
   onOpenPalette: () => void;
   onOpenThemes: () => void;
+  colorMode: ColorMode;
+  onToggleColorMode: () => void;
   onOpenShortcuts: () => void;
   onCopyPath?: (path: string) => void;
   activeSession: SessionRecord | null;
   blockedCount?: number;
   workingCount?: number;
   completedCount?: number;
-  telemetry: SystemTelemetry | null;
-  mcp: McpGatewaySnapshot | null;
   mcpDrawerOpen: boolean;
   onToggleMcpDrawer: () => void;
   onOpenSettings?: () => void;
   team?: TeamSnapshot | null;
   tasks?: TaskTicket[];
   pendingIncomingCount?: number;
-}
-
-function getPathBasename(path: string): string {
-  const parts = path.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? path;
 }
 
 function formatMb(mb: number): string {
@@ -59,20 +65,83 @@ function formatMb(mb: number): string {
   return `${Math.round(mb)} MB`;
 }
 
+const RamPill = memo(function RamPill({
+  onToggleMcpDrawer,
+}: {
+  onToggleMcpDrawer: () => void;
+}) {
+  const telemetry = useSystemTelemetrySnapshot();
+  const totalMb = telemetry?.totalMemoryMb ?? 0;
+  const ramTooltip = telemetry
+    ? `Total ${formatMb(telemetry.totalMemoryMb)} — App ${formatMb(telemetry.appMemoryMb)} · Agents ${formatMb(telemetry.sessionsMemoryMb)} · MCP ${formatMb(telemetry.mcpMemoryMb)} (click to inspect)`
+    : "Memory telemetry";
+
+  return (
+    <button
+      type="button"
+      onClick={onToggleMcpDrawer}
+      title={ramTooltip}
+      style={{ boxShadow: "var(--velox-pill-shadow)" }}
+      className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] transition-colors cursor-pointer"
+    >
+      <Cpu className="w-3 h-3 text-[var(--velox-ink-muted)]" />
+      <span>{formatMb(totalMb)}</span>
+    </button>
+  );
+});
+
+const McpPill = memo(function McpPill({
+  mcpDrawerOpen,
+  onToggleMcpDrawer,
+}: {
+  mcpDrawerOpen: boolean;
+  onToggleMcpDrawer: () => void;
+}) {
+  const mcp = useMcpSnapshot();
+  const activeMcps = mcp?.activeBackends ?? 0;
+  const totalMcps = mcp?.totalBackends ?? 0;
+
+  return (
+    <button
+      type="button"
+      onClick={onToggleMcpDrawer}
+      title="Lazy MCP Gateway controls (Ctrl+Shift+M)"
+      aria-label="Toggle Lazy MCP Gateway drawer"
+      style={{ boxShadow: mcpDrawerOpen ? undefined : "var(--velox-pill-shadow)" }}
+      className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-all duration-150 cursor-pointer ${
+        mcpDrawerOpen
+          ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/40 text-[var(--velox-ink)]"
+          : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+      }`}
+    >
+      <span
+        className={`w-1.5 h-1.5 rounded-full transition-colors ${
+          activeMcps > 0
+            ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.65)]"
+            : "bg-[var(--velox-ink-faint)]"
+        }`}
+      />
+      <span>
+        MCP {activeMcps}/{totalMcps}
+      </span>
+    </button>
+  );
+});
+
 export const TitleBar = memo(function TitleBar({
   sidebarOpen,
   onToggleSidebar,
   onOpenLauncher,
   onOpenPalette,
   onOpenThemes,
+  colorMode,
+  onToggleColorMode,
   onOpenShortcuts,
   onCopyPath,
   activeSession,
   blockedCount = 0,
   workingCount = 0,
   completedCount = 0,
-  telemetry,
-  mcp,
   mcpDrawerOpen,
   onToggleMcpDrawer,
   onOpenSettings,
@@ -83,6 +152,10 @@ export const TitleBar = memo(function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
   const teamBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const handleCloseTeamPopover = useCallback(() => {
+    setTeamPopoverOpen(false);
+  }, []);
 
   const refreshMaximized = useCallback(async () => {
     try {
@@ -96,11 +169,16 @@ export const TitleBar = memo(function TitleBar({
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    let resizeTimer: number | undefined;
     void refreshMaximized();
     try {
       void getCurrentWindow()
         .onResized(() => {
-          if (!disposed) void refreshMaximized();
+          if (disposed) return;
+          window.clearTimeout(resizeTimer);
+          resizeTimer = window.setTimeout(() => {
+            if (!disposed) void refreshMaximized();
+          }, 100);
         })
         .then((fn) => {
           if (disposed) fn();
@@ -114,6 +192,7 @@ export const TitleBar = memo(function TitleBar({
     }
     return () => {
       disposed = true;
+      window.clearTimeout(resizeTimer);
       unlisten?.();
     };
   }, [refreshMaximized]);
@@ -142,14 +221,7 @@ export const TitleBar = memo(function TitleBar({
     }
   }, []);
 
-  const totalMb = telemetry?.totalMemoryMb ?? 0;
-  const ramTooltip = telemetry
-    ? `Total ${formatMb(telemetry.totalMemoryMb)} — App ${formatMb(telemetry.appMemoryMb)} · Agents ${formatMb(telemetry.sessionsMemoryMb)} · MCP ${formatMb(telemetry.mcpMemoryMb)} (click to inspect)`
-    : "Memory telemetry";
-
-  const activeMcps = mcp?.activeBackends ?? 0;
-  const totalMcps = mcp?.totalBackends ?? 0;
-  const cwdBasename = activeSession ? getPathBasename(activeSession.cwd) : "";
+  const cwdBasename = activeSession ? getFolderBasename(activeSession.cwd) : "";
   const fullControlPeers = team?.fullControlPeers ?? [];
   const fullControlLabel =
     fullControlPeers.length === 1
@@ -159,7 +231,7 @@ export const TitleBar = memo(function TitleBar({
         : null;
 
   return (
-    <header className="h-10 shrink-0 bg-[var(--velox-surface)] border-b border-white/[0.07] select-none flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition">
+    <header className="velox-titlebar h-10 shrink-0 bg-[var(--velox-surface)] border-b border-[var(--velox-border)] select-none flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition">
       {/* Left navigation & quick-launch controls */}
       <div className="flex items-center gap-1.5">
         <button
@@ -200,7 +272,7 @@ export const TitleBar = memo(function TitleBar({
           onClick={onOpenLauncher}
           title="New agent session (Ctrl+N)"
           aria-label="New agent session"
-          className="h-6 px-2 flex items-center gap-1 rounded-md text-[12px] font-medium text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 active:scale-[0.97] border border-[var(--velox-accent)]/28 transition-all duration-150 cursor-pointer"
+          className="velox-accent-btn h-6 px-2 flex items-center gap-1 rounded-md text-[12px] font-medium text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 active:scale-[0.97] border border-[var(--velox-accent)]/28 transition-all duration-150 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">New</span>
@@ -211,7 +283,8 @@ export const TitleBar = memo(function TitleBar({
           onClick={onOpenPalette}
           title="Command palette (Ctrl+K)"
           aria-label="Open command palette"
-          className="hidden lg:inline-flex h-6 px-2 items-center gap-1.5 rounded-md bg-white/[0.03] hover:bg-[var(--velox-hover)] border border-white/[0.06] text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
+          style={{ boxShadow: "var(--velox-pill-shadow)" }}
+          className="hidden lg:inline-flex h-6 px-2 items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
         >
           <Search className="w-3 h-3" />
           <span>Search…</span>
@@ -243,10 +316,16 @@ export const TitleBar = memo(function TitleBar({
             </span>
             {activeSession.profile && (
               <span
-                className="text-[10.5px] px-1.5 py-0.2 rounded bg-white/[0.06] shrink-0 pointer-events-none"
+                className="text-[10.5px] px-1.5 py-0.2 rounded font-medium shrink-0 pointer-events-none"
                 style={{
+                  backgroundColor:
+                    activeSession.profile === "trabajo"
+                      ? "var(--velox-profile-work-bg)"
+                      : "var(--velox-profile-other-bg)",
                   color:
-                    activeSession.profile === "trabajo" ? "#7DD3C8" : "#E8B4D9",
+                    activeSession.profile === "trabajo"
+                      ? "var(--velox-profile-work)"
+                      : "var(--velox-profile-other)",
                 }}
               >
                 {activeSession.profile}
@@ -256,7 +335,7 @@ export const TitleBar = memo(function TitleBar({
               type="button"
               onClick={() => onCopyPath?.(activeSession.cwd)}
               title={`Copy path: ${activeSession.cwd}`}
-              className="text-[11.5px] font-mono text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] truncate hidden md:inline px-1.5 py-0.5 rounded hover:bg-white/[0.05] transition-colors cursor-pointer"
+              className="text-[11.5px] font-mono text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] truncate hidden md:inline px-1.5 py-0.5 rounded hover:bg-[var(--velox-tint)] transition-colors cursor-pointer"
             >
               {cwdBasename}
             </button>
@@ -280,46 +359,20 @@ export const TitleBar = memo(function TitleBar({
               onClick={onOpenSettings}
               title={`${fullControlLabel} — clic para abrir Ajustes → Team y desactivar`}
               aria-label={fullControlLabel}
-              className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-amber-500/18 hover:bg-amber-500/28 border border-amber-400/45 text-[11.5px] font-medium text-amber-200 transition-colors cursor-pointer shrink-0"
+              className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-amber-500/18 hover:bg-amber-500/28 border border-amber-500/40 text-[11.5px] font-medium text-[var(--velox-warning-text-strong)] transition-colors cursor-pointer shrink-0"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-              <ShieldAlert className="w-3 h-3 text-amber-300 shrink-0" />
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+              <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)] shrink-0" />
               <span className="max-w-[220px] truncate">{fullControlLabel}</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onToggleMcpDrawer}
-            title={ramTooltip}
-            className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-white/[0.03] hover:bg-[var(--velox-hover)] border border-white/[0.06] text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] transition-colors cursor-pointer"
-          >
-            <Cpu className="w-3 h-3 text-[var(--velox-ink-muted)]" />
-            <span>{formatMb(totalMb)}</span>
-          </button>
+          <RamPill onToggleMcpDrawer={onToggleMcpDrawer} />
 
-          <button
-            type="button"
-            onClick={onToggleMcpDrawer}
-            title="Lazy MCP Gateway controls (Ctrl+Shift+M)"
-            aria-label="Toggle Lazy MCP Gateway drawer"
-            className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-all duration-150 cursor-pointer ${
-              mcpDrawerOpen
-                ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/40 text-[var(--velox-ink)]"
-                : "bg-white/[0.03] border-white/[0.06] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
-            }`}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                activeMcps > 0
-                  ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]"
-                  : "bg-[var(--velox-ink-faint)]"
-              }`}
-            />
-            <span>
-              MCP {activeMcps}/{totalMcps}
-            </span>
-          </button>
+          <McpPill
+            mcpDrawerOpen={mcpDrawerOpen}
+            onToggleMcpDrawer={onToggleMcpDrawer}
+          />
 
           {team?.enabled && (
             <>
@@ -334,10 +387,11 @@ export const TitleBar = memo(function TitleBar({
                 }
                 aria-label="Toggle team tasks popover"
                 aria-expanded={teamPopoverOpen}
+                style={{ boxShadow: teamPopoverOpen ? undefined : "var(--velox-pill-shadow)" }}
                 className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
                   teamPopoverOpen
-                    ? "bg-[var(--velox-active)] border-white/[0.14] text-[var(--velox-ink)]"
-                    : "bg-white/[0.03] border-white/[0.06] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+                    ? "bg-[var(--velox-active)] border-[var(--velox-border-strong)] text-[var(--velox-ink)]"
+                    : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
                 }`}
               >
                 <Users className="w-3 h-3 text-[var(--velox-ink-muted)]" />
@@ -350,19 +404,23 @@ export const TitleBar = memo(function TitleBar({
                   </span>
                 )}
                 {pendingIncomingCount > 0 && (
-                  <span className="px-1.5 py-0 rounded-full bg-amber-500/20 border border-amber-500/35 text-amber-300 text-[10.5px] leading-[15px]">
+                  <span className="px-1.5 py-0 rounded-full bg-amber-500/20 border border-amber-500/35 text-[var(--velox-warning-text)] text-[10.5px] leading-[15px]">
                     {pendingIncomingCount}
                   </span>
                 )}
               </button>
 
-              <TeamTasksPopover
-                open={teamPopoverOpen}
-                onClose={() => setTeamPopoverOpen(false)}
-                team={team}
-                tasks={tasks}
-                anchorRef={teamBtnRef}
-              />
+              {teamPopoverOpen && (
+                <Suspense fallback={null}>
+                  <TeamTasksPopover
+                    open={teamPopoverOpen}
+                    onClose={handleCloseTeamPopover}
+                    team={team}
+                    tasks={tasks}
+                    anchorRef={teamBtnRef}
+                  />
+                </Suspense>
+              )}
             </>
           )}
 
@@ -374,6 +432,27 @@ export const TitleBar = memo(function TitleBar({
             className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-accent-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
             <Palette className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleColorMode}
+            title={
+              colorMode === "dark"
+                ? "Switch to light mode (Ctrl+Shift+L)"
+                : "Switch to dark mode (Ctrl+Shift+L)"
+            }
+            aria-label={
+              colorMode === "dark" ? "Switch to light mode" : "Switch to dark mode"
+            }
+            aria-pressed={colorMode === "light"}
+            className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] active:scale-95 transition-all cursor-pointer"
+          >
+            {colorMode === "dark" ? (
+              <Sun className="w-3.5 h-3.5" />
+            ) : (
+              <Moon className="w-3.5 h-3.5" />
+            )}
           </button>
 
           <button
@@ -400,12 +479,12 @@ export const TitleBar = memo(function TitleBar({
         </div>
 
         {/* Native Windows caption buttons */}
-        <div className="flex items-center h-full border-l border-white/[0.06]">
+        <div className="flex items-center h-full border-l border-[var(--velox-border-subtle)]">
           <button
             type="button"
             onClick={handleMinimize}
             aria-label="Minimize window"
-            className="h-full w-11 flex items-center justify-center text-[var(--velox-ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--velox-ink)] transition-colors"
+            className="h-full w-11 flex items-center justify-center text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-tint)] hover:text-[var(--velox-ink)] transition-colors"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
@@ -413,7 +492,7 @@ export const TitleBar = memo(function TitleBar({
             type="button"
             onClick={handleToggleMaximize}
             aria-label={maximized ? "Restore window" : "Maximize window"}
-            className="h-full w-11 flex items-center justify-center text-[var(--velox-ink-secondary)] hover:bg-white/[0.06] hover:text-[var(--velox-ink)] transition-colors"
+            className="h-full w-11 flex items-center justify-center text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-tint)] hover:text-[var(--velox-ink)] transition-colors"
           >
             {maximized ? (
               <Copy className="w-3 h-3" />

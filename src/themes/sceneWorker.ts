@@ -3,36 +3,10 @@
  * (OffscreenCanvas), so every frame is committed from here straight to the compositor:
  * the main thread runs no animation frames, layout or paint for the wallpaper.
  */
-import { createAgyScene } from "./agy/agyScene";
-import { createClaudeScene } from "./claude/claudeScene";
-import { createCodexScene } from "./codex/codexScene";
-import { createOpencodeScene } from "./opencode/opencodeScene";
-import {
-  createCatppuccinScene,
-  createDraculaScene,
-  createGruvboxScene,
-  createMatrixScene,
-  createNordScene,
-  createSynthwaveScene,
-  createTokyoNightScene,
-} from "./custom/customScenes";
+import { createSceneById } from "./sceneFactories";
 import { runScene, type SceneLoop } from "./shared/sceneLoop";
-import type { Scene } from "./types";
+import type { ColorMode } from "./types";
 import type { SceneWorkerReply, SceneWorkerRequest } from "./sceneWorkerProtocol";
-
-const SCENES: Record<string, () => Scene> = {
-  agy: createAgyScene,
-  claude: createClaudeScene,
-  codex: createCodexScene,
-  opencode: createOpencodeScene,
-  "tokyo-night": createTokyoNightScene,
-  catppuccin: createCatppuccinScene,
-  synthwave: createSynthwaveScene,
-  nord: createNordScene,
-  dracula: createDraculaScene,
-  gruvbox: createGruvboxScene,
-  matrix: createMatrixScene,
-};
 
 const port = self as unknown as {
   postMessage(message: SceneWorkerReply): void;
@@ -44,12 +18,13 @@ let canvases: OffscreenCanvas[] = [];
 let lastResize: [number, number, number, number] | null = null;
 let lastMode: "live" | "slow" | "paused" = "paused";
 
-function mountScene(kind: string) {
+function mountScene(kind: string, colorMode: ColorMode) {
   loop?.dispose();
   loop = null;
-  const create = SCENES[kind];
-  if (!create || canvases.length === 0) return;
-  loop = runScene(create(), canvases, (boxes, backdrop) =>
+  if (canvases.length === 0) return;
+  const scene = createSceneById(kind, colorMode);
+  if (!scene) return;
+  loop = runScene(scene, canvases, (boxes, backdrop) =>
     port.postMessage({ type: "layout", boxes, backdrop }),
   );
   if (lastResize) {
@@ -62,11 +37,11 @@ port.onmessage = ({ data }) => {
   switch (data.type) {
     case "init": {
       canvases = data.canvases;
-      mountScene(data.kind);
+      mountScene(data.kind, data.mode);
       break;
     }
     case "switch": {
-      mountScene(data.kind);
+      mountScene(data.kind, data.mode);
       break;
     }
     case "resize":

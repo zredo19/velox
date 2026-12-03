@@ -33,12 +33,12 @@ export const EmptyState = memo(function EmptyState({
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            "radial-gradient(circle 480px at 50% 35%, color-mix(in srgb, var(--velox-accent) 10%, transparent), transparent 72%)",
+            "radial-gradient(circle 520px at 50% 34%, color-mix(in srgb, var(--velox-accent) 11%, transparent), transparent 72%)",
         }}
       />
 
       <div className="relative w-full max-w-[548px] flex flex-col items-center">
-        <div className="mb-5 p-2 rounded-2xl bg-[var(--velox-surface)] border border-white/[0.08] shadow-xl animate-velox-pop-in">
+        <div className="velox-card-porcelain mb-5 p-2.5 rounded-2xl bg-[var(--velox-surface)] border border-[var(--velox-border)] shadow-[var(--velox-shadow-popover)] animate-velox-pop-in">
           <VeloxLogo className="w-10 h-10" />
         </div>
 
@@ -62,10 +62,10 @@ export const EmptyState = memo(function EmptyState({
               style={{
                 animationDelay: `${idx * 35}ms`,
               }}
-              className="group text-left px-3.5 py-3 rounded-xl bg-[var(--velox-surface)] hover:bg-[var(--velox-elevated)] active:scale-[0.985] border border-white/[0.07] hover:border-white/[0.16] transition-all duration-150 cursor-pointer flex items-start gap-3 animate-velox-card-rise"
+              className="velox-card-porcelain group text-left px-3.5 py-3 rounded-xl bg-[var(--velox-surface)] hover:bg-[var(--velox-elevated)] active:scale-[0.985] border border-[var(--velox-border)] hover:border-[var(--velox-border-strong)] transition-all duration-150 cursor-pointer flex items-start gap-3 animate-velox-card-rise"
             >
               <div
-                className="mt-0.5 w-8 h-8 rounded-lg bg-[var(--velox-canvas)] border border-white/[0.07] flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105"
+                className="mt-0.5 w-8 h-8 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border-subtle)] flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105"
               >
                 <AgentIcon kind={preset.kind} className="w-4 h-4" active />
               </div>
@@ -77,10 +77,16 @@ export const EmptyState = memo(function EmptyState({
                   </span>
                   {preset.profile && (
                     <span
-                      className="text-[10.5px] px-1.5 py-0.2 rounded bg-white/[0.06] font-medium"
+                      className="text-[10.5px] px-1.5 py-0.2 rounded font-medium"
                       style={{
+                        backgroundColor:
+                          preset.profile === "trabajo"
+                            ? "var(--velox-profile-work-bg)"
+                            : "var(--velox-profile-other-bg)",
                         color:
-                          preset.profile === "trabajo" ? "#7DD3C8" : "#E8B4D9",
+                          preset.profile === "trabajo"
+                            ? "var(--velox-profile-work)"
+                            : "var(--velox-profile-other)",
                       }}
                     >
                       {preset.profile}
@@ -99,7 +105,7 @@ export const EmptyState = memo(function EmptyState({
           <button
             type="button"
             onClick={onOpenLauncher}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/12 hover:bg-[var(--velox-accent)]/22 active:scale-[0.98] border border-[var(--velox-accent)]/28 transition-all cursor-pointer"
+            className="velox-accent-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/12 hover:bg-[var(--velox-accent)]/22 active:scale-[0.98] border border-[var(--velox-accent)]/28 transition-all cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Open launcher</span>
@@ -110,7 +116,7 @@ export const EmptyState = memo(function EmptyState({
             <button
               type="button"
               onClick={onOpenPalette}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] bg-[var(--velox-surface)] hover:bg-[var(--velox-elevated)] active:scale-[0.98] border border-white/[0.08] transition-all cursor-pointer"
+              className="velox-card-porcelain inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] bg-[var(--velox-surface)] hover:bg-[var(--velox-elevated)] active:scale-[0.98] border border-[var(--velox-border)] transition-all cursor-pointer"
             >
               <Command className="w-3.5 h-3.5" />
               <span>Command palette</span>

@@ -12,6 +12,7 @@ import {
   Server,
   Settings,
   Sparkles,
+  Sun,
   Volume2,
   VolumeX,
   ZoomIn,
@@ -20,7 +21,8 @@ import {
 } from "lucide-react";
 import type { AgentPreset, SessionRecord } from "../types/ipc";
 import { THEME_OPTIONS } from "../themes/registry";
-import type { ThemePreference } from "../themes/types";
+import type { ColorMode, ThemePreference } from "../themes/types";
+import { useBackdropClose } from "../lib/useBackdropClose";
 import { AgentIcon } from "./icons/AgentIcons";
 
 export interface CommandPaletteProps {
@@ -32,11 +34,13 @@ export interface CommandPaletteProps {
   animatedBackgrounds: boolean;
   completionSound: boolean;
   themePreference: ThemePreference;
+  colorMode: ColorMode;
   onSelectSession: (id: string) => void;
   onQuickLaunch: (presetId: string) => void;
   onOpenLauncher: () => void;
   onOpenThemes: () => void;
   onSelectTheme: (pref: ThemePreference) => void;
+  onToggleColorMode: () => void;
   onToggleSidebar: () => void;
   onToggleMcpDrawer: () => void;
   onOpenSettings: () => void;
@@ -91,11 +95,13 @@ export function CommandPalette({
   animatedBackgrounds,
   completionSound,
   themePreference,
+  colorMode,
   onSelectSession,
   onQuickLaunch,
   onOpenLauncher,
   onOpenThemes,
   onSelectTheme,
+  onToggleColorMode,
   onToggleSidebar,
   onToggleMcpDrawer,
   onOpenSettings,
@@ -113,6 +119,7 @@ export function CommandPalette({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const backdropClose = useBackdropClose(onClose);
 
   const items = useMemo<PaletteItem[]>(() => {
     const out: PaletteItem[] = [];
@@ -234,6 +241,21 @@ export function CommandPalette({
         run: onOpenThemes,
       },
       {
+        id: "action:color-mode",
+        section: "Actions",
+        label: colorMode === "dark" ? "Switch to light mode" : "Switch to dark mode",
+        subtitle: "Toggle white daylight or dark surfaces for all themes",
+        keywords: "light dark mode theme white claro oscuro appearance",
+        shortcut: "Ctrl+Shift+L",
+        icon:
+          colorMode === "dark" ? (
+            <Sun className="w-4 h-4 text-[var(--velox-accent-soft)]" />
+          ) : (
+            <Moon className="w-4 h-4 text-[var(--velox-accent-soft)]" />
+          ),
+        run: onToggleColorMode,
+      },
+      {
         id: "action:animated",
         section: "Actions",
         label: animatedBackgrounds
@@ -307,17 +329,21 @@ export function CommandPalette({
     );
 
     for (const meta of THEME_OPTIONS) {
+      const swatches = colorMode === "light" ? meta.lightSwatches : meta.swatches;
+      const label = colorMode === "light" ? (meta.lightLabel ?? meta.label) : meta.label;
+      const description =
+        colorMode === "light" ? (meta.lightDescription ?? meta.description) : meta.description;
       out.push({
         id: `theme:${meta.id}`,
         section: "Themes",
-        label: `Theme: ${meta.label}`,
-        subtitle: meta.description,
-        keywords: `theme color wallpaper ${meta.label} ${meta.id} ${meta.description}`,
+        label: `Theme: ${label}`,
+        subtitle: description,
+        keywords: `theme color wallpaper ${meta.label} ${meta.lightLabel ?? ""} ${meta.id} ${description}`,
         badge: themePreference === meta.id ? "active" : undefined,
         icon: (
           <span
-            className="w-3.5 h-3.5 rounded-full border border-white/20"
-            style={{ backgroundColor: meta.swatches[2] }}
+            className="w-3.5 h-3.5 rounded-full border border-[var(--velox-border-strong)]"
+            style={{ backgroundColor: swatches[2] }}
           />
         ),
         run: () => onSelectTheme(meta.id),
@@ -332,11 +358,13 @@ export function CommandPalette({
     animatedBackgrounds,
     completionSound,
     themePreference,
+    colorMode,
     onSelectSession,
     onQuickLaunch,
     onOpenLauncher,
     onOpenThemes,
     onSelectTheme,
+    onToggleColorMode,
     onToggleSidebar,
     onToggleMcpDrawer,
     onOpenSettings,
@@ -419,17 +447,15 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-black/55 backdrop-blur-[2px] p-4 animate-velox-fade-in"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-[var(--velox-backdrop)] backdrop-blur-[5px] p-4 animate-velox-fade-in"
+      {...backdropClose}
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
     >
-      <div className="w-full max-w-[540px] rounded-xl bg-[var(--velox-surface)] border border-white/[0.11] shadow-[0_28px_70px_-20px_rgba(0,0,0,0.85)] overflow-hidden animate-velox-pop-in">
+      <div className="w-full max-w-[540px] rounded-xl bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
         {/* Search input */}
-        <div className="flex items-center gap-2.5 px-4 h-12 border-b border-white/[0.08]">
+        <div className="flex items-center gap-2.5 px-4 h-12 border-b border-[var(--velox-border)]">
           <Search className="w-4 h-4 text-[var(--velox-ink-muted)] shrink-0" />
           <input
             ref={inputRef}
@@ -478,7 +504,7 @@ export function CommandPalette({
                         : "text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-hover)]"
                     }`}
                   >
-                    <div className="w-6 h-6 rounded-md bg-[var(--velox-canvas)] border border-white/[0.07] flex items-center justify-center shrink-0">
+                    <div className="w-6 h-6 rounded-md bg-[var(--velox-canvas)] border border-[var(--velox-border-subtle)] flex items-center justify-center shrink-0">
                       {item.icon}
                     </div>
                     <div className="flex-1 min-w-0">
@@ -487,7 +513,7 @@ export function CommandPalette({
                           {item.label}
                         </span>
                         {item.badge && (
-                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-white/[0.06] text-[var(--velox-ink-soft)] shrink-0">
+                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[var(--velox-tint)] text-[var(--velox-ink-soft)] shrink-0">
                             {item.badge}
                           </span>
                         )}
@@ -507,7 +533,7 @@ export function CommandPalette({
         </div>
 
         {/* Footer hints */}
-        <div className="px-3.5 py-2 border-t border-white/[0.07] bg-[var(--velox-canvas)]/55 flex items-center justify-between text-[11px] text-[var(--velox-ink-muted)]">
+        <div className="px-3.5 py-2 border-t border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/55 flex items-center justify-between text-[11px] text-[var(--velox-ink-muted)]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <span className="velox-kbd">↑↓</span> navigate

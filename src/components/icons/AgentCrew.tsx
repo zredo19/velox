@@ -82,12 +82,12 @@ const CREW: readonly Critter[] = [
       ".BBBBBBBBB.",
       "..BB...BB..",
     ],
-    body: ["#EDEAE6"],
-    light: "#FFFFFF",
-    dark: "#5C5855",
-    eye: "#FDFCFC",
+    body: ["var(--velox-crew-oc-body)"],
+    light: "var(--velox-crew-oc-light)",
+    dark: "var(--velox-crew-oc-dark)",
+    eye: "var(--velox-crew-oc-eye)",
     accent: "#9E9994",
-    glow: "rgba(244, 242, 240, 0.28)",
+    glow: "rgba(120, 113, 108, 0.22)",
   },
   {
     /* OpenAI Blossom-inspired Codex critter in iconic OpenAI emerald */
@@ -125,13 +125,33 @@ const ACT_MAX_MS = 5200;
 const WAVE_CHANCE = 0.12;
 const WAVE_STAGGER_MS = 110;
 
-function CritterArt({ critter }: { critter: Critter }) {
-  const pixels: React.ReactNode[] = [];
-  const eyes: React.ReactNode[] = [];
+interface PathBucket {
+  fill: string;
+  d: string;
+}
+
+function buildCritterPaths(critter: Critter): {
+  pixels: PathBucket[];
+  eyes: PathBucket[];
+} {
+  const pixelMap = new Map<string, string[]>();
+  const eyeMap = new Map<string, string[]>();
+
   critter.map.forEach((line, y) => {
-    for (let x = 0; x < line.length; x++) {
+    let x = 0;
+    while (x < line.length) {
       const ch = line[x];
-      if (ch === ".") continue;
+      if (ch === ".") {
+        x += 1;
+        continue;
+      }
+      const isEye = ch === "E" && !(critter.name === "Antigravity" && y > 4);
+      let run = 1;
+      while (x + run < line.length && line[x + run] === ch) {
+        const nextIsEye = line[x + run] === "E" && !(critter.name === "Antigravity" && y > 4);
+        if (nextIsEye !== isEye) break;
+        run += 1;
+      }
       const fill =
         ch === "L"
           ? critter.light
@@ -142,12 +162,29 @@ function CritterArt({ critter }: { critter: Critter }) {
               : ch === "A" || ch === "F"
                 ? critter.accent
                 : critter.body[Math.min(y, critter.body.length - 1)];
-      const rect = <rect key={`${x}-${y}`} x={x} y={y} width="1" height="1" fill={fill} />;
-      // Antigravity's smile is drawn in its eye colour: only the top row of E's are eyes.
-      if (ch === "E" && !(critter.name === "Antigravity" && y > 4)) eyes.push(rect);
-      else pixels.push(rect);
+      const bucket = isEye ? eyeMap : pixelMap;
+      let segs = bucket.get(fill);
+      if (!segs) {
+        segs = [];
+        bucket.set(fill, segs);
+      }
+      segs.push(`M${x} ${y}h${run}v1h-${run}z`);
+      x += run;
     }
   });
+
+  const toBuckets = (m: Map<string, string[]>): PathBucket[] =>
+    Array.from(m.entries(), ([fill, segs]) => ({ fill, d: segs.join("") }));
+
+  return { pixels: toBuckets(pixelMap), eyes: toBuckets(eyeMap) };
+}
+
+const CRITTER_PATHS = new Map<string, { pixels: PathBucket[]; eyes: PathBucket[] }>(
+  CREW.map((critter) => [critter.name, buildCritterPaths(critter)]),
+);
+
+function CritterArt({ critter }: { critter: Critter }) {
+  const paths = CRITTER_PATHS.get(critter.name)!;
   return (
     <svg
       viewBox={`0 0 ${COLS} ${ROWS}`}
@@ -157,10 +194,25 @@ function CritterArt({ critter }: { critter: Critter }) {
       aria-hidden="true"
       style={{ filter: `drop-shadow(0 0 4px ${critter.glow})` }}
     >
-      {pixels}
-      <g className="velox-crew-eyes">{eyes}</g>
+      {paths.pixels.map((p) => (
+        <path key={p.fill} d={p.d} fill={p.fill} />
+      ))}
+      <g className="velox-crew-eyes">
+        {paths.eyes.map((p) => (
+          <path key={p.fill} d={p.d} fill={p.fill} />
+        ))}
+      </g>
     </svg>
   );
+}
+
+function triggerCritterAct(el: HTMLElement, act: "hop" | "blink") {
+  // Only force reflow when restarting an in-progress animation.
+  if (el.hasAttribute("data-act")) {
+    el.removeAttribute("data-act");
+    void el.offsetWidth;
+  }
+  el.setAttribute("data-act", act);
 }
 
 export const AgentCrew = memo(function AgentCrew({
@@ -172,14 +224,14 @@ export const AgentCrew = memo(function AgentCrew({
 
   useEffect(() => {
     let timer = 0;
+    const playTimers = new Set<number>();
     const play = (el: HTMLElement | undefined, act: "hop" | "blink", delay = 0) => {
       if (!el) return;
-      window.setTimeout(() => {
-        // Restart the animation even if the same one just ran.
-        el.removeAttribute("data-act");
-        void el.offsetWidth;
-        el.setAttribute("data-act", act);
+      const t = window.setTimeout(() => {
+        playTimers.delete(t);
+        triggerCritterAct(el, act);
       }, delay);
+      playTimers.add(t);
     };
     const next = () => {
       timer = window.setTimeout(() => {
@@ -198,7 +250,11 @@ export const AgentCrew = memo(function AgentCrew({
       }, ACT_MIN_MS + Math.random() * (ACT_MAX_MS - ACT_MIN_MS));
     };
     next();
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      for (const t of playTimers) window.clearTimeout(t);
+      playTimers.clear();
+    };
   }, []);
 
   return (
@@ -215,10 +271,7 @@ export const AgentCrew = memo(function AgentCrew({
           aria-label={onCritterClick ? `Launch ${critter.name}` : critter.name}
           className="velox-crew-critter bg-transparent border-0 p-0 focus:outline-none"
           onClick={(e) => {
-            const el = e.currentTarget;
-            el.removeAttribute("data-act");
-            void el.offsetWidth;
-            el.setAttribute("data-act", "hop");
+            triggerCritterAct(e.currentTarget, "hop");
             onCritterClick?.(critter.kind);
           }}
           onAnimationEnd={(e) => {

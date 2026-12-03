@@ -3,10 +3,115 @@ import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
 import type {
   LocalMessageEvent,
+  LocalSessionInfo,
+  PeerStatus,
+  RemoteSessionInfo,
   SessionRecord,
   TaskTicket,
   TeamSnapshot,
 } from "../types/ipc";
+
+function stringArraysEqual(a: string[], b: string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function remoteSessionsEqual(a: RemoteSessionInfo, b: RemoteSessionInfo): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.agentKind === b.agentKind &&
+    a.activeAgent === b.activeAgent &&
+    a.status === b.status &&
+    a.folder === b.folder &&
+    a.lastActiveAt === b.lastActiveAt &&
+    a.summary === b.summary &&
+    a.cols === b.cols &&
+    a.rows === b.rows
+  );
+}
+
+function localSessionsEqual(a: LocalSessionInfo[], b: LocalSessionInfo[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].shared !== b[i].shared || !remoteSessionsEqual(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function peerEqual(a: PeerStatus, b: PeerStatus): boolean {
+  if (
+    a.name !== b.name ||
+    a.host !== b.host ||
+    a.port !== b.port ||
+    a.online !== b.online ||
+    a.displayName !== b.displayName ||
+    a.lastError !== b.lastError ||
+    a.localFullControl !== b.localFullControl ||
+    a.remoteFullControl !== b.remoteFullControl ||
+    a.fullControlActive !== b.fullControlActive ||
+    a.sessions.length !== b.sessions.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.sessions.length; i += 1) {
+    if (!remoteSessionsEqual(a.sessions[i], b.sessions[i])) return false;
+  }
+  return true;
+}
+
+function teamSnapshotsEqual(a: TeamSnapshot | null, b: TeamSnapshot | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.enabled !== b.enabled ||
+    a.displayName !== b.displayName ||
+    a.listenAddr !== b.listenAddr ||
+    a.serverError !== b.serverError ||
+    a.tailscaleIp !== b.tailscaleIp ||
+    a.peers.length !== b.peers.length ||
+    !stringArraysEqual(a.watchers, b.watchers) ||
+    !stringArraysEqual(a.fullControlPeers, b.fullControlPeers) ||
+    !localSessionsEqual(a.localSessions, b.localSessions)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.peers.length; i += 1) {
+    if (!peerEqual(a.peers[i], b.peers[i])) return false;
+  }
+  return true;
+}
+
+function taskListsEqual(a: TaskTicket[], b: TaskTicket[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.requestId !== y.requestId ||
+      x.direction !== y.direction ||
+      x.peer !== y.peer ||
+      x.sessionId !== y.sessionId ||
+      x.sessionTitle !== y.sessionTitle ||
+      x.fromName !== y.fromName ||
+      x.fromSession !== y.fromSession ||
+      x.text !== y.text ||
+      x.state !== y.state ||
+      x.message !== y.message ||
+      x.createdAt !== y.createdAt ||
+      x.updatedAt !== y.updatedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function isUnavailableTeamError(err: unknown): boolean {
   const msg = getErrorMessage(err, "").toLowerCase();
@@ -95,27 +200,31 @@ export function useTeam(options?: UseTeamOptions): UseTeamResult {
       ]);
 
       if (statusResult.status === "fulfilled") {
-        setTeam(statusResult.value);
-        setError(null);
+        setTeam((prev) =>
+          teamSnapshotsEqual(prev, statusResult.value) ? prev : statusResult.value,
+        );
+        setError((prev) => (prev === null ? prev : null));
       } else if (isUnavailableTeamError(statusResult.reason)) {
         setTeam(null);
-        setTasks([]);
-        setError(null);
+        setTasks((prev) => (prev.length === 0 ? prev : []));
+        setError((prev) => (prev === null ? prev : null));
         return;
       } else {
         setError(getErrorMessage(statusResult.reason, "Failed to load team status"));
       }
 
       if (tasksResult.status === "fulfilled") {
-        setTasks(tasksResult.value);
+        setTasks((prev) =>
+          taskListsEqual(prev, tasksResult.value) ? prev : tasksResult.value,
+        );
       } else if (isUnavailableTeamError(tasksResult.reason)) {
-        setTasks([]);
+        setTasks((prev) => (prev.length === 0 ? prev : []));
       }
     } catch (err) {
       if (isUnavailableTeamError(err)) {
         setTeam(null);
-        setTasks([]);
-        setError(null);
+        setTasks((prev) => (prev.length === 0 ? prev : []));
+        setError((prev) => (prev === null ? prev : null));
         return;
       }
       setError(getErrorMessage(err, "Failed to load team status"));
@@ -134,45 +243,50 @@ export function useTeam(options?: UseTeamOptions): UseTeamResult {
       if (!mounted) return;
 
       try {
-        const uTeam = await veloxApi.onTeamUpdated((ev) => {
-          if (mounted) {
-            setTeam(ev);
-            setError(null);
-          }
-        });
-        if (mounted) unlistenTeam = uTeam;
-        else uTeam();
-
-        const uTasks = await veloxApi.onTeamTasksUpdated((ev) => {
-          if (mounted) setTasks(ev);
-        });
-        if (mounted) unlistenTasks = uTasks;
-        else uTasks();
-
-        const uLocal = await veloxApi.onTeamLocalMessage((ev) => {
-          if (!mounted) return;
-          setLocalMessages((prev) => upsertLocalMessage(prev, ev));
-          if (ev.isRemote) {
-            onRemoteAutoMessageRef.current?.(ev);
-          }
-          const prevTimer = timers.get(ev.id);
-          if (prevTimer !== undefined) {
-            window.clearTimeout(prevTimer);
-          }
-          const ttl =
-            ev.status === "queued"
-              ? LOCAL_MESSAGE_QUEUED_TTL_MS
-              : LOCAL_MESSAGE_TTL_MS;
-          const nextTimer = window.setTimeout(() => {
-            timers.delete(ev.id);
+        const [uTeam, uTasks, uLocal] = await Promise.all([
+          veloxApi.onTeamUpdated((ev) => {
             if (mounted) {
-              setLocalMessages((prev) => prev.filter((m) => m.id !== ev.id));
+              setTeam((prev) => (teamSnapshotsEqual(prev, ev) ? prev : ev));
+              setError((prev) => (prev === null ? prev : null));
             }
-          }, ttl);
-          timers.set(ev.id, nextTimer);
-        });
-        if (mounted) unlistenLocalMsg = uLocal;
-        else uLocal();
+          }),
+          veloxApi.onTeamTasksUpdated((ev) => {
+            if (mounted) {
+              setTasks((prev) => (taskListsEqual(prev, ev) ? prev : ev));
+            }
+          }),
+          veloxApi.onTeamLocalMessage((ev) => {
+            if (!mounted) return;
+            setLocalMessages((prev) => upsertLocalMessage(prev, ev));
+            if (ev.isRemote) {
+              onRemoteAutoMessageRef.current?.(ev);
+            }
+            const prevTimer = timers.get(ev.id);
+            if (prevTimer !== undefined) {
+              window.clearTimeout(prevTimer);
+            }
+            const ttl =
+              ev.status === "queued"
+                ? LOCAL_MESSAGE_QUEUED_TTL_MS
+                : LOCAL_MESSAGE_TTL_MS;
+            const nextTimer = window.setTimeout(() => {
+              timers.delete(ev.id);
+              if (mounted) {
+                setLocalMessages((prev) => prev.filter((m) => m.id !== ev.id));
+              }
+            }, ttl);
+            timers.set(ev.id, nextTimer);
+          }),
+        ]);
+        if (mounted) {
+          unlistenTeam = uTeam;
+          unlistenTasks = uTasks;
+          unlistenLocalMsg = uLocal;
+        } else {
+          uTeam();
+          uTasks();
+          uLocal();
+        }
       } catch {
         // Ignore event listener failures outside Tauri runtime or when disabled
       }

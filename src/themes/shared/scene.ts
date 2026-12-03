@@ -100,11 +100,27 @@ export interface SceneStyle {
   cloudHigh: string;
   /** Soft wash around the emblem, painted once as the CSS backdrop. */
   glow: string;
+  /** Optional opposing soft celestial wash for multi-stop daylight backdrops. */
+  secondaryGlow?: string;
+  /** Starfield & twinkling dot colour (defaults to white for dark skies). */
+  starColor?: string;
+  /** Shooting star streak colour (defaults to starColor). */
+  shootingStarColor?: string;
+  /** Multiplier applied to star opacity (`0` hides stars completely, e.g. clean daylight). */
+  starOpacityScale?: number;
+  /** Max opacity of drifting ambient glyphs/pixels (defaults to 0.30). */
+  ambientAlphaMax?: number;
+  /** Render drifting ambient particles as soft light motes only, without code glyphs. */
+  ambientPixelsOnly?: boolean;
+  /** Peak opacity of orbiting sparks around the emblem (defaults to 0.75). */
+  sparkAlpha?: number;
   ambientColors: readonly string[];
   ambientGlyphs: readonly string[];
   sparkColors: readonly string[];
   /** Overall opacity of the emblem. */
   emblemAlpha: number;
+  /** Overall opacity of the strolling mascot (defaults to 0.9). */
+  mascotAlpha?: number;
   createEmblem: () => Emblem;
   mascot: Mascot;
 }
@@ -187,16 +203,36 @@ export function createSpriteScene(style: SceneStyle): Scene {
   let stars: Star[] = [];
   let twinklers: Star[] = [];
   let glyphAtlas: { canvas: AnyCanvas; tile: number } | null = null;
+  // Dependency keys so sidebar toggles (contentLeft-only) skip rebuilding identical sprites.
+  let atlasDpr = Number.NaN;
+  let mascotDpr = Number.NaN;
+  let starsKey = "";
+  let cloudsKey = "";
+  let haloKey = "";
+  let emblemKey = "";
+  let kfWidth = 0;
+  let kfHeight = 0;
   // Cached layout geometry: avoids per-frame object allocations in the 60fps loop.
   let cachedCentre = { x: 0, y: 0 };
   let cachedFullBox: Rect = { x: 0, y: 0, width: 0, height: 0 };
   let cachedStarBox: Rect = { x: 0, y: 0, width: 0, height: 0 };
   let cachedWalkerBox: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
+  const starColor = style.starColor ?? "#FFFFFF";
+  const shootingStarColor = style.shootingStarColor ?? starColor;
+  const starOpacityScale = style.starOpacityScale ?? 1;
+  const ambientAlphaMax = style.ambientAlphaMax ?? 0.3;
+  const ambientAlphaBase = ambientAlphaMax * 0.33;
+  const ambientAlphaSwing = ambientAlphaMax - ambientAlphaBase;
+  const ambientPixelsOnly = style.ambientPixelsOnly ?? false;
+  const sparkAlpha = style.sparkAlpha ?? 0.75;
+  const mascotAlpha = style.mascotAlpha ?? 0.9;
+
   /* Rare pixel shooting star: one brief diagonal streak every ~14 seconds. */
   const SHOOT_PERIOD_SEC = 14.5;
   const SHOOT_DURATION_SEC = 0.72;
   const drawShootingStar = (ctx: Ctx2D, t: number) => {
+    if (starOpacityScale <= 0) return;
     const cycle = Math.floor(t / SHOOT_PERIOD_SEC);
     const local = t - cycle * SHOOT_PERIOD_SEC;
     if (local > SHOOT_DURATION_SEC || width < NARROW) return;
@@ -213,11 +249,11 @@ export function createSpriteScene(style: SceneStyle): Scene {
     const fade = Math.sin(progress * Math.PI);
     const px = 2 / dpr;
 
-    ctx.fillStyle = "#FFFFFF";
+    ctx.fillStyle = shootingStarColor;
     const steps = 7;
     for (let i = 0; i < steps; i++) {
       const k = i / steps;
-      ctx.globalAlpha = fade * (1 - k) * 0.65;
+      ctx.globalAlpha = fade * (1 - k) * 0.65 * starOpacityScale;
       const sx = Math.round((headX - k * 34) * dpr) / dpr;
       const sy = Math.round((headY - k * 14.3) * dpr) / dpr;
       ctx.fillRect(sx, sy, px, px);
@@ -325,14 +361,16 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 
   const drawAmbient = (ctx: Ctx2D, t: number) => {
+    if (ambientAlphaMax <= 0) return;
     const areaWidth = width - left;
-    const atlas = glyphAtlas;
+    const atlas = ambientPixelsOnly ? null : glyphAtlas;
     for (const a of ambient) {
       // Only over the terminal area: behind the sidebar text they would read as noise.
       const x = left + a.x * areaWidth;
       const y = a.y * height;
-      ctx.globalAlpha = 0.1 + 0.2 * (0.5 + 0.5 * Math.sin(t * a.speed + a.phase));
-      if (a.pixel || !atlas) {
+      ctx.globalAlpha =
+        ambientAlphaBase + ambientAlphaSwing * (0.5 + 0.5 * Math.sin(t * a.speed + a.phase));
+      if (ambientPixelsOnly || a.pixel || !atlas) {
         ctx.fillStyle = style.ambientColors[a.color];
         ctx.fillRect(x, y, 2.5, 2.5);
       } else {
@@ -355,23 +393,25 @@ export function createSpriteScene(style: SceneStyle): Scene {
 
   /* Small squares orbiting the emblem and blinking; a few fillRects, drawn live. */
   const drawSparks = (ctx: Ctx2D, t: number, x: number, y: number) => {
+    if (sparkAlpha <= 0) return;
     for (let i = 0; i < SPARKS; i++) {
       const angle = (i / SPARKS) * Math.PI * 2 + t * (i % 2 ? 0.35 : -0.25);
       const orbit = radius * (0.8 + 0.45 * ((i * 0.37) % 1) + 0.08 * Math.sin(t * 1.3 + i));
       ctx.fillStyle = style.sparkColors[i % style.sparkColors.length];
-      ctx.globalAlpha = Math.max(0, Math.sin(t * 2.4 + i * 2.1)) * 0.75;
+      ctx.globalAlpha = Math.max(0, Math.sin(t * 2.4 + i * 2.1)) * sparkAlpha;
       ctx.fillRect(x + Math.cos(angle) * orbit, y + Math.sin(angle) * orbit, 3, 3);
     }
     ctx.globalAlpha = 1;
   };
 
-  /* The night sky behind everything: painted once, it never moves. */
+  /* The sky behind everything: painted once, it never moves. */
   const starfield: SceneLayer = {
     fps: 0,
     box: () => cachedFullBox,
     draw(ctx) {
-      ctx.fillStyle = "#FFFFFF";
-      for (const s of stars) if (!s.twinkle) drawStar(ctx, s, s.alpha);
+      if (starOpacityScale <= 0) return;
+      ctx.fillStyle = starColor;
+      for (const s of stars) if (!s.twinkle) drawStar(ctx, s, s.alpha * starOpacityScale);
       ctx.globalAlpha = 1;
     },
   };
@@ -382,14 +422,16 @@ export function createSpriteScene(style: SceneStyle): Scene {
     fps: 10,
     box: () => cachedFullBox,
     draw(ctx, t) {
-      ctx.fillStyle = "#FFFFFF";
-      for (const s of twinklers) {
-        const wave = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
-        // Mostly calm, with a soft swell now and then.
-        drawStar(ctx, s, 0.08 + (s.alpha + 0.35) * wave * wave);
+      if (starOpacityScale > 0) {
+        ctx.fillStyle = starColor;
+        for (const s of twinklers) {
+          const wave = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
+          // Mostly calm, with a soft swell now and then.
+          drawStar(ctx, s, (0.08 + (s.alpha + 0.35) * wave * wave) * starOpacityScale);
+        }
+        ctx.globalAlpha = 1;
+        drawShootingStar(ctx, t);
       }
-      ctx.globalAlpha = 1;
-      drawShootingStar(ctx, t);
       drawClouds(ctx, t);
       drawAmbient(ctx, t);
     },
@@ -471,8 +513,11 @@ export function createSpriteScene(style: SceneStyle): Scene {
   let lastWalkerX = Number.NaN;
   let lastWalkerY = Number.NaN;
   let lastWalkerPose = Number.NaN;
+  let cachedLayoutT = Number.NaN;
+  const cachedLayoutResult = { walking: false, pose: 0, x: 0, y: 0 };
 
   const walkerLayout = (t: number) => {
+    if (t === cachedLayoutT) return cachedLayoutResult;
     const walking = Math.abs(Math.cos(t * MASCOT_STROLL_SPEED)) > 0.35;
     const pose = mascot.pose(t, walking);
     const box = cachedWalkerBox;
@@ -480,7 +525,12 @@ export function createSpriteScene(style: SceneStyle): Scene {
     const bob = Math.sin(t * mascot.bobSpeed) * mascot.bob;
     const x = snap(width - MASCOT_RIGHT - mascot.width - MASCOT_STROLL + stroll - pad, box.x);
     const y = snap(height - MASCOT_BOTTOM - mascot.height + bob - pad, box.y);
-    return { walking, pose, x, y };
+    cachedLayoutT = t;
+    cachedLayoutResult.walking = walking;
+    cachedLayoutResult.pose = pose;
+    cachedLayoutResult.x = x;
+    cachedLayoutResult.y = y;
+    return cachedLayoutResult;
   };
 
   const walker: SceneLayer = {
@@ -506,7 +556,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
       lastWalkerX = x;
       lastWalkerY = y;
       lastWalkerPose = pose;
-      ctx.globalAlpha = 0.9;
+      ctx.globalAlpha = mascotAlpha;
       // Whole device pixels of this layer's canvas, so the pixel art is copied 1:1.
       ctx.drawImage(
         mascotSprite,
@@ -547,26 +597,109 @@ export function createSpriteScene(style: SceneStyle): Scene {
         height: mascot.height + mascot.bob * 2 + 4,
       };
 
-      clouds = area < NARROW ? [] : CLOUDS.map((c) => buildCloud(base * c.s));
-      halo = buildHalo();
-      glyphAtlas = buildGlyphAtlas();
-      buildStars();
-      emblem.prepare(radius, dpr);
+      const nextCloudsKey = area < NARROW ? `none@${dpr}` : `${base.toFixed(4)}@${dpr}`;
+      if (nextCloudsKey !== cloudsKey) {
+        cloudsKey = nextCloudsKey;
+        clouds = area < NARROW ? [] : CLOUDS.map((c) => buildCloud(base * c.s));
+      }
 
-      keyframes.a = makeCanvas(Math.round(cachedStarBox.width * dpr), Math.round(cachedStarBox.height * dpr));
-      keyframes.b = makeCanvas(Math.round(cachedStarBox.width * dpr), Math.round(cachedStarBox.height * dpr));
+      const nextHaloKey = `${radius.toFixed(4)}@${dpr}`;
+      if (nextHaloKey !== haloKey) {
+        haloKey = nextHaloKey;
+        halo = buildHalo();
+      }
+
+      if (!ambientPixelsOnly && (!glyphAtlas || atlasDpr !== dpr)) {
+        atlasDpr = dpr;
+        glyphAtlas = buildGlyphAtlas();
+      }
+
+      if (starOpacityScale > 0) {
+        const nextStarsKey = `${width}x${height}@${dpr}`;
+        if (nextStarsKey !== starsKey) {
+          starsKey = nextStarsKey;
+          buildStars();
+        }
+      }
+
+      const nextEmblemKey = `${radius.toFixed(4)}@${dpr}`;
+      if (nextEmblemKey !== emblemKey) {
+        emblemKey = nextEmblemKey;
+        emblem.prepare(radius, dpr);
+      }
+
+      const nextKfW = Math.round(cachedStarBox.width * dpr);
+      const nextKfH = Math.round(cachedStarBox.height * dpr);
+      if (!keyframes.a || !keyframes.b || nextKfW !== kfWidth || nextKfH !== kfHeight) {
+        kfWidth = nextKfW;
+        kfHeight = nextKfH;
+        keyframes.a = makeCanvas(nextKfW, nextKfH);
+        keyframes.b = makeCanvas(nextKfW, nextKfH);
+      }
       keyframes.key = Number.NaN;
-      mascotSprite = makeCanvas((mascot.width + pad * 2) * dpr, (mascot.height + pad * 2) * dpr);
-      mascotPose = Number.NaN;
+
+      if (!mascotSprite || mascotDpr !== dpr) {
+        mascotDpr = dpr;
+        mascotSprite = makeCanvas((mascot.width + pad * 2) * dpr, (mascot.height + pad * 2) * dpr);
+        mascotPose = Number.NaN;
+      }
       lastWalkerX = Number.NaN;
       lastWalkerY = Number.NaN;
       lastWalkerPose = Number.NaN;
+      cachedLayoutT = Number.NaN;
     },
 
     backdrop() {
       const { x, y } = cachedCentre;
       const reach = Math.round(Math.max(width - left, height) * 0.75);
-      return `radial-gradient(circle ${reach}px at ${Math.round(x)}px ${Math.round(y)}px, ${style.glow}, transparent)`;
+      const primary = `radial-gradient(circle ${reach}px at ${Math.round(x)}px ${Math.round(y)}px, ${style.glow}, transparent 72%)`;
+      if (!style.secondaryGlow) {
+        return `radial-gradient(circle ${reach}px at ${Math.round(x)}px ${Math.round(y)}px, ${style.glow}, transparent)`;
+      }
+      const secReach = Math.round(Math.max(width, height) * 0.68);
+      const secX = Math.round(left + (width - left) * 0.14);
+      const secY = Math.round(height * 0.88);
+      const secondary = `radial-gradient(circle ${secReach}px at ${secX}px ${secY}px, ${style.secondaryGlow}, transparent 74%)`;
+      const veil = `linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 32%)`;
+      return `${veil}, ${primary}, ${secondary}`;
+    },
+  };
+}
+
+export function makePixelMascot(config: {
+  bodyMap: readonly string[];
+  feet: readonly [string, string];
+  colors: Record<string, string>;
+  blinkBg: string;
+  bob?: number;
+  bobSpeed?: number;
+  px?: number;
+}): Mascot {
+  const px = config.px ?? 5;
+  const blinking = (t: number) => t % 4.1 < 0.16;
+  const step = (t: number, walking: boolean) => (walking && Math.floor(t * 3.2) % 2 === 1 ? 1 : 0);
+
+  return {
+    width: config.bodyMap[0].length * px,
+    height: (config.bodyMap.length + 1) * px,
+    bob: config.bob ?? 3,
+    bobSpeed: config.bobSpeed ?? 2.0,
+    pose: (t, walking) => step(t, walking) * 2 + (blinking(t) ? 1 : 0),
+    draw(ctx, x, y, t, walking) {
+      const blink = blinking(t);
+      const s = step(t, walking);
+      const paint = (rows: readonly string[], offset: number) => {
+        rows.forEach((line, r) => {
+          for (let c = 0; c < line.length; c++) {
+            const ch = line[c];
+            if (ch === ".") continue;
+            ctx.fillStyle = ch === "E" && blink ? config.blinkBg : (config.colors[ch] ?? "#FFFFFF");
+            ctx.fillRect(x + c * px, y + (r + offset) * px, px - 0.5, px - 0.5);
+          }
+        });
+      };
+      paint(config.bodyMap, 0);
+      paint([config.feet[s]], config.bodyMap.length);
     },
   };
 }

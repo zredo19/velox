@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { ArrowDownLeft, ArrowUpRight, Users } from "lucide-react";
 import type { TaskTicket, TeamSnapshot } from "../../types/ipc";
 import { formatTaskTime, getTaskStateBadge } from "./taskStyles";
@@ -11,7 +11,7 @@ export interface TeamTasksPopoverProps {
   anchorRef: React.RefObject<HTMLButtonElement | null>;
 }
 
-export function TeamTasksPopover({
+export const TeamTasksPopover = memo(function TeamTasksPopover({
   open,
   onClose,
   team,
@@ -60,11 +60,11 @@ export function TeamTasksPopover({
       ref={popoverRef}
       role="dialog"
       aria-label="Team activity and tasks"
-      className="fixed right-3 top-11 z-50 w-[396px] max-w-[calc(100vw-1.5rem)] max-h-[70vh] rounded-xl bg-[var(--velox-elevated)] border border-white/[0.1] shadow-2xl flex flex-col overflow-hidden animate-velox-pop-in"
+      className="fixed right-3 top-11 z-50 w-[396px] max-w-[calc(100vw-1.5rem)] max-h-[70vh] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in"
     >
-      <div className="px-3.5 py-2.5 border-b border-white/[0.07] flex items-center justify-between gap-2 bg-[var(--velox-surface)]/80">
+      <div className="px-3.5 py-2.5 border-b border-[var(--velox-border-subtle)] flex items-center justify-between gap-2 bg-[var(--velox-surface)]/80">
         <div className="flex items-center gap-2 min-w-0">
-          <Users className="w-3.5 h-3.5 text-[#9CC2FF] shrink-0" />
+          <Users className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
           <span className="text-[12.5px] font-medium text-[var(--velox-ink)] truncate">
             Team tasks
           </span>
@@ -82,12 +82,12 @@ export function TeamTasksPopover({
       </div>
 
       {team.watchers.length > 0 && (
-        <div className="px-3.5 py-1.5 border-b border-white/[0.06] bg-white/[0.02] text-[11px] text-[var(--velox-ink-secondary)] truncate">
+        <div className="px-3.5 py-1.5 border-b border-[var(--velox-border-subtle)] bg-[var(--velox-tint-subtle)] text-[11px] text-[var(--velox-ink-secondary)] truncate">
           Watching now: {team.watchers.join(", ")}
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto divide-y divide-white/[0.06]">
+      <div className="flex-1 overflow-y-auto divide-y divide-[var(--velox-border-subtle)]">
         {recentTasks.length === 0 ? (
           <div className="py-10 px-4 text-center text-[12px] text-[var(--velox-ink-muted)]">
             No team tasks yet
@@ -102,24 +102,24 @@ export function TeamTasksPopover({
             return (
               <div
                 key={task.requestId}
-                className="px-3.5 py-2.5 space-y-1 hover:bg-white/[0.02] transition-colors"
+                className="px-3.5 py-2.5 space-y-1 hover:bg-[var(--velox-tint-subtle)] transition-colors"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0 text-[12px]">
                     {task.direction === "incoming" ? (
                       <ArrowDownLeft
                         aria-label="Incoming"
-                        className="w-3.5 h-3.5 text-amber-300 shrink-0"
+                        className="w-3.5 h-3.5 text-[var(--velox-warning-text)] shrink-0"
                       />
                     ) : (
                       <ArrowUpRight
                         aria-label="Outgoing"
-                        className="w-3.5 h-3.5 text-[#9CC2FF] shrink-0"
+                        className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0"
                       />
                     )}
                     <span
                       className="font-medium shrink-0"
-                      style={{ color: "#F5B971" }}
+                      style={{ color: "var(--velox-peer-text)" }}
                     >
                       {peerLabel}
                     </span>
@@ -159,4 +159,4 @@ export function TeamTasksPopover({
       </div>
     </div>
   );
-}
+});

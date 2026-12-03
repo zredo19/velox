@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Moon, Server, X, Zap } from "lucide-react";
-import type { McpGatewaySnapshot, SystemTelemetry } from "../types/ipc";
+import {
+  sleepAllMcps,
+  sleepMcpBackend,
+  useMcpSnapshot,
+  useSystemTelemetrySnapshot,
+} from "../hooks/useSystemTelemetry";
+import type { McpGatewaySnapshot } from "../types/ipc";
+import { useBackdropClose } from "../lib/useBackdropClose";
 
 export interface McpDrawerProps {
   open: boolean;
   onClose: () => void;
-  mcp: McpGatewaySnapshot | null;
-  telemetry: SystemTelemetry | null;
-  onSleepBackend: (name: string) => Promise<void>;
-  onSleepAllMcps: () => Promise<void>;
   onSleepIdleSessions: () => Promise<void>;
 }
 
@@ -31,22 +34,22 @@ function formatModeLabel(mode: McpGatewaySnapshot["mode"]): {
     case "embedded":
       return {
         label: "Embedded",
-        className: "bg-emerald-500/15 text-emerald-300 border-emerald-500/25",
+        className: "bg-emerald-500/15 text-[var(--velox-success-text)] border-emerald-500/28",
       };
     case "externalAttached":
       return {
         label: "External",
-        className: "bg-sky-500/15 text-sky-300 border-sky-500/25",
+        className: "bg-sky-500/15 text-[var(--velox-info-text)] border-sky-500/28",
       };
     case "error":
       return {
         label: "Error",
-        className: "bg-rose-500/15 text-rose-300 border-rose-500/25",
+        className: "bg-rose-500/15 text-[var(--velox-danger-text)] border-rose-500/28",
       };
     case "disabled":
       return {
         label: "Disabled",
-        className: "bg-slate-500/15 text-slate-300 border-slate-500/25",
+        className: "bg-slate-500/15 text-[var(--velox-ink-secondary)] border-slate-500/28",
       };
   }
 }
@@ -54,14 +57,13 @@ function formatModeLabel(mode: McpGatewaySnapshot["mode"]): {
 export function McpDrawer({
   open,
   onClose,
-  mcp,
-  telemetry,
-  onSleepBackend,
-  onSleepAllMcps,
   onSleepIdleSessions,
 }: McpDrawerProps) {
+  const mcp = useMcpSnapshot();
+  const telemetry = useSystemTelemetrySnapshot();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
+  const backdropClose = useBackdropClose(onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -114,8 +116,8 @@ export function McpDrawer({
     <div className="fixed inset-0 z-50 flex justify-end">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[1.5px] animate-velox-fade-in"
-        onClick={onClose}
+        className="fixed inset-0 bg-[var(--velox-backdrop-soft)] backdrop-blur-[4px] animate-velox-fade-in"
+        {...backdropClose}
       />
 
       {/* Slide-over drawer */}
@@ -125,10 +127,10 @@ export function McpDrawer({
         role="dialog"
         aria-modal="true"
         aria-label="Lazy MCP Gateway"
-        className="relative z-10 w-[378px] max-w-[92vw] h-full bg-[var(--velox-surface)] border-l border-white/[0.1] shadow-2xl flex flex-col outline-none animate-velox-slide-in"
+        className="relative z-10 w-[378px] max-w-[92vw] h-full bg-[var(--velox-modal-bg)] border-l border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] flex flex-col outline-none animate-velox-slide-in"
       >
         {/* Header */}
-        <div className="px-4 py-3.5 border-b border-white/[0.07] flex items-start justify-between gap-3">
+        <div className="px-4 py-3.5 border-b border-[var(--velox-border-subtle)] flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Server className="w-4 h-4 text-[var(--velox-accent-soft)] shrink-0" />
@@ -159,7 +161,7 @@ export function McpDrawer({
         </div>
 
         {/* Summary metrics */}
-        <div className="grid grid-cols-3 border-b border-white/[0.07] divide-x divide-white/[0.06] bg-[var(--velox-canvas)]/55">
+        <div className="grid grid-cols-3 border-b border-[var(--velox-border-subtle)] divide-x divide-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/55">
           <div className="px-3.5 py-2.5">
             <div className="text-[11px] text-[var(--velox-ink-soft)]">Total RAM</div>
             <div className="text-[14px] font-mono font-semibold tabular-nums text-[var(--velox-ink)] mt-0.5">
@@ -183,8 +185,8 @@ export function McpDrawer({
         </div>
 
         {/* Visual RAM distribution bar */}
-        <div className="px-4 py-2.5 border-b border-white/[0.07] bg-[var(--velox-canvas)]/35">
-          <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden flex gap-px">
+        <div className="px-4 py-2.5 border-b border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/35">
+          <div className="h-1.5 w-full rounded-full bg-[var(--velox-tint)] overflow-hidden flex gap-px">
             <div
               className="h-full bg-slate-400/75 transition-all duration-300"
               style={{ width: `${appPct}%` }}
@@ -196,7 +198,7 @@ export function McpDrawer({
               title={`Agents: ${agentsRam} MB`}
             />
             <div
-              className="h-full bg-emerald-400 transition-all duration-300"
+              className="h-full bg-emerald-500 transition-all duration-300"
               style={{ width: `${mcpPct}%` }}
               title={`MCP Backends: ${mcpRam} MB`}
             />
@@ -211,19 +213,19 @@ export function McpDrawer({
               Agents {agentsRam}M
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               MCP {mcpRam}M
             </span>
           </div>
         </div>
 
         {/* Quick power actions */}
-        <div className="px-4 py-3 border-b border-white/[0.07] flex gap-2">
+        <div className="px-4 py-3 border-b border-[var(--velox-border-subtle)] flex gap-2">
           <button
             type="button"
             disabled={busyKey !== null || activeMcps === 0}
-            onClick={() => void runAction("all-mcps", onSleepAllMcps)}
-            className="flex-1 h-8 px-2.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed text-[var(--velox-ink)] border border-white/[0.08] transition-all cursor-pointer"
+            onClick={() => void runAction("all-mcps", sleepAllMcps)}
+            className="flex-1 h-8 px-2.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed text-[var(--velox-ink)] border border-[var(--velox-border)] transition-all cursor-pointer"
           >
             <Moon className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
             <span>Sleep all MCPs</span>
@@ -232,16 +234,16 @@ export function McpDrawer({
             type="button"
             disabled={busyKey !== null || activeSessions <= 1}
             onClick={() => void runAction("idle-sessions", onSleepIdleSessions)}
-            className="flex-1 h-8 px-2.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed text-[var(--velox-ink)] border border-white/[0.08] transition-all cursor-pointer"
+            className="flex-1 h-8 px-2.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed text-[var(--velox-ink)] border border-[var(--velox-border)] transition-all cursor-pointer"
           >
-            <Zap className="w-3.5 h-3.5 text-emerald-300" />
+            <Zap className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
             <span>Sleep idle tabs</span>
           </button>
         </div>
 
         {/* Error banner if any */}
         {mcp?.error && (
-          <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[12px] text-rose-300">
+          <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[12px] text-[var(--velox-danger-text)]">
             {mcp.error}
           </div>
         )}
@@ -266,13 +268,13 @@ export function McpDrawer({
               return (
                 <div
                   key={backend.name}
-                  className="px-3 py-2.5 rounded-xl bg-[var(--velox-canvas)]/70 border border-white/[0.06] hover:border-white/[0.11] transition-colors flex items-center justify-between gap-2"
+                  className="px-3 py-2.5 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] hover:border-[var(--velox-border-strong)] transition-colors flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${backend.running
-                            ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]"
+                            ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.65)]"
                             : "bg-[var(--velox-ink-faint)]"
                           }`}
                       />
@@ -283,7 +285,7 @@ export function McpDrawer({
                     <div className="text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-soft)] mt-1 pl-3.5">
                       {backend.running ? (
                         <>
-                          <span className="text-emerald-300/90">
+                          <span className="text-[var(--velox-success-text)]">
                             Active · {Math.round(backend.memoryMb)} MB
                           </span>
                           {countdown && (
@@ -307,10 +309,10 @@ export function McpDrawer({
                       disabled={isBusy}
                       onClick={() =>
                         void runAction(backend.name, () =>
-                          onSleepBackend(backend.name),
+                          sleepMcpBackend(backend.name),
                         )
                       }
-                      className="shrink-0 h-7 px-2.5 rounded-md text-[11.5px] font-medium text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-95 border border-white/[0.07] transition-all cursor-pointer disabled:opacity-50"
+                      className="shrink-0 h-7 px-2.5 rounded-md text-[11.5px] font-medium text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-95 border border-[var(--velox-border)] transition-all cursor-pointer disabled:opacity-50"
                     >
                       {isBusy ? "..." : "Sleep"}
                     </button>

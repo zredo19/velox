@@ -4,10 +4,25 @@
   color-scheme: dark;
   --velox-canvas: #0B0D12;
   --velox-surface: #11141C;
+  --velox-modal-bg: var(--velox-surface);
+  --velox-card-bg: var(--velox-surface);
   --velox-elevated: #171B26;
   --velox-hover: #1C2130;
   --velox-active: #1F2638;
-  --velox-border: rgba(255, 255, 255, 0.07);
+  --velox-border-subtle: rgba(255, 255, 255, 0.06);
+  --velox-border: rgba(255, 255, 255, 0.08);
+  --velox-border-strong: rgba(255, 255, 255, 0.12);
+  --velox-tint-subtle: rgba(255, 255, 255, 0.03);
+  --velox-tint: rgba(255, 255, 255, 0.06);
+  --velox-tint-strong: rgba(255, 255, 255, 0.10);
+  --velox-pill-bg: var(--velox-tint-subtle);
+  --velox-pill-border: var(--velox-border-subtle);
+  --velox-pill-shadow: none;
+  --velox-backdrop: rgba(0, 0, 0, 0.60);
+  --velox-backdrop-soft: rgba(0, 0, 0, 0.45);
+  --velox-shadow-modal: 0 28px 70px -20px rgba(0, 0, 0, 0.85);
+  --velox-shadow-popover: 0 18px 40px -12px rgba(0, 0, 0, 0.80);
+  --velox-shadow-toast: 0 14px 34px -10px rgba(0, 0, 0, 0.85);
   --velox-ink: #E6EAF2;
   --velox-ink-secondary: #98A2B8;
   --velox-ink-muted: #64708A;
@@ -15,7 +30,36 @@
   --velox-ink-faint: #52607A;
   --velox-accent: #4E8DF5;
   --velox-accent-soft: #9CC2FF;
+  --velox-accent-fg: #080B12;
+  --velox-danger-text: #FDA4AF;
+  --velox-success-text: #6EE7B7;
+  --velox-warning-text: #FCD34D;
+  --velox-warning-text-strong: #FDE68A;
+  --velox-info-text: #7DD3FC;
+  --velox-peer-text: #F5B971;
+  --velox-profile-work: #7DD3C8;
+  --velox-profile-work-bg: var(--velox-tint);
+  --velox-profile-other: #E8B4D9;
+  --velox-profile-other-bg: var(--velox-tint);
+  --velox-scrollbar: rgba(152, 162, 184, 0.18);
+  --velox-scrollbar-hover: rgba(152, 162, 184, 0.36);
+  --velox-agent-claude: #F08F69;
+  --velox-agent-claude-muted: #A2604A;
+  --velox-agent-agy: #60A5FA;
+  --velox-agent-codex: #19C37D;
+  --velox-agent-codex-muted: #177A54;
+  --velox-agent-opencode: #F4F2F0;
+  --velox-agent-opencode-inner: #6B6662;
+  --velox-agent-opencode-muted: #87827E;
+  --velox-agent-shell: #94A3B8;
+  --velox-agent-shell-muted: #52607A;
+  --velox-crew-oc-body: #EDEAE6;
+  --velox-crew-oc-light: #FFFFFF;
+  --velox-crew-oc-dark: #5C5855;
+  --velox-crew-oc-eye: #FDFCFC;
 }
+
+/* ---- Dark Mode Themes ---------------------------------------------------------------- */
 
 /* Claude sessions: warm espresso chrome. Redefined on the app root, so it only affects its subtree. */
 [data-agent-theme="claude"] {
@@ -193,6 +237,296 @@
   --velox-accent-soft: #80FFBF;
 }
 
+/* ---- Light Mode Base (Velox Slate) & All 12 Calm Pastel Silk Palettes ---------------- */
+
+[data-color-mode="light"] {
+  color-scheme: light;
+  --velox-canvas: #E3EAF4;
+  --velox-surface: #D1DDEC;
+  --velox-modal-bg: #EFF3F9;
+  --velox-card-bg: rgba(255, 255, 255, 0.88);
+  --velox-elevated: #C3D2E5;
+  --velox-hover: #B8C9E0;
+  --velox-active: #B2C8E8;
+  --velox-border-subtle: rgba(15, 23, 42, 0.105);
+  --velox-border: rgba(15, 23, 42, 0.165);
+  --velox-border-strong: rgba(15, 23, 42, 0.245);
+  --velox-tint-subtle: rgba(15, 23, 42, 0.045);
+  --velox-tint: rgba(15, 23, 42, 0.075);
+  --velox-tint-strong: rgba(15, 23, 42, 0.12);
+  --velox-pill-bg: rgba(255, 255, 255, 0.78);
+  --velox-pill-border: rgba(15, 23, 42, 0.15);
+  --velox-pill-shadow: 0 1px 2px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --velox-backdrop: color-mix(in srgb, var(--velox-surface) 74%, rgba(15, 23, 42, 0.28));
+  --velox-backdrop-soft: color-mix(in srgb, var(--velox-surface) 58%, rgba(15, 23, 42, 0.22));
+  --velox-shadow-modal:
+    0 28px 72px -18px color-mix(in srgb, var(--velox-accent) 20%, rgba(15, 23, 42, 0.24)),
+    0 8px 24px -8px rgba(15, 23, 42, 0.14),
+    0 0 0 1px rgba(255, 255, 255, 0.88) inset;
+  --velox-shadow-popover:
+    0 18px 42px -12px color-mix(in srgb, var(--velox-accent) 18%, rgba(15, 23, 42, 0.20)),
+    0 4px 12px -4px rgba(15, 23, 42, 0.10),
+    0 0 0 1px rgba(255, 255, 255, 0.88) inset;
+  --velox-shadow-toast:
+    0 16px 38px -10px color-mix(in srgb, var(--velox-accent) 20%, rgba(15, 23, 42, 0.18)),
+    0 3px 10px -2px rgba(15, 23, 42, 0.10),
+    0 0 0 1px rgba(255, 255, 255, 0.92) inset;
+  --velox-ink: #151D30;
+  --velox-ink-secondary: #323E59;
+  --velox-ink-muted: #52607D;
+  --velox-ink-soft: #43506B;
+  --velox-ink-faint: #6D7B98;
+  --velox-accent: #245ED8;
+  --velox-accent-soft: #1847B5;
+  --velox-accent-fg: #FFFFFF;
+  --velox-danger-text: #AE1634;
+  --velox-success-text: #04684B;
+  --velox-warning-text: #994405;
+  --velox-warning-text-strong: #7C3406;
+  --velox-info-text: #035C8E;
+  --velox-peer-text: #994405;
+  --velox-profile-work: #09615A;
+  --velox-profile-work-bg: rgba(13, 148, 136, 0.15);
+  --velox-profile-other: #92154C;
+  --velox-profile-other-bg: rgba(219, 39, 119, 0.13);
+  --velox-scrollbar: rgba(15, 23, 42, 0.22);
+  --velox-scrollbar-hover: rgba(15, 23, 42, 0.38);
+  --velox-agent-claude: #C8532F;
+  --velox-agent-claude-muted: #9E6856;
+  --velox-agent-agy: #1D58DB;
+  --velox-agent-codex: #0A8452;
+  --velox-agent-codex-muted: #4C8770;
+  --velox-agent-opencode: #2E2A27;
+  --velox-agent-opencode-inner: #A39D97;
+  --velox-agent-opencode-muted: #6C6661;
+  --velox-agent-shell: #3B495E;
+  --velox-agent-shell-muted: #75869C;
+  --velox-crew-oc-body: #4C4844;
+  --velox-crew-oc-light: #6E6863;
+  --velox-crew-oc-dark: #B5B0AA;
+  --velox-crew-oc-eye: #FAFAF9;
+}
+
+/* Light: Claude Porcelain (warm toasted parchment & sandstone chrome) */
+[data-color-mode="light"][data-agent-theme="claude"] {
+  --velox-canvas: #EFE6DB;
+  --velox-surface: #E0D3C3;
+  --velox-modal-bg: #F6F0E8;
+  --velox-elevated: #D4C4B1;
+  --velox-hover: #C9B7A2;
+  --velox-active: #DCBFAA;
+  --velox-border-subtle: rgba(68, 38, 24, 0.115);
+  --velox-border: rgba(68, 38, 24, 0.18);
+  --velox-border-strong: rgba(68, 38, 24, 0.265);
+  --velox-ink: #261A14;
+  --velox-ink-secondary: #4D3B31;
+  --velox-ink-muted: #6D584D;
+  --velox-ink-soft: #5E493E;
+  --velox-ink-faint: #897367;
+  --velox-accent: #BD4D2B;
+  --velox-accent-soft: #96371A;
+}
+
+/* Light: Antigravity Daylight (calm celestial sky & slate-blue chrome) */
+[data-color-mode="light"][data-agent-theme="agy"] {
+  --velox-canvas: #E0E9F8;
+  --velox-surface: #CEDCF2;
+  --velox-modal-bg: #EDF3FC;
+  --velox-elevated: #C0D2EE;
+  --velox-hover: #B4C8E8;
+  --velox-active: #AEC7F0;
+  --velox-border-subtle: rgba(23, 37, 84, 0.11);
+  --velox-border: rgba(23, 37, 84, 0.17);
+  --velox-border-strong: rgba(23, 37, 84, 0.25);
+  --velox-ink: #141D33;
+  --velox-ink-secondary: #344364;
+  --velox-ink-muted: #536386;
+  --velox-ink-soft: #435375;
+  --velox-ink-faint: #7181A3;
+  --velox-accent: #1E58DC;
+  --velox-accent-soft: #1744B8;
+}
+
+/* Light: Codex Mint (botanical sage mist & jade chrome) */
+[data-color-mode="light"][data-agent-theme="codex"] {
+  --velox-canvas: #DCEEE4;
+  --velox-surface: #C8E1D3;
+  --velox-modal-bg: #EAF6EF;
+  --velox-elevated: #B9D8C7;
+  --velox-hover: #ACCFC0;
+  --velox-active: #A5D0BA;
+  --velox-border-subtle: rgba(16, 56, 42, 0.11);
+  --velox-border: rgba(16, 56, 42, 0.175);
+  --velox-border-strong: rgba(16, 56, 42, 0.255);
+  --velox-ink: #10261D;
+  --velox-ink-secondary: #2B4E40;
+  --velox-ink-muted: #496F60;
+  --velox-ink-soft: #3A5F50;
+  --velox-ink-faint: #698E7F;
+  --velox-accent: #0A8452;
+  --velox-accent-soft: #06663E;
+}
+
+/* Light: OpenCode Paper (gallery stone & warm architectural rag) */
+[data-color-mode="light"][data-agent-theme="opencode"] {
+  --velox-canvas: #EAE8E2;
+  --velox-surface: #DAD7CF;
+  --velox-modal-bg: #F3F2EE;
+  --velox-elevated: #CDC9BF;
+  --velox-hover: #C2BEB3;
+  --velox-active: #C1BCB0;
+  --velox-border-subtle: rgba(28, 25, 23, 0.115);
+  --velox-border: rgba(28, 25, 23, 0.18);
+  --velox-border-strong: rgba(28, 25, 23, 0.265);
+  --velox-ink: #1D1A18;
+  --velox-ink-secondary: #433E3B;
+  --velox-ink-muted: #645E59;
+  --velox-ink-soft: #544F4A;
+  --velox-ink-faint: #817B75;
+  --velox-accent: #24201F;
+  --velox-accent-soft: #171413;
+}
+
+/* Light: Tokyo Day (calm twilight-periwinkle paper & indigo-mist chrome) */
+[data-color-mode="light"][data-agent-theme="tokyo-night"] {
+  --velox-canvas: #E1E6F5;
+  --velox-surface: #CFD7ED;
+  --velox-modal-bg: #ECEFF9;
+  --velox-elevated: #C1CBE6;
+  --velox-hover: #B5C1E0;
+  --velox-active: #B2C1EB;
+  --velox-border-subtle: rgba(30, 41, 90, 0.115);
+  --velox-border: rgba(30, 41, 90, 0.175);
+  --velox-border-strong: rgba(30, 41, 90, 0.255);
+  --velox-ink: #181E38;
+  --velox-ink-secondary: #38436C;
+  --velox-ink-muted: #56628D;
+  --velox-ink-soft: #47537D;
+  --velox-ink-faint: #7480A8;
+  --velox-accent: #3356CE;
+  --velox-accent-soft: #223FA6;
+}
+
+/* Light: Catppuccin Latte (deepened Latte base & mantle chrome) */
+[data-color-mode="light"][data-agent-theme="catppuccin"] {
+  --velox-canvas: #E2E6F0;
+  --velox-surface: #D1D7E6;
+  --velox-modal-bg: #EDEFF6;
+  --velox-elevated: #C4CBDE;
+  --velox-hover: #B8C0D6;
+  --velox-active: #C2B8E4;
+  --velox-border-subtle: rgba(66, 38, 108, 0.115);
+  --velox-border: rgba(66, 38, 108, 0.175);
+  --velox-border-strong: rgba(66, 38, 108, 0.255);
+  --velox-ink: #2C2F43;
+  --velox-ink-secondary: #484B69;
+  --velox-ink-muted: #626585;
+  --velox-ink-soft: #555877;
+  --velox-ink-faint: #7E819E;
+  --velox-accent: #7D30E3;
+  --velox-accent-soft: #631EC0;
+}
+
+/* Light: Synthwave Prism (deepened sakura-opal dawn & plum-mist chrome) */
+[data-color-mode="light"][data-agent-theme="synthwave"] {
+  --velox-canvas: #EFE0EC;
+  --velox-surface: #E0C9DC;
+  --velox-modal-bg: #F6ECF4;
+  --velox-elevated: #D4B9D0;
+  --velox-hover: #C9ABC4;
+  --velox-active: #DCACD1;
+  --velox-border-subtle: rgba(112, 26, 86, 0.115);
+  --velox-border: rgba(112, 26, 86, 0.185);
+  --velox-border-strong: rgba(112, 26, 86, 0.27);
+  --velox-ink: #291438;
+  --velox-ink-secondary: #53366B;
+  --velox-ink-muted: #73548C;
+  --velox-ink-soft: #63457C;
+  --velox-ink-faint: #9073A8;
+  --velox-accent: #BE1468;
+  --velox-accent-soft: #970D52;
+}
+
+/* Light: Nord Snow (deepened arctic frost paper & fjord-mist chrome) */
+[data-color-mode="light"][data-agent-theme="nord"] {
+  --velox-canvas: #DFE9F2;
+  --velox-surface: #CCDCE8;
+  --velox-modal-bg: #ECF2F8;
+  --velox-elevated: #BED0E0;
+  --velox-hover: #B1C6D8;
+  --velox-active: #ACC7DF;
+  --velox-border-subtle: rgba(46, 52, 64, 0.115);
+  --velox-border: rgba(46, 52, 64, 0.175);
+  --velox-border-strong: rgba(46, 52, 64, 0.255);
+  --velox-ink: #1C2736;
+  --velox-ink-secondary: #3A495E;
+  --velox-ink-muted: #57677E;
+  --velox-ink-soft: #495970;
+  --velox-ink-faint: #76869C;
+  --velox-accent: #2B6487;
+  --velox-accent-soft: #1D4C68;
+}
+
+/* Light: Dracula Alucard (calm twilight-lavender silk & deeper lilac chrome) */
+[data-color-mode="light"][data-agent-theme="dracula"] {
+  --velox-canvas: #E8E0F6;
+  --velox-surface: #D7CCEC;
+  --velox-modal-bg: #F2EDFA;
+  --velox-elevated: #C9BCE4;
+  --velox-hover: #BEAEDC;
+  --velox-active: #BEACEB;
+  --velox-border-subtle: rgba(58, 39, 102, 0.115);
+  --velox-border: rgba(58, 39, 102, 0.18);
+  --velox-border-strong: rgba(58, 39, 102, 0.265);
+  --velox-ink: #1E1833;
+  --velox-ink-secondary: #433B63;
+  --velox-ink-muted: #625A85;
+  --velox-ink-soft: #524B74;
+  --velox-ink-faint: #7E77A0;
+  --velox-accent: #6838EA;
+  --velox-accent-soft: #5022CC;
+}
+
+/* Light: Gruvbox Light (warm honey parchment & toasted sand chrome) */
+[data-color-mode="light"][data-agent-theme="gruvbox"] {
+  --velox-canvas: #EDE3CC;
+  --velox-surface: #DFD1B3;
+  --velox-modal-bg: #F4EDE0;
+  --velox-elevated: #D2C2A0;
+  --velox-hover: #C6B48F;
+  --velox-active: #D7BF8D;
+  --velox-border-subtle: rgba(80, 62, 34, 0.125);
+  --velox-border: rgba(80, 62, 34, 0.195);
+  --velox-border-strong: rgba(80, 62, 34, 0.28);
+  --velox-ink: #28221C;
+  --velox-ink-secondary: #4E443B;
+  --velox-ink-muted: #6F6356;
+  --velox-ink-soft: #5E5348;
+  --velox-ink-faint: #8C7F70;
+  --velox-accent: #AD6504;
+  --velox-accent-soft: #854B02;
+}
+
+/* Light: Matrix Phosphor (calm celadon silk & deep sage chrome) */
+[data-color-mode="light"][data-agent-theme="matrix"] {
+  --velox-canvas: #DBEEE2;
+  --velox-surface: #C5E1CF;
+  --velox-modal-bg: #E9F6EE;
+  --velox-elevated: #B6D7C2;
+  --velox-hover: #A8CEB6;
+  --velox-active: #A0D0B3;
+  --velox-border-subtle: rgba(14, 66, 38, 0.115);
+  --velox-border: rgba(14, 66, 38, 0.18);
+  --velox-border-strong: rgba(14, 66, 38, 0.265);
+  --velox-ink: #0E2619;
+  --velox-ink-secondary: #265039;
+  --velox-ink-muted: #447058;
+  --velox-ink-soft: #356048;
+  --velox-ink-faint: #648E77;
+  --velox-accent: #078544;
+  --velox-accent-soft: #046533;
+}
+
 html,
 body,
 #root {
@@ -230,13 +564,13 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(152, 162, 184, 0.18);
+  background: var(--velox-scrollbar);
   border-radius: 9999px;
   transition: background-color 150ms ease;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(152, 162, 184, 0.36);
+  background: var(--velox-scrollbar-hover);
 }
 
 /* Seamless xterm.js canvas integration */
@@ -244,11 +578,31 @@ body,
   height: 100%;
   width: 100%;
   padding: 8px 10px 6px 12px;
-  background-color: var(--velox-term-bg, #0B0D12) !important;
+  background-color: var(--velox-term-bg, var(--velox-canvas)) !important;
+}
+
+[data-color-mode="light"] .xterm {
+  padding: 14px 18px 10px 18px;
+}
+
+/* Arc / Linear-inspired framed pastel reading sheet in Light Mode (Dark Mode stays full-bleed) */
+[data-color-mode="light"] .velox-term-frame {
+  padding: 7px 10px 10px 8px;
+}
+
+[data-color-mode="light"] .velox-term-sheet {
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--velox-accent) 28%, rgba(15, 23, 42, 0.18));
+  box-shadow:
+    0 0 0 28px color-mix(in srgb, var(--velox-surface) 95%, transparent),
+    0 4px 18px -6px rgba(15, 23, 42, 0.14),
+    0 1px 3px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 0 36px -22px color-mix(in srgb, var(--velox-accent) 18%, transparent);
 }
 
 .xterm-viewport {
-  background-color: var(--velox-term-bg, #0B0D12) !important;
+  background-color: var(--velox-term-bg, var(--velox-canvas)) !important;
   overflow-y: auto !important;
 }
 
@@ -285,7 +639,6 @@ main[data-velox-scene-main] {
   transition:
     width 200ms cubic-bezier(0.16, 1, 0.3, 1),
     opacity 160ms ease;
-  will-change: width;
 }
 
 /* Above the scene and the terminal pane (its shadow falls on the terminal's left padding,
@@ -294,7 +647,7 @@ main[data-velox-scene-main] {
   position: relative;
   z-index: 20;
   background-color: var(--velox-surface);
-  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  border-right: 1px solid var(--velox-border);
   transition:
     background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 220ms ease;
@@ -315,6 +668,23 @@ main[data-velox-scene-main] {
     12px 0 28px -14px rgba(0, 0, 0, 0.75);
 }
 
+[data-color-mode="light"] [data-velox-scene] .velox-sidebar {
+  background-color: var(--velox-surface);
+  background-image: linear-gradient(180deg,
+      color-mix(in srgb, var(--velox-surface) 98%, transparent) 0%,
+      color-mix(in srgb, var(--velox-surface) 95%, transparent) 72%,
+      color-mix(in srgb, var(--velox-surface) 99%, transparent) 100%);
+  border-right-color: var(--velox-border);
+  box-shadow:
+    1px 0 0 rgba(255, 255, 255, 0.35),
+    6px 0 20px -12px rgba(15, 23, 42, 0.16);
+}
+
+[data-color-mode="light"] .velox-sidebar {
+  border-right-color: var(--velox-border);
+  box-shadow: 4px 0 16px -12px rgba(15, 23, 42, 0.14);
+}
+
 [data-velox-scene] .velox-sidebar::after {
   content: "";
   position: absolute;
@@ -330,6 +700,14 @@ main[data-velox-scene-main] {
       transparent 100%);
 }
 
+[data-color-mode="light"] [data-velox-scene] .velox-sidebar::after {
+  background: linear-gradient(180deg,
+      transparent 0%,
+      color-mix(in srgb, var(--velox-accent) 28%, transparent) 28%,
+      color-mix(in srgb, var(--velox-accent) 16%, transparent) 75%,
+      transparent 100%);
+}
+
 /* Rows become glass too, so the sky still shows through a selected session. */
 [data-velox-scene] .velox-row-active {
   background-color: color-mix(in srgb, var(--velox-active) 72%, transparent);
@@ -337,6 +715,87 @@ main[data-velox-scene-main] {
 
 [data-velox-scene] .velox-row:hover {
   background-color: color-mix(in srgb, var(--velox-elevated) 62%, transparent);
+}
+
+/* Calm Pastel Light Chrome: distinct deeper chrome + crisp floating cards & framed terminal */
+[data-color-mode="light"] .velox-titlebar {
+  background-color: var(--velox-surface);
+  background-image: linear-gradient(180deg,
+      color-mix(in srgb, var(--velox-surface) 96%, #FFFFFF) 0%,
+      color-mix(in srgb, var(--velox-surface) 94%, var(--velox-elevated)) 100%);
+  border-bottom-color: var(--velox-border-strong);
+  box-shadow:
+    0 1px 4px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+[data-color-mode="light"] .velox-row-active,
+[data-color-mode="light"] [data-velox-scene] .velox-row-active {
+  background-color: rgba(255, 255, 255, 0.92);
+  border-color: color-mix(in srgb, var(--velox-accent) 40%, rgba(15, 23, 42, 0.14));
+  box-shadow:
+    0 4px 14px -4px color-mix(in srgb, var(--velox-accent) 28%, rgba(15, 23, 42, 0.16)),
+    0 1px 2px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+
+[data-color-mode="light"] .velox-row:hover,
+[data-color-mode="light"] [data-velox-scene] .velox-row:hover {
+  background-color: rgba(255, 255, 255, 0.50);
+  border-color: var(--velox-border-subtle);
+}
+
+[data-color-mode="light"] .velox-accent-btn {
+  background-image: linear-gradient(180deg,
+      color-mix(in srgb, var(--velox-accent) 10%, #FFFFFF) 0%,
+      color-mix(in srgb, var(--velox-accent) 18%, #FFFFFF) 100%);
+  border-color: color-mix(in srgb, var(--velox-accent) 38%, rgba(15, 23, 42, 0.10));
+  box-shadow:
+    0 1px 3px -1px color-mix(in srgb, var(--velox-accent) 26%, rgba(15, 23, 42, 0.10)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+[data-color-mode="light"] .velox-accent-btn:hover {
+  background-image: linear-gradient(180deg,
+      color-mix(in srgb, var(--velox-accent) 15%, #FFFFFF) 0%,
+      color-mix(in srgb, var(--velox-accent) 24%, #FFFFFF) 100%);
+  border-color: color-mix(in srgb, var(--velox-accent) 48%, rgba(15, 23, 42, 0.12));
+}
+
+[data-color-mode="light"] .velox-card-porcelain {
+  background-color: rgba(255, 255, 255, 0.86);
+  border-color: var(--velox-border);
+  box-shadow:
+    0 3px 14px -6px color-mix(in srgb, var(--velox-accent) 16%, rgba(15, 23, 42, 0.12)),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+[data-color-mode="light"] .velox-card-porcelain:hover {
+  background-color: rgba(255, 255, 255, 0.96);
+  border-color: var(--velox-border-strong);
+  box-shadow:
+    0 6px 20px -8px color-mix(in srgb, var(--velox-accent) 24%, rgba(15, 23, 42, 0.15)),
+    0 1px 3px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 #FFFFFF;
+}
+
+[data-color-mode="light"] .velox-toast {
+  background-color: rgba(255, 255, 255, 0.94);
+  border-color: color-mix(in srgb, var(--velox-accent) 30%, rgba(15, 23, 42, 0.14));
+}
+
+/* GPU-isolated layer for the active working indicator (only mounted while a session works). */
+.velox-anim-layer {
+  will-change: transform;
+  backface-visibility: hidden;
+  transform-origin: center center;
+}
+
+.velox-anim-layer-fade {
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  transform-origin: center center;
 }
 
 /* ---- The crew at the foot of the sidebar --------------------------------------------- */
@@ -349,7 +808,7 @@ main[data-velox-scene-main] {
   right: 14px;
   bottom: 7px;
   height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12), transparent);
+  background: linear-gradient(90deg, transparent, var(--velox-border-strong), transparent);
 }
 
 .velox-crew-critter {
@@ -362,6 +821,10 @@ main[data-velox-scene-main] {
 
 .velox-crew-critter:hover {
   filter: brightness(1.12);
+}
+
+[data-color-mode="light"] .velox-crew-critter:hover {
+  filter: brightness(0.92) saturate(1.15);
 }
 
 .velox-crew-critter[data-act="hop"],
@@ -505,9 +968,15 @@ main[data-velox-scene-main] {
   font-size: 10.5px;
   line-height: 1;
   color: var(--velox-ink-secondary);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--velox-tint);
+  border: 1px solid var(--velox-border-strong);
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+}
+
+[data-color-mode="light"] .velox-kbd {
+  background: #FFFFFF;
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.06);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -547,14 +1016,26 @@ main[data-velox-scene-main] {
 @keyframes velox-task-attention {
   0%,
   100% {
-    box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 0 0 0 rgba(245, 185, 113, 0);
+    opacity: 0;
   }
   50% {
-    box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 0 0 2px rgba(245, 185, 113, 0.35);
+    opacity: 1;
   }
 }
 
 .velox-task-pulse {
+  position: relative;
+}
+
+.velox-task-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px rgba(245, 185, 113, 0.45);
+  opacity: 0;
+  will-change: opacity;
   animation: velox-task-attention 900ms ease-out 2;
 }
 
@@ -563,7 +1044,7 @@ main[data-velox-scene-main] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .velox-task-pulse,
+  .velox-task-pulse::after,
   .velox-dot-pulse {
     animation: none;
   }

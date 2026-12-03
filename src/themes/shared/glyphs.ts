@@ -45,14 +45,18 @@ export function shimmerTick(timeSec: number): number {
   return Math.floor((timeSec * 1000) / 150);
 }
 
-/** Stable per-cell glyph; about one cell in six changes on each tick, so the emblem shimmers. */
-export function shimmerGlyphAtTick(cx: number, cy: number, tick: number): number {
-  const hash = (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) >>> 0;
+/** Precomputed per-cell shimmer hash so per-frame loops skip repeated integer multiplies. */
+export function cellShimmerHash(cx: number, cy: number): number {
+  return (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) >>> 0;
+}
+
+/** Stable per-cell glyph from a precomputed cell hash; ~1 in 6 cells changes per tick. */
+export function shimmerGlyphFromHash(hash: number, tick: number): number {
   const swap = (hash + tick) % 6 === 0 ? tick : 0;
   return (hash + swap) % GLYPHS.length;
 }
 
-/** Backwards-compatible helper when a caller passes timeSec directly. */
-export function shimmerGlyph(cx: number, cy: number, timeSec: number): number {
-  return shimmerGlyphAtTick(cx, cy, shimmerTick(timeSec));
+/** Stable per-cell glyph; about one cell in six changes on each tick, so the emblem shimmers. */
+export function shimmerGlyphAtTick(cx: number, cy: number, tick: number): number {
+  return shimmerGlyphFromHash(cellShimmerHash(cx, cy), tick);
 }

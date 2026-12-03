@@ -4,6 +4,7 @@ import type { AgentKind } from "../types/ipc";
 import {
   createActivityStabilizer,
   detectActivity,
+  type ActivityStabilizer,
   type AgentActivity,
 } from "./agentActivity";
 
@@ -17,6 +18,89 @@ function readScreen(term: Terminal): string[] {
     { length: term.rows },
     (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? "",
   );
+}
+
+interface ActivityEntry {
+  sessionId: string;
+  kind: AgentKind;
+  termRef: RefObject<Terminal | null>;
+  titleRef: RefObject<string>;
+  report: ReportActivity;
+  stabilizer: ActivityStabilizer;
+  watched: Terminal | null;
+  writeSub: { dispose(): void } | null;
+  titleSub: { dispose(): void } | null;
+  dirty: boolean;
+  lastWriteAt: number;
+  lastTitle: string;
+  lastReading: AgentActivity | null;
+  disposed: boolean;
+}
+
+const activeEntries = new Set<ActivityEntry>();
+let sharedTimer: number | null = null;
+
+function stopTickerIfEmpty() {
+  if (activeEntries.size === 0 && sharedTimer !== null) {
+    window.clearInterval(sharedTimer);
+    sharedTimer = null;
+  }
+}
+
+function tickAll() {
+  const now = performance.now();
+  for (const entry of [...activeEntries]) {
+    if (entry.disposed) {
+      activeEntries.delete(entry);
+      continue;
+    }
+    const term = entry.termRef.current;
+    if (!term) continue;
+
+    if (term !== entry.watched) {
+      entry.writeSub?.dispose();
+      entry.titleSub?.dispose();
+      entry.watched = term;
+      entry.writeSub = term.onWriteParsed(() => {
+        entry.dirty = true;
+        entry.lastWriteAt = performance.now();
+        wakeEntry(entry);
+      });
+      entry.titleSub = term.onTitleChange((title) => {
+        entry.titleRef.current = title;
+        wakeEntry(entry);
+      });
+      entry.dirty = true;
+    }
+
+    if (entry.dirty || entry.titleRef.current !== entry.lastTitle) {
+      entry.dirty = false;
+      entry.lastTitle = entry.titleRef.current;
+      entry.lastReading = detectActivity(entry.kind, entry.lastTitle, readScreen(term));
+    }
+
+    const changed = entry.stabilizer.push(entry.lastReading, now, entry.lastWriteAt);
+    if (changed) {
+      entry.report(entry.sessionId, changed);
+    }
+
+    // Suspend polling for this terminal once the stabilizer has settled in a stable state.
+    // The next onWriteParsed or onTitleChange re-arms it immediately.
+    const settlingIdle =
+      entry.stabilizer.current === "working" && entry.lastReading === "idle";
+    if (!entry.dirty && entry.titleRef.current === entry.lastTitle && !settlingIdle) {
+      activeEntries.delete(entry);
+    }
+  }
+  stopTickerIfEmpty();
+}
+
+function wakeEntry(entry: ActivityEntry) {
+  if (entry.disposed) return;
+  activeEntries.add(entry);
+  if (sharedTimer === null) {
+    sharedTimer = window.setInterval(tickAll, POLL_MS);
+  }
 }
 
 /**
@@ -43,43 +127,38 @@ export function useAgentActivity(
 
   useEffect(() => {
     if (!isMounted) return;
-    const stabilizer = createActivityStabilizer(kind);
-    // detectActivity is a pure function of (title, screen): while the terminal receives no
-    // output and keeps its title, re-reading every row of the screen gives the same answer.
-    // Idle and hidden panes therefore cost almost nothing per tick.
-    let watched: Terminal | null = null;
-    let writeSub: { dispose(): void } | null = null;
-    let dirty = true;
-    let lastWriteAt = 0;
-    let lastTitle = "";
-    let lastReading: AgentActivity | null = null;
+    if (kind === "shell") {
+      report(sessionId, "idle");
+      return () => {
+        report(sessionId, null);
+      };
+    }
 
-    const timer = window.setInterval(() => {
-      const term = termRef.current;
-      if (!term) return;
-      if (term !== watched) {
-        writeSub?.dispose();
-        watched = term;
-        writeSub = term.onWriteParsed(() => {
-          dirty = true;
-          lastWriteAt = performance.now();
-        });
-        dirty = true;
-      }
-      if (dirty || titleRef.current !== lastTitle) {
-        dirty = false;
-        lastTitle = titleRef.current;
-        lastReading = detectActivity(kind, lastTitle, readScreen(term));
-      }
-      const changed = stabilizer.push(lastReading, performance.now(), lastWriteAt);
-      if (changed) {
-        report(sessionId, changed);
-      }
-    }, POLL_MS);
+    const entry: ActivityEntry = {
+      sessionId,
+      kind,
+      termRef,
+      titleRef,
+      report,
+      stabilizer: createActivityStabilizer(kind),
+      watched: null,
+      writeSub: null,
+      titleSub: null,
+      dirty: true,
+      lastWriteAt: 0,
+      lastTitle: "",
+      lastReading: null,
+      disposed: false,
+    };
+
+    wakeEntry(entry);
 
     return () => {
-      window.clearInterval(timer);
-      writeSub?.dispose();
+      entry.disposed = true;
+      activeEntries.delete(entry);
+      stopTickerIfEmpty();
+      entry.writeSub?.dispose();
+      entry.titleSub?.dispose();
       report(sessionId, null);
     };
   }, [sessionId, kind, isMounted, termRef, report]);

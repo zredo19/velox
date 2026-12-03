@@ -8,32 +8,32 @@ export function getTaskStateBadge(state: TaskState): {
     case "pending":
       return {
         label: "Pending",
-        className: "bg-amber-500/15 text-amber-300 border-amber-500/25",
+        className: "bg-amber-500/15 text-[var(--velox-warning-text)] border-amber-500/28",
       };
     case "accepted":
       return {
         label: "Accepted",
-        className: "bg-sky-500/15 text-sky-300 border-sky-500/25",
+        className: "bg-sky-500/15 text-[var(--velox-info-text)] border-sky-500/28",
       };
     case "delivered":
       return {
         label: "Delivered",
-        className: "bg-emerald-500/15 text-emerald-300 border-emerald-500/25",
+        className: "bg-emerald-500/15 text-[var(--velox-success-text)] border-emerald-500/28",
       };
     case "rejected":
       return {
         label: "Rejected",
-        className: "bg-rose-500/15 text-rose-300 border-rose-500/25",
+        className: "bg-rose-500/15 text-[var(--velox-danger-text)] border-rose-500/28",
       };
     case "failed":
       return {
         label: "Failed",
-        className: "bg-rose-500/15 text-rose-300 border-rose-500/25",
+        className: "bg-rose-500/15 text-[var(--velox-danger-text)] border-rose-500/28",
       };
     case "expired":
       return {
         label: "Expired",
-        className: "bg-slate-500/15 text-slate-300 border-slate-500/25",
+        className: "bg-slate-500/15 text-[var(--velox-ink-secondary)] border-slate-500/28",
       };
   }
 }

@@ -90,17 +90,28 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
 
     const startOnMainThread = (initialTheme: AgentTheme): Driver => {
       let loop: SceneLoop | null = null;
+      let disposed = false;
+      let mountSeq = 0;
       const mount = (nextTheme: AgentTheme) => {
+        const seq = ++mountSeq;
         loop?.dispose();
         loop = null;
-        if (!nextTheme.createScene) return;
-        const scene = nextTheme.createScene();
-        if (canvases.length !== scene.layers.length) {
-          makeCanvases(scene.layers.length);
-        }
-        loop = runScene(scene, canvases, applyLayout);
-        if (lastResize) loop.resize(...lastResize);
-        loop.setMode(mode);
+        if (!nextTheme.hasScene) return;
+        void import("./sceneFactories")
+          .then(({ createSceneById }) => {
+            if (disposed || seq !== mountSeq) return;
+            const scene = createSceneById(nextTheme.id, nextTheme.mode);
+            if (!scene) return;
+            if (canvases.length !== scene.layers.length) {
+              makeCanvases(scene.layers.length);
+            }
+            loop = runScene(scene, canvases, applyLayout);
+            if (lastResize) loop.resize(...lastResize);
+            loop.setMode(mode);
+          })
+          .catch(() => {
+            // Ignore failed lazy scene chunk load
+          });
       };
       mount(initialTheme);
       return {
@@ -109,6 +120,8 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
           loop?.resize(width, height, dpr, contentLeft),
         setMode: (next) => loop?.setMode(next),
         dispose: () => {
+          disposed = true;
+          mountSeq += 1;
           loop?.dispose();
           loop = null;
         },
@@ -130,9 +143,13 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
         driverRef.current = driver;
       };
       const offscreen = canvases.map((canvas) => canvas.transferControlToOffscreen());
-      send({ type: "init", kind: initialTheme.id, canvases: offscreen }, offscreen);
+      send(
+        { type: "init", kind: initialTheme.id, mode: initialTheme.mode, canvases: offscreen },
+        offscreen,
+      );
       return {
-        switchTheme: (nextTheme) => send({ type: "switch", kind: nextTheme.id }),
+        switchTheme: (nextTheme) =>
+          send({ type: "switch", kind: nextTheme.id, mode: nextTheme.mode }),
         resize: (width, height, dpr, contentLeft) =>
           send({ type: "resize", width, height, dpr, contentLeft }),
         setMode: (next) => send({ type: "mode", mode: next }),
@@ -227,16 +244,18 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
     };
   }, []);
 
-  const prevThemeIdRef = useRef(theme.id);
+  const themeKey = `${theme.id}:${theme.mode}`;
+  const prevThemeKeyRef = useRef(themeKey);
   useEffect(() => {
-    if (prevThemeIdRef.current === theme.id) return;
-    prevThemeIdRef.current = theme.id;
+    if (prevThemeKeyRef.current === themeKey) return;
+    prevThemeKeyRef.current = themeKey;
     driverRef.current?.switchTheme(theme);
-  }, [theme]);
+  }, [theme, themeKey]);
 
   return (
     <div
       ref={hostRef}
+      style={{ contain: "strict" }}
       className={`absolute inset-0 overflow-hidden transition-opacity duration-300 ease-out ${
         ready ? "opacity-100" : "opacity-0"
       }`}
@@ -245,7 +264,7 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
 }
 
 export const ThemeBackground = memo(function ThemeBackground({ theme }: { theme: AgentTheme }) {
-  if (!theme.createScene) return null;
+  if (!theme.hasScene) return null;
 
   return (
     <div aria-hidden="true" className="velox-scene absolute inset-0 pointer-events-none">

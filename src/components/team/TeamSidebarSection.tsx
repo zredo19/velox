@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { RemoteSessionInfo, TeamSnapshot } from "../../types/ipc";
 import { AgentIcon } from "../icons/AgentIcons";
 import { getSessionStatusDotClass } from "./taskStyles";
@@ -14,7 +15,7 @@ export interface TeamSidebarSectionProps {
   onOpenSettings?: () => void;
 }
 
-export function TeamSidebarSection({
+export const TeamSidebarSection = memo(function TeamSidebarSection({
   team,
   selectedRemote,
   onSelectRemote,
@@ -24,7 +25,7 @@ export function TeamSidebarSection({
 
   if (team.peers.length === 0) {
     return (
-      <div className="pt-2.5 mt-2 border-t border-white/[0.06]">
+      <div className="pt-2.5 mt-2 border-t border-[var(--velox-border-subtle)]">
         <div className="px-2 pb-1 text-[11px] text-[var(--velox-ink-muted)]">
           Team
         </div>
@@ -46,7 +47,7 @@ export function TeamSidebarSection({
   }
 
   return (
-    <div className="pt-2.5 mt-2 border-t border-white/[0.06] space-y-3">
+    <div className="pt-2.5 mt-2 border-t border-[var(--velox-border-subtle)] space-y-3">
       {team.peers.map((peer) => {
         const peerTitle = peer.displayName
           ? `${peer.displayName} (${peer.host}:${peer.port})`
@@ -61,7 +62,7 @@ export function TeamSidebarSection({
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    peer.online ? "bg-emerald-400" : "bg-[var(--velox-ink-faint)]"
+                    peer.online ? "bg-emerald-500" : "bg-[var(--velox-ink-faint)]"
                   }`}
                 />
                 <span className="truncate font-medium text-[var(--velox-ink-secondary)]">
@@ -70,7 +71,7 @@ export function TeamSidebarSection({
                 {peer.fullControlActive && (
                   <span
                     title="Control total mutuo activo"
-                    className="shrink-0 px-1 py-0 rounded bg-amber-500/18 border border-amber-400/35 text-[9.5px] font-medium text-amber-300"
+                    className="shrink-0 px-1 py-0 rounded bg-amber-500/18 border border-amber-500/35 text-[9.5px] font-medium text-[var(--velox-warning-text)]"
                   >
                     control
                   </span>
@@ -115,7 +116,7 @@ export function TeamSidebarSection({
       })}
     </div>
   );
-}
+});
 
 interface RemoteSessionRowProps {
   peerName: string;
@@ -124,7 +125,7 @@ interface RemoteSessionRowProps {
   onSelect: () => void;
 }
 
-function RemoteSessionRow({
+const RemoteSessionRow = memo(function RemoteSessionRow({
   peerName,
   session,
   isActive,
@@ -147,7 +148,7 @@ function RemoteSessionRow({
       }}
       className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer ${
         isActive
-          ? "velox-row-active bg-[var(--velox-active)] border border-white/[0.09]"
+          ? "velox-row-active bg-[var(--velox-active)] border border-[var(--velox-border)]"
           : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
       }`}
     >
@@ -174,8 +175,8 @@ function RemoteSessionRow({
             {session.title}
           </span>
           <span
-            className="shrink-0 px-1 py-0.2 rounded text-[10px] font-medium bg-white/[0.06]"
-            style={{ color: "#F5B971" }}
+            className="shrink-0 px-1 py-0.2 rounded text-[10px] font-medium bg-[var(--velox-tint)]"
+            style={{ color: "var(--velox-peer-text)" }}
           >
             {peerName}
           </span>
@@ -195,4 +196,4 @@ function RemoteSessionRow({
       </div>
     </div>
   );
-}
+});

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useSessions } from "./hooks/useSessions";
-import { useSystemTelemetry } from "./hooks/useSystemTelemetry";
+import { useTelemetryStoreLifecycle } from "./hooks/useSystemTelemetry";
 import { useTeam } from "./hooks/useTeam";
 import {
   findMatchingWorkspace,
@@ -13,17 +13,17 @@ import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { TerminalPane } from "./components/TerminalPane";
 import { EmptyState } from "./components/EmptyState";
-import { RemoteTerminalPane } from "./components/team/RemoteTerminalPane";
-import { TaskInbox } from "./components/team/TaskInbox";
 import type { SelectedRemoteTarget } from "./components/team/TeamSidebarSection";
 import { ThemeBackground } from "./themes/ThemeBackground";
 import {
   getAgentTheme,
+  loadColorMode,
   loadThemePreference,
+  saveColorMode,
   saveThemePreference,
   THEME_OPTIONS,
 } from "./themes/registry";
-import type { ThemePreference } from "./themes/types";
+import type { ColorMode, ThemePreference } from "./themes/types";
 import type { AgentActivity } from "./lib/agentActivity";
 import {
   playCompletionSound,
@@ -59,6 +59,16 @@ const ShortcutsModal = lazy(() =>
 const ThemePickerModal = lazy(() =>
   import("./components/ThemePickerModal").then((m) => ({ default: m.ThemePickerModal })),
 );
+const RemoteTerminalPane = lazy(() =>
+  import("./components/team/RemoteTerminalPane").then((m) => ({
+    default: m.RemoteTerminalPane,
+  })),
+);
+const TaskInbox = lazy(() =>
+  import("./components/team/TaskInbox").then((m) => ({
+    default: m.TaskInbox,
+  })),
+);
 
 const DEFAULT_FONT_SIZE = 13;
 
@@ -86,8 +96,7 @@ export function App() {
     applyLoadedConfig,
   } = useSessions();
 
-  const { telemetry, mcp, sleepMcpBackend, sleepAllMcps } =
-    useSystemTelemetry();
+  useTelemetryStoreLifecycle();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [launcherOpen, setLauncherOpen] = useState(false);
@@ -104,6 +113,7 @@ export function App() {
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference(),
   );
+  const [colorMode, setColorMode] = useState<ColorMode>(() => loadColorMode());
   const [clearRequest, setClearRequest] = useState<{
     sessionId: string;
     seq: number;
@@ -286,7 +296,17 @@ export function App() {
         : undefined,
     animated && !selectedRemote,
     themePreference,
+    colorMode,
   );
+
+  // Keep root <html> classes and attributes synced so scrollbars, portals, and native inputs match.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-color-mode", colorMode);
+    root.setAttribute("data-agent-theme", activeTheme.id);
+    root.classList.toggle("dark", colorMode === "dark");
+    root.classList.toggle("light", colorMode === "light");
+  }, [colorMode, activeTheme.id]);
 
   const visibleSessions = useMemo(
     () => getOrderedVisibleSessions(sessions, workspaces),
@@ -349,10 +369,7 @@ export function App() {
         return;
       }
       const name = getFolderBasename(picked);
-      const id =
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? crypto.randomUUID()
-          : `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const id = crypto.randomUUID();
       const nextWorkspaces: WorkspaceConfig[] = [
         ...workspaces,
         { id, name, path: picked },
@@ -390,10 +407,6 @@ export function App() {
     [config, recentDirs, workspaces, updateConfig],
   );
 
-  const handleAddWorkspaceClick = useCallback(() => {
-    void handleAddWorkspace();
-  }, [handleAddWorkspace]);
-
   const closeLauncher = useCallback(() => {
     setLauncherOpen(false);
     setLauncherKind(null);
@@ -411,16 +424,42 @@ export function App() {
   const handleClosePalette = useCallback(() => setPaletteOpen(false), []);
   const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const handleCloseThemes = useCallback(() => setThemesOpen(false), []);
+  const handleClearSelectedRemote = useCallback(() => setSelectedRemote(null), []);
 
   const handleSelectTheme = useCallback(
     (pref: ThemePreference) => {
       setThemePreference(pref);
       saveThemePreference(pref);
-      const label = THEME_OPTIONS.find((t) => t.id === pref)?.label ?? pref;
+      const meta = THEME_OPTIONS.find((t) => t.id === pref);
+      const label =
+        colorMode === "light"
+          ? (meta?.lightLabel ?? meta?.label ?? pref)
+          : (meta?.label ?? pref);
       showToast(`Theme · ${label}`);
+    },
+    [colorMode, showToast],
+  );
+
+  const handleChangeColorMode = useCallback(
+    (next: ColorMode) => {
+      setColorMode((prev) => {
+        if (prev === next) return prev;
+        saveColorMode(next);
+        showToast(next === "light" ? "Light mode enabled" : "Dark mode enabled");
+        return next;
+      });
     },
     [showToast],
   );
+
+  const handleToggleColorMode = useCallback(() => {
+    setColorMode((prev) => {
+      const next: ColorMode = prev === "dark" ? "light" : "dark";
+      saveColorMode(next);
+      showToast(next === "light" ? "Light mode enabled" : "Dark mode enabled");
+      return next;
+    });
+  }, [showToast]);
 
   const handleLaunch = useCallback(
     (presetId: string, cwd: string, title?: string) => {
@@ -429,35 +468,6 @@ export function App() {
       void createSession(presetId, cwd, title);
     },
     [closeLauncher, createSession],
-  );
-
-  // Stable so the memoized TerminalPanes & Sidebar skip re-rendering on unrelated App updates.
-  const handlePaneWake = useCallback(
-    (id: string, cols: number, rows: number) => {
-      void wakeSession(id, cols, rows);
-    },
-    [wakeSession],
-  );
-
-  const handleSleepSession = useCallback(
-    (id: string) => {
-      void sleepSession(id);
-    },
-    [sleepSession],
-  );
-
-  const handleCloseSession = useCallback(
-    (id: string) => {
-      void closeSession(id);
-    },
-    [closeSession],
-  );
-
-  const handleRenameSession = useCallback(
-    (id: string, title: string) => {
-      void renameSession(id, title);
-    },
-    [renameSession],
   );
 
   const handleMoveSessionToWorkspace = useCallback(
@@ -509,13 +519,6 @@ export function App() {
         .catch(() => {});
     },
     [defaultCwd, moveSessionCwd, showToast],
-  );
-
-  const handleReorderSessions = useCallback(
-    (ids: string[]) => {
-      void reorderSessions(ids);
-    },
-    [reorderSessions],
   );
 
   const handleDuplicateSession = useCallback(
@@ -635,13 +638,6 @@ export function App() {
     [wakeSession],
   );
 
-  const handleToggleShare = useCallback(
-    (id: string, shared: boolean) => {
-      void setShared(id, shared);
-    },
-    [setShared],
-  );
-
   const handleSaveConfig = useCallback(
     async (next: VeloxConfig) => {
       await updateConfig(next);
@@ -687,6 +683,7 @@ export function App() {
         else if (key === "m") run(() => setMcpDrawerOpen((v) => !v));
         else if (key === "p") run(() => setPaletteOpen((v) => !v));
         else if (key === "t") run(() => setThemesOpen((v) => !v));
+        else if (key === "l") run(handleToggleColorMode);
         else if (key === "h" && activeSessionId && !selectedRemote) run(handleSleepActive);
         return;
       }
@@ -723,6 +720,7 @@ export function App() {
     selectSession,
     closeSession,
     handleSleepActive,
+    handleToggleColorMode,
     handleZoomIn,
     handleZoomOut,
     handleZoomReset,
@@ -733,6 +731,7 @@ export function App() {
   return (
     <div
       data-agent-theme={activeTheme.id}
+      data-color-mode={colorMode}
       className="h-screen w-screen bg-[var(--velox-canvas)] text-[var(--velox-ink)] flex flex-col overflow-hidden velox-chrome-transition"
     >
       <TitleBar
@@ -741,14 +740,14 @@ export function App() {
         onOpenLauncher={handleOpenDefaultLauncher}
         onOpenPalette={handleOpenPalette}
         onOpenThemes={handleOpenThemes}
+        colorMode={colorMode}
+        onToggleColorMode={handleToggleColorMode}
         onOpenShortcuts={handleOpenShortcuts}
         onCopyPath={handleCopyPath}
         activeSession={selectedRemote ? null : activeSession}
         blockedCount={blockedCount}
         workingCount={workingCount}
         completedCount={completedCount}
-        telemetry={telemetry}
-        mcp={mcp}
         mcpDrawerOpen={mcpDrawerOpen}
         onToggleMcpDrawer={handleToggleMcpDrawer}
         onOpenSettings={handleOpenSettings}
@@ -758,7 +757,7 @@ export function App() {
       />
 
       {bannerError && (
-        <div className="px-4 py-1.5 bg-rose-500/12 border-b border-rose-500/25 text-[12px] text-rose-300 flex items-center justify-between gap-3 animate-velox-toast-in">
+        <div className="px-4 py-1.5 bg-rose-500/12 border-b border-rose-500/25 text-[12px] text-[var(--velox-danger-text)] flex items-center justify-between gap-3 animate-velox-toast-in">
           <span className="truncate">{bannerError}</span>
           <button
             type="button"
@@ -767,7 +766,7 @@ export function App() {
               clearTeamError();
             }}
             aria-label="Dismiss error"
-            className="shrink-0 p-0.5 rounded hover:bg-rose-500/20 text-rose-300 transition-colors cursor-pointer"
+            className="shrink-0 p-0.5 rounded hover:bg-rose-500/20 text-[var(--velox-danger-text)] transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -798,20 +797,20 @@ export function App() {
             onSelectSession={handleSelectLocalSession}
             onDismissLocalMessage={dismissLocalMessage}
             onSelectRemote={setSelectedRemote}
-            onToggleShare={handleToggleShare}
+            onToggleShare={setShared}
             onWakeSession={handleWakeLocalSession}
-            onSleepSession={handleSleepSession}
-            onCloseSession={handleCloseSession}
-            onRenameSession={handleRenameSession}
+            onSleepSession={sleepSession}
+            onCloseSession={closeSession}
+            onRenameSession={renameSession}
             onMoveSessionToWorkspace={handleMoveSessionToWorkspace}
             onMoveSessionToOther={handleMoveSessionToOther}
             onDuplicateSession={handleDuplicateSession}
             onCopyPath={handleCopyPath}
-            onReorderSessions={handleReorderSessions}
+            onReorderSessions={reorderSessions}
             onSleepIdleSessions={handleSleepIdleSessions}
             onOpenLauncher={handleOpenDefaultLauncher}
             onOpenLauncherForWorkspace={handleOpenLauncherForWorkspace}
-            onAddWorkspace={handleAddWorkspaceClick}
+            onAddWorkspace={handleAddWorkspace}
             onRemoveWorkspace={handleRemoveWorkspace}
             onRenameWorkspace={handleRenameWorkspace}
             onLaunchAgentKind={handleLaunchAgentKind}
@@ -849,19 +848,20 @@ export function App() {
                     session.activeAgent ?? session.agentKind,
                     animated,
                     themePreference,
+                    colorMode,
                   )}
                   clearTrigger={
                     clearRequest?.sessionId === session.id ? clearRequest.seq : 0
                   }
                   onActivity={reportActivity}
-                  onWake={handlePaneWake}
+                  onWake={wakeSession}
                 />
               ))}
 
               {selectedRemote &&
                 (remoteSessionMissing ? (
                   <div className="relative z-10 h-full w-full bg-[var(--velox-canvas)] flex items-center justify-center p-6">
-                    <div className="w-full max-w-[360px] rounded-xl bg-[var(--velox-elevated)] border border-white/[0.08] p-6 text-center shadow-xl space-y-3">
+                    <div className="w-full max-w-[360px] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border)] p-6 text-center shadow-[var(--velox-shadow-popover)] space-y-3">
                       <div className="text-[14px] font-medium text-[var(--velox-ink)]">
                         Session no longer shared
                       </div>
@@ -872,25 +872,29 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setSelectedRemote(null)}
-                        className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 text-[#080B12] text-[12px] font-semibold cursor-pointer"
+                        className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 text-[var(--velox-accent-fg)] text-[12px] font-semibold cursor-pointer"
                       >
                         Go back
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <RemoteTerminalPane
-                    peer={selectedRemote.peer}
-                    sessionId={selectedRemote.sessionId}
-                    remoteSession={selectedRemoteSession}
-                    peerOnline={selectedPeerObj?.online ?? true}
-                    fullControlActive={Boolean(selectedPeerObj?.fullControlActive)}
-                    tasks={tasks}
-                    fontFamily={fontFamily}
-                    fontSize={fontSize}
-                    onSendTask={sendTask}
-                    onBack={() => setSelectedRemote(null)}
-                  />
+                  <Suspense fallback={null}>
+                    <RemoteTerminalPane
+                      peer={selectedRemote.peer}
+                      sessionId={selectedRemote.sessionId}
+                      remoteSession={selectedRemoteSession}
+                      peerOnline={selectedPeerObj?.online ?? true}
+                      fullControlActive={Boolean(selectedPeerObj?.fullControlActive)}
+                      tasks={tasks}
+                      fontFamily={fontFamily}
+                      fontSize={fontSize}
+                      themePreference={themePreference}
+                      colorMode={colorMode}
+                      onSendTask={sendTask}
+                      onBack={handleClearSelectedRemote}
+                    />
+                  </Suspense>
                 ))}
             </>
           )}
@@ -902,7 +906,7 @@ export function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-xl bg-[var(--velox-elevated)]/95 border border-white/[0.12] text-[12px] font-medium text-[var(--velox-ink)] shadow-[0_14px_34px_-10px_rgba(0,0,0,0.85)] animate-velox-toast-in"
+          className="velox-toast pointer-events-none fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-xl bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] font-medium text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in"
         >
           {toast}
         </div>
@@ -927,10 +931,6 @@ export function App() {
           <McpDrawer
             open={mcpDrawerOpen}
             onClose={handleCloseMcpDrawer}
-            mcp={mcp}
-            telemetry={telemetry}
-            onSleepBackend={sleepMcpBackend}
-            onSleepAllMcps={sleepAllMcps}
             onSleepIdleSessions={sleepIdleSessions}
           />
         )}
@@ -942,7 +942,9 @@ export function App() {
             config={config}
             team={team}
             themePreference={themePreference}
+            colorMode={colorMode}
             onSelectTheme={handleSelectTheme}
+            onChangeColorMode={handleChangeColorMode}
             onTogglePeerFullControl={handleTogglePeerFullControl}
             onToggleCompletionSound={handleSetCompletionSound}
             onSave={handleSaveConfig}
@@ -959,11 +961,13 @@ export function App() {
             animatedBackgrounds={animated}
             completionSound={config?.completionSound ?? true}
             themePreference={themePreference}
+            colorMode={colorMode}
             onSelectSession={handleSelectLocalSession}
             onQuickLaunch={handleQuickLaunch}
             onOpenLauncher={handleOpenDefaultLauncher}
             onOpenThemes={handleOpenThemes}
             onSelectTheme={handleSelectTheme}
+            onToggleColorMode={handleToggleColorMode}
             onToggleSidebar={handleToggleSidebar}
             onToggleMcpDrawer={handleToggleMcpDrawer}
             onOpenSettings={handleOpenSettings}
@@ -984,8 +988,10 @@ export function App() {
             open={themesOpen}
             onClose={handleCloseThemes}
             selected={themePreference}
+            colorMode={colorMode}
             animatedBackgrounds={animated}
             onSelectTheme={handleSelectTheme}
+            onChangeColorMode={handleChangeColorMode}
             onToggleAnimated={handleToggleAnimated}
           />
         )}
@@ -995,7 +1001,11 @@ export function App() {
         )}
       </Suspense>
 
-      <TaskInbox pendingIncoming={pendingIncoming} onRespond={respond} />
+      {pendingIncoming.length > 0 && (
+        <Suspense fallback={null}>
+          <TaskInbox pendingIncoming={pendingIncoming} onRespond={respond} />
+        </Suspense>
+      )}
     </div>
   );
 }

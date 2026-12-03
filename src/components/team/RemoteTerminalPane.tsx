@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { WebglAddon } from "@xterm/addon-webgl";
+import type { WebglAddon } from "@xterm/addon-webgl";
 import {
   AlertCircle,
   ArrowLeft,
@@ -16,13 +16,18 @@ import {
 } from "lucide-react";
 import { getErrorMessage } from "../../lib/errors";
 import { isVeloxGlobalShortcut } from "../../lib/shortcuts";
-import { decodeBase64ToBytes, veloxApi } from "../../lib/tauri";
+import { concatBytes, decodeBase64ToBytes, veloxApi } from "../../lib/tauri";
 import {
   attachTerminalSelectionCopy,
   copyTextToClipboard,
   formatCopiedNotice,
 } from "../../lib/terminalSelectionCopy";
+import {
+  movePromptCursorToClick,
+  tryDeletePromptSelection,
+} from "../../lib/terminalPromptEdit";
 import { getAgentTheme } from "../../themes/registry";
+import type { ColorMode, ThemePreference } from "../../themes/types";
 import type {
   RemoteSessionInfo,
   TaskTicket,
@@ -41,6 +46,8 @@ export interface RemoteTerminalPaneProps {
   tasks: TaskTicket[];
   fontFamily: string;
   fontSize: number;
+  themePreference?: ThemePreference;
+  colorMode?: ColorMode;
   onSendTask: (
     peer: string | null,
     sessionId: string,
@@ -107,27 +114,27 @@ function formatTicketStatus(
     case "pending":
       return {
         text: `Waiting for ${peer} to accept…`,
-        toneClass: "text-amber-300",
+        toneClass: "text-[var(--velox-warning-text)]",
       };
     case "accepted":
       return {
         text: "Accepted — delivering…",
-        toneClass: "text-sky-300",
+        toneClass: "text-[var(--velox-info-text)]",
       };
     case "delivered":
       return {
         text: "Delivered",
-        toneClass: "text-emerald-300",
+        toneClass: "text-[var(--velox-success-text)]",
       };
     case "rejected":
       return {
         text: ticket.message || "Rejected",
-        toneClass: "text-rose-300",
+        toneClass: "text-[var(--velox-danger-text)]",
       };
     case "failed":
       return {
         text: ticket.message || "Delivery failed",
-        toneClass: "text-rose-300",
+        toneClass: "text-[var(--velox-danger-text)]",
       };
     case "expired":
       return {
@@ -137,7 +144,7 @@ function formatTicketStatus(
   }
 }
 
-export function RemoteTerminalPane({
+export const RemoteTerminalPane = memo(function RemoteTerminalPane({
   peer,
   sessionId,
   remoteSession,
@@ -146,6 +153,8 @@ export function RemoteTerminalPane({
   tasks,
   fontFamily,
   fontSize,
+  themePreference = "auto",
+  colorMode = "dark",
   onSendTask,
   onBack,
 }: RemoteTerminalPaneProps) {
@@ -216,18 +225,41 @@ export function RemoteTerminalPane({
   canControlRef.current = canControl;
 
   const effectiveKind = meta?.activeAgent ?? meta?.agentKind ?? "shell";
+  const effectiveKindRef = useRef(effectiveKind);
+  effectiveKindRef.current = effectiveKind;
+  const promptEditSeqRef = useRef(0);
   const agentTheme = useMemo(
-    () => getAgentTheme(effectiveKind, false),
-    [effectiveKind],
+    () => getAgentTheme(effectiveKind, false, themePreference, colorMode),
+    [effectiveKind, themePreference, colorMode],
   );
 
-  const recomputeTerminalPixels = useCallback(
-    (cols: number, rows: number) => {
-      const term = termRef.current;
-      if (!term) return;
-      setTermPixels(measureTerminalPixels(term, cols, rows, fontSize));
+  const fontFamilyRef = useRef(fontFamily);
+  fontFamilyRef.current = fontFamily;
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
+  const gridSizeRef = useRef(gridSize);
+  gridSizeRef.current = gridSize;
+  const agentThemeRef = useRef(agentTheme);
+  agentThemeRef.current = agentTheme;
+
+  const appliedFontRef = useRef({ fontFamily, fontSize });
+  const appliedGridRef = useRef({ cols: initialCols, rows: initialRows });
+  const appliedThemeRef = useRef(agentTheme);
+  const appliedCanControlRef = useRef(canControl);
+
+  const updateTermPixels = useCallback(
+    (term: Terminal, cols: number, rows: number, currentFontSize: number) => {
+      const next = measureTerminalPixels(term, cols, rows, currentFontSize);
+      setTermPixels((prev) =>
+        prev.w === next.w &&
+        prev.h === next.h &&
+        prev.screenW === next.screenW &&
+        prev.screenH === next.screenH
+          ? prev
+          : next,
+      );
     },
-    [fontSize],
+    [],
   );
 
   // Track available viewport space for scaling
@@ -236,7 +268,9 @@ export function RemoteTerminalPane({
     if (!el) return;
 
     const updateAvail = () => {
-      setAvailSize({ w: el.clientWidth, h: el.clientHeight });
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setAvailSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
     };
 
     updateAvail();
@@ -245,23 +279,58 @@ export function RemoteTerminalPane({
     return () => observer.disconnect();
   }, []);
 
-  // Recompute pixel size whenever grid cols/rows or font options change
+  // Recompute pixel size when font options change (skip initial mount already applied in new Terminal)
   useLayoutEffect(() => {
     const term = termRef.current;
     if (!term) return;
+    if (
+      appliedFontRef.current.fontFamily === fontFamily &&
+      appliedFontRef.current.fontSize === fontSize
+    ) {
+      return;
+    }
+    appliedFontRef.current = { fontFamily, fontSize };
     term.options.fontFamily = fontFamily;
     term.options.fontSize = fontSize;
-    recomputeTerminalPixels(gridSize.cols, gridSize.rows);
+    const { cols, rows } = gridSizeRef.current;
+    updateTermPixels(term, cols, rows, fontSize);
     const raf = window.requestAnimationFrame(() => {
-      recomputeTerminalPixels(gridSize.cols, gridSize.rows);
+      if (termRef.current === term) {
+        updateTermPixels(term, gridSizeRef.current.cols, gridSizeRef.current.rows, fontSize);
+      }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [fontFamily, fontSize, gridSize.cols, gridSize.rows, recomputeTerminalPixels]);
+  }, [fontFamily, fontSize, updateTermPixels]);
+
+  // Recompute pixel size when remote grid cols/rows change
+  useLayoutEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (
+      appliedGridRef.current.cols === gridSize.cols &&
+      appliedGridRef.current.rows === gridSize.rows
+    ) {
+      return;
+    }
+    appliedGridRef.current = { cols: gridSize.cols, rows: gridSize.rows };
+    updateTermPixels(term, gridSize.cols, gridSize.rows, fontSizeRef.current);
+    const raf = window.requestAnimationFrame(() => {
+      if (termRef.current === term) {
+        updateTermPixels(term, gridSize.cols, gridSize.rows, fontSizeRef.current);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [gridSize.cols, gridSize.rows, updateTermPixels]);
 
   // Update theme live without remounting
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
+    if (appliedThemeRef.current === agentTheme) return;
+    appliedThemeRef.current = agentTheme;
+    const isLight = agentTheme.mode === "light";
+    term.options.minimumContrastRatio = isLight ? 7.5 : 1;
+    term.options.fontWeight = isLight ? "500" : "400";
     term.options.theme = agentTheme.xterm;
     term.refresh(0, Math.max(0, term.rows - 1));
   }, [agentTheme]);
@@ -270,6 +339,8 @@ export function RemoteTerminalPane({
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
+    if (appliedCanControlRef.current === canControl) return;
+    appliedCanControlRef.current = canControl;
     term.options.disableStdin = !canControl;
     term.options.cursorBlink = canControl;
     if (!canControl) {
@@ -289,22 +360,36 @@ export function RemoteTerminalPane({
     let unlistenResize: (() => void) | undefined;
     let unlistenGone: (() => void) | undefined;
 
+    const initFontFamily = fontFamilyRef.current;
+    const initFontSize = fontSizeRef.current;
+    const initTheme = agentThemeRef.current;
+    const initCanControl = canControlRef.current;
+
+    appliedFontRef.current = { fontFamily: initFontFamily, fontSize: initFontSize };
+    appliedGridRef.current = { cols: initialCols, rows: initialRows };
+    appliedThemeRef.current = initTheme;
+    appliedCanControlRef.current = initCanControl;
+
     setConnecting(true);
     setSubscribeError(null);
     setSessionGone(false);
     setInputError(null);
     setGridSize({ cols: initialCols, rows: initialRows });
 
+    const isLight = initTheme.mode === "light";
     const term = new Terminal({
-      disableStdin: !canControlRef.current,
-      theme: agentTheme.xterm,
+      disableStdin: !initCanControl,
+      theme: initTheme.xterm,
       allowTransparency: false,
-      cursorBlink: canControlRef.current,
+      minimumContrastRatio: isLight ? 7.5 : 1,
+      cursorBlink: initCanControl,
       cursorStyle: "bar",
       scrollback: 3000,
       allowProposedApi: true,
-      fontFamily,
-      fontSize,
+      fontFamily: initFontFamily,
+      fontSize: initFontSize,
+      fontWeight: isLight ? "500" : "400",
+      fontWeightBold: "700",
       lineHeight: 1.24,
       letterSpacing: 0,
       tabStopWidth: 4,
@@ -316,6 +401,17 @@ export function RemoteTerminalPane({
     term.loadAddon(new WebLinksAddon());
     term.loadAddon(unicode11);
     term.unicode.activeVersion = "11";
+
+    const sendRemoteInput = (data: string) => {
+      if (!canControlRef.current) return;
+      void veloxApi.sendTeamInput(peer, sessionId, data).catch((err) => {
+        if (!disposed) {
+          setInputError(
+            getErrorMessage(err, "No se pudo enviar entrada remota"),
+          );
+        }
+      });
+    };
 
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== "keydown") return true;
@@ -343,12 +439,38 @@ export function RemoteTerminalPane({
           term.clearSelection();
           return false;
         }
+        promptEditSeqRef.current += 1;
         // Without a selection: send SIGINT (\x03) only when Control total is active
         return canControlRef.current;
       }
 
       if (!canControlRef.current) {
         return false;
+      }
+
+      if (
+        !ev.ctrlKey &&
+        !ev.altKey &&
+        !ev.metaKey &&
+        !ev.shiftKey &&
+        (ev.key === "Backspace" || ev.key === "Delete") &&
+        term.hasSelection()
+      ) {
+        const seq = ++promptEditSeqRef.current;
+        const handled = tryDeletePromptSelection(
+          term,
+          sendRemoteInput,
+          effectiveKindRef.current,
+          () => disposed || !canControlRef.current || promptEditSeqRef.current !== seq,
+        );
+        if (handled) {
+          ev.preventDefault();
+          return false;
+        }
+      }
+
+      if (ev.key !== "Shift" && ev.key !== "Control" && ev.key !== "Alt" && ev.key !== "Meta") {
+        promptEditSeqRef.current += 1;
       }
 
       // Let browser fire native paste (xterm sends pasted text to onData)
@@ -365,14 +487,7 @@ export function RemoteTerminalPane({
     });
 
     const dataDisposable = term.onData((data) => {
-      if (!canControlRef.current) return;
-      void veloxApi.sendTeamInput(peer, sessionId, data).catch((err) => {
-        if (!disposed) {
-          setInputError(
-            getErrorMessage(err, "No se pudo enviar entrada remota"),
-          );
-        }
-      });
+      sendRemoteInput(data);
     });
 
     term.open(host);
@@ -382,11 +497,24 @@ export function RemoteTerminalPane({
       term,
       host,
       showCopyNotice,
+      {
+        onSingleClick: (coords) => {
+          if (!canControlRef.current) return false;
+          const seq = ++promptEditSeqRef.current;
+          const targetBufY = term.buffer.active.viewportY + coords.row;
+          return movePromptCursorToClick(
+            term,
+            sendRemoteInput,
+            effectiveKindRef.current,
+            targetBufY,
+            coords.col,
+            () => disposed || !canControlRef.current || promptEditSeqRef.current !== seq,
+          );
+        },
+      },
     );
 
-    setTermPixels(
-      measureTerminalPixels(term, initialCols, initialRows, fontSize),
-    );
+    updateTermPixels(term, initialCols, initialRows, initFontSize);
 
     let hasSnapshot = false;
     let streamGen = -1;
@@ -398,6 +526,7 @@ export function RemoteTerminalPane({
     const writeQueue: Uint8Array[] = [];
     let flushRaf: number | null = null;
     let webglRaf: number | null = null;
+    let lastImmediateWrite = 0;
 
     const clearWriteQueue = () => {
       writeQueue.length = 0;
@@ -409,28 +538,19 @@ export function RemoteTerminalPane({
 
     const flushWriteQueue = () => {
       flushRaf = null;
-      if (disposed || writeQueue.length === 0) return;
-      if (writeQueue.length === 1) {
-        term.write(writeQueue.pop()!);
+      if (disposed || writeQueue.length === 0) {
+        writeQueue.length = 0;
         return;
       }
-      let total = 0;
-      for (const chunk of writeQueue) total += chunk.length;
-      const merged = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of writeQueue) {
-        merged.set(chunk, offset);
-        offset += chunk.length;
-      }
-      writeQueue.length = 0;
-      term.write(merged);
+      term.write(concatBytes(writeQueue.splice(0)));
     };
 
     const enqueueWrite = (bytes: Uint8Array) => {
       if (bytes.length === 0) return;
-      if (writeQueue.length === 0 && flushRaf === null) {
+      const now = performance.now();
+      if (flushRaf === null && writeQueue.length === 0 && now - lastImmediateWrite > 14) {
+        lastImmediateWrite = now;
         term.write(bytes);
-        flushRaf = window.requestAnimationFrame(flushWriteQueue);
         return;
       }
       writeQueue.push(bytes);
@@ -474,10 +594,9 @@ export function RemoteTerminalPane({
             }
             if (term.cols !== ev.cols || term.rows !== ev.rows) {
               term.resize(ev.cols, ev.rows);
+              appliedGridRef.current = { cols: ev.cols, rows: ev.rows };
               setGridSize({ cols: ev.cols, rows: ev.rows });
-              setTermPixels(
-                measureTerminalPixels(term, ev.cols, ev.rows, fontSize),
-              );
+              updateTermPixels(term, ev.cols, ev.rows, fontSizeRef.current);
             }
             const finishConnect = () => {
               if (!disposed) {
@@ -510,10 +629,9 @@ export function RemoteTerminalPane({
             }
             if (term.cols !== ev.cols || term.rows !== ev.rows) {
               term.resize(ev.cols, ev.rows);
+              appliedGridRef.current = { cols: ev.cols, rows: ev.rows };
               setGridSize({ cols: ev.cols, rows: ev.rows });
-              setTermPixels(
-                measureTerminalPixels(term, ev.cols, ev.rows, fontSize),
-              );
+              updateTermPixels(term, ev.cols, ev.rows, fontSizeRef.current);
             }
           }),
           veloxApi.onTeamSessionGone((ev) => {
@@ -563,24 +681,26 @@ export function RemoteTerminalPane({
     webglRaf = window.requestAnimationFrame(() => {
       webglRaf = null;
       if (disposed) return;
-      try {
-        const addon = new WebglAddon();
-        addon.onContextLoss(() => {
-          addon.dispose();
-          if (webglRef.current === addon) webglRef.current = null;
+      void import("@xterm/addon-webgl")
+        .then(({ WebglAddon }) => {
+          if (disposed) return;
+          const addon = new WebglAddon();
+          addon.onContextLoss(() => {
+            addon.dispose();
+            if (webglRef.current === addon) webglRef.current = null;
+          });
+          term.loadAddon(addon);
+          webglRef.current = addon;
+          updateTermPixels(term, term.cols, term.rows, fontSizeRef.current);
+        })
+        .catch(() => {
+          webglRef.current = null;
         });
-        term.loadAddon(addon);
-        webglRef.current = addon;
-        setTermPixels(
-          measureTerminalPixels(term, term.cols, term.rows, fontSize),
-        );
-      } catch {
-        webglRef.current = null;
-      }
     });
 
     return () => {
       disposed = true;
+      promptEditSeqRef.current += 1;
       clearWriteQueue();
       if (webglRaf !== null) {
         window.cancelAnimationFrame(webglRaf);
@@ -692,7 +812,7 @@ export function RemoteTerminalPane({
   return (
     <div className="relative z-10 h-full w-full flex flex-col bg-[var(--velox-canvas)] overflow-hidden">
       {/* Header strip */}
-      <div className="h-9 shrink-0 px-3 border-b border-white/[0.07] bg-[var(--velox-surface)]/80 flex items-center justify-between gap-3">
+      <div className="h-9 shrink-0 px-3 border-b border-[var(--velox-border-subtle)] bg-[var(--velox-surface)]/80 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -708,9 +828,9 @@ export function RemoteTerminalPane({
             title={peerOnline && !sessionGone ? "Live" : statusLabel}
             className={`w-2 h-2 rounded-full shrink-0 ${
               sessionGone
-                ? "bg-rose-400"
+                ? "bg-rose-500"
                 : peerOnline
-                  ? "bg-emerald-400"
+                  ? "bg-emerald-500"
                   : "bg-[var(--velox-ink-faint)]"
             }`}
           />
@@ -723,7 +843,7 @@ export function RemoteTerminalPane({
           />
 
           <div className="flex items-center gap-1.5 min-w-0 text-[12.5px] font-medium">
-            <span className="shrink-0" style={{ color: "#F5B971" }}>
+            <span className="shrink-0" style={{ color: "var(--velox-peer-text)" }}>
               {peer}
             </span>
             <span className="text-[var(--velox-ink-muted)] shrink-0">·</span>
@@ -732,7 +852,7 @@ export function RemoteTerminalPane({
             </span>
           </div>
 
-          <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06] text-[11px] text-[var(--velox-ink-secondary)] capitalize">
+          <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--velox-tint-subtle)] border border-[var(--velox-border-subtle)] text-[11px] text-[var(--velox-ink-secondary)] capitalize">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 !peerOnline || sessionGone
@@ -749,12 +869,12 @@ export function RemoteTerminalPane({
             {gridSize.cols}×{gridSize.rows}
           </span>
           {canControl ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/18 border border-amber-400/40 text-[11px] font-medium text-amber-200">
-              <ShieldAlert className="w-3 h-3 text-amber-300" />
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/18 border border-amber-500/40 text-[11px] font-medium text-[var(--velox-warning-text-strong)]">
+              <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)]" />
               <span>Control total</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[11px] text-[var(--velox-ink-secondary)]">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--velox-tint-subtle)] border border-[var(--velox-border)] text-[11px] text-[var(--velox-ink-secondary)]">
               <Eye className="w-3 h-3 text-[var(--velox-ink-muted)]" />
               <span>Read-only</span>
             </span>
@@ -774,7 +894,7 @@ export function RemoteTerminalPane({
               height: `${scaledH}px`,
               position: "relative",
             }}
-            className="rounded-lg overflow-hidden border border-white/[0.06] shadow-inner"
+            className="rounded-lg overflow-hidden border border-[var(--velox-border)] shadow-inner"
           >
             <div
               ref={hostRef}
@@ -798,7 +918,7 @@ export function RemoteTerminalPane({
             <div
               key={copyNotice.seq}
               role="status"
-              className="pointer-events-none absolute right-3.5 top-3 max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-white/[0.12] text-[12px] text-[var(--velox-ink)] shadow-xl animate-velox-toast-in"
+              className="pointer-events-none absolute right-3.5 top-3 max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in"
             >
               {copyNotice.message}
             </div>
@@ -807,8 +927,8 @@ export function RemoteTerminalPane({
           {/* Loading overlay */}
           {connecting && !subscribeError && !sessionGone && (
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--velox-canvas)]/85 backdrop-blur-[1px]">
-              <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-[var(--velox-elevated)] border border-white/[0.08] text-[12.5px] text-[var(--velox-ink)] shadow-xl">
-                <Loader2 className="w-4 h-4 animate-spin text-[#9CC2FF]" />
+              <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-popover)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--velox-accent-soft)]" />
                 <span>Connecting to {peer}…</span>
               </div>
             </div>
@@ -817,13 +937,13 @@ export function RemoteTerminalPane({
           {/* Subscribe error overlay */}
           {subscribeError && !sessionGone && (
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--velox-canvas)]/85 p-6">
-              <div className="w-full max-w-[360px] rounded-xl bg-[var(--velox-elevated)] border border-rose-500/25 p-5 text-center shadow-xl space-y-3">
-                <AlertCircle className="w-6 h-6 text-rose-400 mx-auto" />
+              <div className="w-full max-w-[360px] rounded-xl bg-[var(--velox-elevated)] border border-rose-500/28 p-5 text-center shadow-[var(--velox-shadow-popover)] space-y-3">
+                <AlertCircle className="w-6 h-6 text-rose-500 mx-auto" />
                 <div className="space-y-1">
                   <div className="text-[13px] font-medium text-[var(--velox-ink)]">
                     Unable to mirror session
                   </div>
-                  <div className="text-[12px] text-rose-300 break-words">
+                  <div className="text-[12px] text-[var(--velox-danger-text)] break-words">
                     {subscribeError}
                   </div>
                 </div>
@@ -831,14 +951,14 @@ export function RemoteTerminalPane({
                   <button
                     type="button"
                     onClick={onBack}
-                    className="h-8 px-3 rounded-lg bg-[#1C2130] hover:bg-[#252C40] border border-white/[0.08] text-[12px] text-[var(--velox-ink-secondary)] cursor-pointer"
+                    className="h-8 px-3 rounded-lg bg-[var(--velox-surface)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink-secondary)] cursor-pointer"
                   >
                     Go back
                   </button>
                   <button
                     type="button"
                     onClick={() => setRetryNonce((n) => n + 1)}
-                    className="h-8 px-3 rounded-lg bg-[#4E8DF5]/15 hover:bg-[#4E8DF5]/25 border border-[#4E8DF5]/30 text-[12px] font-medium text-[#9CC2FF] inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-8 px-3 rounded-lg bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 border border-[var(--velox-accent)]/30 text-[12px] font-medium text-[var(--velox-accent-soft)] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>Retry</span>
@@ -850,8 +970,8 @@ export function RemoteTerminalPane({
 
           {/* Sleeping shared session hint (under Control total, sending a task or typing wakes it) */}
           {meta?.status === "sleeping" && !connecting && !subscribeError && !sessionGone && (
-            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-[var(--velox-elevated)]/95 border border-white/[0.1] text-[11.5px] text-[var(--velox-ink-secondary)] inline-flex items-center gap-2 shadow-lg">
-              <Moon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[11.5px] text-[var(--velox-ink-secondary)] inline-flex items-center gap-2 shadow-[var(--velox-shadow-toast)]">
+              <Moon className="w-3.5 h-3.5 text-[var(--velox-warning-text)] shrink-0" />
               <span>
                 Sesión dormida · envía una tarea o escribe en la terminal para despertarla
               </span>
@@ -861,7 +981,7 @@ export function RemoteTerminalPane({
           {/* Session gone overlay */}
           {sessionGone && (
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--velox-canvas)]/88 backdrop-blur-[1px] p-6">
-              <div className="w-full max-w-[340px] rounded-xl bg-[var(--velox-elevated)] border border-white/[0.09] p-5 text-center shadow-xl space-y-3">
+              <div className="w-full max-w-[340px] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border)] p-5 text-center shadow-[var(--velox-shadow-popover)] space-y-3">
                 <div className="text-[13.5px] font-medium text-[var(--velox-ink)]">
                   Session no longer shared
                 </div>
@@ -871,7 +991,7 @@ export function RemoteTerminalPane({
                 <button
                   type="button"
                   onClick={onBack}
-                  className="h-8 px-4 rounded-lg bg-[#4E8DF5] hover:bg-[#5E98F7] text-[#080B12] text-[12px] font-semibold cursor-pointer"
+                  className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 text-[var(--velox-accent-fg)] text-[12px] font-semibold cursor-pointer"
                 >
                   Go back
                 </button>
@@ -882,9 +1002,9 @@ export function RemoteTerminalPane({
       </div>
 
       {/* Send a task bar */}
-      <div className="shrink-0 border-t border-white/[0.07] bg-[var(--velox-surface)]/90 px-3.5 py-2.5 space-y-1.5">
+      <div className="shrink-0 border-t border-[var(--velox-border-subtle)] bg-[var(--velox-surface)]/90 px-3.5 py-2.5 space-y-1.5">
         {!peerOnline && !sessionGone && (
-          <div className="flex items-center gap-1.5 text-[11.5px] text-amber-300/90">
+          <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--velox-warning-text)]">
             <WifiOff className="w-3.5 h-3.5 shrink-0" />
             <span>{peer} is offline. Task sending is disabled until reconnected.</span>
           </div>
@@ -912,7 +1032,7 @@ export function RemoteTerminalPane({
                 void handleSend();
               }
             }}
-            className="flex-1 min-h-[48px] max-h-[136px] resize-none rounded-lg bg-[var(--velox-canvas)] border border-white/[0.08] px-3 py-2 text-[12.5px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] outline-none focus:border-[#4E8DF5]/60 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex-1 min-h-[48px] max-h-[136px] resize-none rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] px-3 py-2 text-[12.5px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] outline-none focus:border-[var(--velox-accent)]/60 disabled:opacity-50 disabled:cursor-not-allowed"
           />
           <button
             type="button"
@@ -921,7 +1041,7 @@ export function RemoteTerminalPane({
             }
             onClick={() => void handleSend()}
             title="Send task (Ctrl+Enter)"
-            className="h-9 px-3.5 rounded-lg bg-[#4E8DF5] hover:bg-[#5E98F7] disabled:opacity-45 disabled:cursor-not-allowed text-[#080B12] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            className="h-9 px-3.5 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed text-[var(--velox-accent-fg)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
             {sending ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -944,7 +1064,7 @@ export function RemoteTerminalPane({
 
           <div className="min-w-0 truncate">
             {sendError || inputError ? (
-              <span className="text-rose-300">{sendError ?? inputError}</span>
+              <span className="text-[var(--velox-danger-text)]">{sendError ?? inputError}</span>
             ) : ticketStatus ? (
               <span className={ticketStatus.toneClass}>{ticketStatus.text}</span>
             ) : null}
@@ -953,4 +1073,4 @@ export function RemoteTerminalPane({
       </div>
     </div>
   );
-}
+});

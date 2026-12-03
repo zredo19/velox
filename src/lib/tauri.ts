@@ -564,7 +564,6 @@ function createDevMockApi() {
     onTeamPtyResize: async (): Promise<UnlistenFn> => () => {},
     onTeamSessionGone: async (): Promise<UnlistenFn> => () => {},
     onTeamLocalMessage: async (): Promise<UnlistenFn> => () => {},
-    onPtyOutput: async (): Promise<UnlistenFn> => () => {},
     onSessionUpdated: async (): Promise<UnlistenFn> => () => {},
     onSessionSpawnFailed: async (): Promise<UnlistenFn> => () => {},
     onTelemetryUpdated: async (): Promise<UnlistenFn> => () => {},
@@ -684,8 +683,6 @@ const tauriApi = {
     listen<TeamSessionGoneEvent>("team-session-gone", (e) => cb(e.payload)),
   onTeamLocalMessage: (cb: (ev: LocalMessageEvent) => void): Promise<UnlistenFn> =>
     listen<LocalMessageEvent>("team-local-message", (e) => cb(e.payload)),
-  onPtyOutput: (cb: (ev: PtyOutputEvent) => void): Promise<UnlistenFn> =>
-    listen<PtyOutputEvent>("pty-output", (e) => cb(e.payload)),
   onSessionUpdated: (
     cb: (ev: SessionUpdatedEvent) => void,
   ): Promise<UnlistenFn> =>
@@ -705,9 +702,18 @@ const tauriApi = {
 };
 
 export const veloxApi =
-  import.meta.env.DEV && !isTauriRuntime() ? createDevMockApi() : tauriApi;
+  typeof import.meta.env !== "undefined" && import.meta.env.DEV && !isTauriRuntime()
+    ? createDevMockApi()
+    : tauriApi;
+
+const nativeFromBase64 = (
+  Uint8Array as unknown as { fromBase64?: (b64: string) => Uint8Array }
+).fromBase64;
 
 export function decodeBase64ToBytes(b64: string): Uint8Array {
+  if (nativeFromBase64) {
+    return nativeFromBase64.call(Uint8Array, b64);
+  }
   const binary = atob(b64);
   const len = binary.length;
   const bytes = new Uint8Array(len);
@@ -715,6 +721,20 @@ export function decodeBase64ToBytes(b64: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+export function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+  return merged;
 }
 
 export function encodeBytesToBase64(bytes: Uint8Array): string {

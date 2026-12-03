@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { McpGatewaySnapshot, SystemTelemetry } from "../types/ipc";
 import { veloxApi } from "../lib/tauri";
 
@@ -39,7 +39,7 @@ function sameMcpDisplay(a: McpGatewaySnapshot | null, b: McpGatewaySnapshot): bo
   for (let i = 0; i < b.backends.length; i += 1) {
     const x = a.backends[i];
     const y = b.backends[i];
-    // Bucket countdown by 10s so idle MCP timers don't re-render App every tick.
+    // Bucket countdown by 10s so idle MCP timers don't re-render leaf pills every tick.
     const xRem = x.remainingIdleMs == null ? -1 : Math.floor(x.remainingIdleMs / 10_000);
     const yRem = y.remainingIdleMs == null ? -1 : Math.floor(y.remainingIdleMs / 10_000);
     if (
@@ -57,98 +57,149 @@ function sameMcpDisplay(a: McpGatewaySnapshot | null, b: McpGatewaySnapshot): bo
   return true;
 }
 
-export function useSystemTelemetry() {
-  const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
-  const [mcp, setMcp] = useState<McpGatewaySnapshot | null>(null);
-  const [loadingMcp, setLoadingMcp] = useState(false);
+let telemetrySnapshot: SystemTelemetry | null = null;
+let mcpSnapshot: McpGatewaySnapshot | null = null;
+const telemetryListeners = new Set<() => void>();
+const mcpListeners = new Set<() => void>();
 
-  useEffect(() => {
-    let mounted = true;
-    let telemetryUnlisten: (() => void) | undefined;
-    let mcpUnlisten: (() => void) | undefined;
+let lifecycleRefs = 0;
+let lifecycleGeneration = 0;
+let telemetryUnlisten: (() => void) | undefined;
+let mcpUnlisten: (() => void) | undefined;
 
-    void (async () => {
-      try {
-        const [tel, snap] = await Promise.all([
-          veloxApi.getTelemetry(),
-          veloxApi.getMcpStatus(),
-        ]);
-        if (mounted) {
-          setTelemetry(tel);
-          setMcp(snap);
+function emitTelemetry() {
+  for (const listener of telemetryListeners) listener();
+}
+
+function emitMcp() {
+  for (const listener of mcpListeners) listener();
+}
+
+function setTelemetryIfChanged(next: SystemTelemetry) {
+  if (sameTelemetryDisplay(telemetrySnapshot, next)) return;
+  telemetrySnapshot = next;
+  emitTelemetry();
+}
+
+function setMcpIfChanged(next: McpGatewaySnapshot) {
+  if (sameMcpDisplay(mcpSnapshot, next)) return;
+  mcpSnapshot = next;
+  emitMcp();
+}
+
+/**
+ * Starts the shared telemetry + MCP subscription once (refcounted) without subscribing
+ * the caller to reactive updates, so App never re-renders on 6s RAM/MCP ticks.
+ */
+export function ensureTelemetryStore(): () => void {
+  lifecycleRefs += 1;
+  if (lifecycleRefs === 1) {
+    const gen = ++lifecycleGeneration;
+    const fetches = Promise.allSettled([
+      veloxApi.getTelemetry(),
+      veloxApi.getMcpStatus(),
+    ]).then(([telRes, snapRes]) => {
+      if (lifecycleGeneration !== gen) return;
+      if (telRes.status === "fulfilled" && !telemetrySnapshot) {
+        setTelemetryIfChanged(telRes.value);
+      }
+      if (snapRes.status === "fulfilled" && !mcpSnapshot) {
+        setMcpIfChanged(snapRes.value);
+      }
+    });
+
+    const listens = Promise.all([
+      veloxApi.onTelemetryUpdated((ev) => {
+        if (lifecycleGeneration === gen) setTelemetryIfChanged(ev);
+      }),
+      veloxApi.onMcpUpdated((ev) => {
+        if (lifecycleGeneration === gen) setMcpIfChanged(ev);
+      }),
+    ])
+      .then(([u1, u2]) => {
+        if (lifecycleGeneration !== gen) {
+          u1();
+          u2();
+          return;
         }
-      } catch {
+        telemetryUnlisten = u1;
+        mcpUnlisten = u2;
+      })
+      .catch(() => {
         // Ignore outside Tauri runtime
-      }
+      });
 
-      try {
-        const u1 = await veloxApi.onTelemetryUpdated((ev) => {
-          if (mounted) {
-            setTelemetry((prev) => (sameTelemetryDisplay(prev, ev) ? prev : ev));
-          }
-        });
-        if (mounted) telemetryUnlisten = u1;
-        else u1();
+    void Promise.all([fetches, listens]);
+  }
 
-        const u2 = await veloxApi.onMcpUpdated((ev) => {
-          if (mounted) {
-            setMcp((prev) => (sameMcpDisplay(prev, ev) ? prev : ev));
-          }
-        });
-        if (mounted) mcpUnlisten = u2;
-        else u2();
-      } catch {
-        // Ignore outside Tauri runtime
-      }
-    })();
-
-    return () => {
-      mounted = false;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    lifecycleRefs = Math.max(0, lifecycleRefs - 1);
+    if (lifecycleRefs === 0) {
+      lifecycleGeneration += 1;
       telemetryUnlisten?.();
       mcpUnlisten?.();
-    };
-  }, []);
-
-  const sleepMcpBackend = useCallback(async (name: string) => {
-    setLoadingMcp(true);
-    try {
-      const updated = await veloxApi.sleepMcpBackend(name);
-      setMcp(updated);
-    } finally {
-      setLoadingMcp(false);
+      telemetryUnlisten = undefined;
+      mcpUnlisten = undefined;
     }
-  }, []);
-
-  const sleepAllMcps = useCallback(async () => {
-    setLoadingMcp(true);
-    try {
-      const updated = await veloxApi.sleepAllMcps();
-      setMcp(updated);
-    } finally {
-      setLoadingMcp(false);
-    }
-  }, []);
-
-  const refresh = useCallback(async () => {
-    setLoadingMcp(true);
-    try {
-      const [tel, snap] = await Promise.all([
-        veloxApi.getTelemetry(),
-        veloxApi.getMcpStatus(),
-      ]);
-      setTelemetry(tel);
-      setMcp(snap);
-    } finally {
-      setLoadingMcp(false);
-    }
-  }, []);
-
-  return {
-    telemetry,
-    mcp,
-    loadingMcp,
-    sleepMcpBackend,
-    sleepAllMcps,
-    refresh,
   };
+}
+
+export function useTelemetryStoreLifecycle(): void {
+  useEffect(() => ensureTelemetryStore(), []);
+}
+
+function subscribeTelemetry(listener: () => void): () => void {
+  telemetryListeners.add(listener);
+  return () => {
+    telemetryListeners.delete(listener);
+  };
+}
+
+function subscribeMcp(listener: () => void): () => void {
+  mcpListeners.add(listener);
+  return () => {
+    mcpListeners.delete(listener);
+  };
+}
+
+const getTelemetrySnapshot = () => telemetrySnapshot;
+const getMcpSnapshot = () => mcpSnapshot;
+
+export function useSystemTelemetrySnapshot(): SystemTelemetry | null {
+  return useSyncExternalStore(
+    subscribeTelemetry,
+    getTelemetrySnapshot,
+    getTelemetrySnapshot,
+  );
+}
+
+export function useMcpSnapshot(): McpGatewaySnapshot | null {
+  return useSyncExternalStore(subscribeMcp, getMcpSnapshot, getMcpSnapshot);
+}
+
+export function useSessionMemoryMb(
+  sessionId: string,
+  fallbackMb: number,
+  isAsleep: boolean,
+): number {
+  const getSnapshot = useCallback(() => {
+    if (isAsleep) return 0;
+    const raw = telemetrySnapshot?.sessionRam[sessionId] ?? fallbackMb;
+    return raw < 0.5 ? 0 : Math.round(raw);
+  }, [sessionId, fallbackMb, isAsleep]);
+
+  return useSyncExternalStore(subscribeTelemetry, getSnapshot, getSnapshot);
+}
+
+export async function sleepMcpBackend(name: string): Promise<void> {
+  const updated = await veloxApi.sleepMcpBackend(name);
+  setMcpIfChanged(updated);
+}
+
+export async function sleepAllMcps(): Promise<void> {
+  const updated = await veloxApi.sleepAllMcps();
+  setMcpIfChanged(updated);
 }

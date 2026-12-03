@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Keyboard, X } from "lucide-react";
+import { useBackdropClose } from "../lib/useBackdropClose";
 
 export interface ShortcutsModalProps {
   open: boolean;
@@ -15,6 +16,7 @@ const GROUPS = [
       { keys: ["Ctrl", "Shift", "B"], label: "Toggle sidebar" },
       { keys: ["Ctrl", "Shift", "M"], label: "Lazy MCP Gateway drawer" },
       { keys: ["Ctrl", "Shift", "T"], label: "Themes & wallpapers gallery" },
+      { keys: ["Ctrl", "Shift", "L"], label: "Toggle light / dark mode" },
       { keys: ["Ctrl", ","], label: "Open settings" },
       { keys: ["Ctrl", "/"], label: "Keyboard shortcuts" },
     ],
@@ -31,6 +33,8 @@ const GROUPS = [
   {
     title: "Terminal & Zoom",
     items: [
+      { keys: ["Click"], label: "Move cursor inside active prompt text" },
+      { keys: ["Select", "Backspace"], label: "Delete selected prompt text in one shot" },
       { keys: ["Select"], label: "Auto-copy text (works in Claude, Agy & TUIs)" },
       { keys: ["Ctrl", "C"], label: "Copy selection (or interrupt if empty)" },
       { keys: ["Ctrl", "V"], label: "Paste text or clipboard images" },
@@ -42,6 +46,8 @@ const GROUPS = [
 ];
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
+  const backdropClose = useBackdropClose(onClose);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -59,16 +65,14 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4 animate-velox-fade-in"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--velox-backdrop)] backdrop-blur-[5px] p-4 animate-velox-fade-in"
+      {...backdropClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="velox-shortcuts-title"
     >
-      <div className="w-full max-w-[500px] bg-[var(--velox-surface)] border border-white/[0.1] rounded-xl shadow-2xl overflow-hidden animate-velox-pop-in">
-        <div className="px-5 py-3.5 border-b border-white/[0.07] flex items-center justify-between">
+      <div className="w-full max-w-[500px] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] rounded-xl shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
+        <div className="px-5 py-3.5 border-b border-[var(--velox-border-subtle)] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Keyboard className="w-4 h-4 text-[var(--velox-accent-soft)]" />
             <h2
@@ -98,7 +102,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                 {group.items.map((item) => (
                   <div
                     key={item.label}
-                    className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[var(--velox-canvas)]/60 border border-white/[0.05]"
+                    className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[var(--velox-canvas)]/70 border border-[var(--velox-border-subtle)]"
                   >
                     <span className="text-[12.5px] text-[var(--velox-ink-secondary)]">
                       {item.label}

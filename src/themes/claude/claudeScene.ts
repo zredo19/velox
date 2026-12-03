@@ -2,17 +2,20 @@ import { bayer } from "../shared/dither";
 import {
   BLOCK,
   CELL,
+  cellShimmerHash,
   createGlyphAtlas,
-  shimmerGlyphAtTick,
+  shimmerGlyphFromHash,
   shimmerTick,
   type GlyphAtlas,
 } from "../shared/glyphs";
 import { createSpriteScene, type Emblem, type Mascot } from "../shared/scene";
-import type { Scene } from "../types";
+import type { ColorMode, Scene } from "../types";
 
 /* Ray shades, from the centre of the burst to its tips. */
-const SHADES = ["#EBC7B4", "#E59A7C", "#D97757", "#B3614A", "#8E4A38"] as const;
-const GLYPH_INK = "rgba(23, 18, 15, 0.55)";
+const DARK_SHADES = ["#EBC7B4", "#E59A7C", "#D97757", "#B3614A", "#8E4A38"] as const;
+const LIGHT_SHADES = ["#F4BF9E", "#EC9F76", "#DF8156", "#CB653D", "#B24F2B"] as const;
+const DARK_GLYPH_INK = "rgba(23, 18, 15, 0.55)";
+const LIGHT_GLYPH_INK = "rgba(255, 248, 242, 0.56)";
 
 /* Was 0.75: the burst reads a little brighter now. */
 const BURST_ALPHA = 0.86;
@@ -46,11 +49,15 @@ interface BurstCell {
   px: number;
   py: number;
   dist: number;
-  angle: number;
+  cosA: number;
+  sinA: number;
   dither: number;
+  hash: number;
 }
 
-function createBurst(): Emblem {
+function createBurst(mode: ColorMode): Emblem {
+  const shades = mode === "light" ? LIGHT_SHADES : DARK_SHADES;
+  const glyphInk = mode === "light" ? LIGHT_GLYPH_INK : DARK_GLYPH_INK;
   let radius = 90;
   let atlas: GlyphAtlas | null = null;
   let atlasDpr = 0;
@@ -58,6 +65,8 @@ function createBurst(): Emblem {
   const dirX = new Float32Array(RAYS.length);
   const dirY = new Float32Array(RAYS.length);
   const reach = new Float32Array(RAYS.length);
+  const invReach = new Float32Array(RAYS.length);
+  const rayHalfWidth = new Float32Array(RAYS.length);
   /* Every grid cell the burst can ever reach, with its polar coordinates: they only depend
    * on the centre and radius, so the per-frame loop skips hypot / atan2 / Bayer lookups. */
   let cells: BurstCell[] = [];
@@ -79,7 +88,18 @@ function createBurst(): Emblem {
         const py = cy * CELL + CELL / 2 - by;
         const dist = Math.hypot(px, py);
         if (dist > far) continue;
-        cells.push({ cx, cy, px, py, dist, angle: Math.atan2(py, px), dither: bayer(cx, cy) - 0.5 });
+        const angle = Math.atan2(py, px);
+        cells.push({
+          cx,
+          cy,
+          px,
+          py,
+          dist,
+          cosA: Math.cos(angle),
+          sinA: Math.sin(angle),
+          dither: bayer(cx, cy) - 0.5,
+          hash: cellShimmerHash(cx, cy),
+        });
       }
     }
     return cells;
@@ -90,7 +110,7 @@ function createBurst(): Emblem {
       radius = nextRadius;
       cellsKey = "";
       if (!atlas || atlasDpr !== dpr) {
-        atlas = createGlyphAtlas(dpr, GLYPH_INK, SHADES);
+        atlas = createGlyphAtlas(dpr, glyphInk, shades);
         atlasDpr = dpr;
       }
     },
@@ -100,15 +120,22 @@ function createBurst(): Emblem {
       const turn = (t / BURST_TURN_SECONDS) * Math.PI * 2;
       let longest = 0;
       for (let i = 0; i < RAYS.length; i++) {
-        const [angle, length] = RAYS[i];
+        const [angle, length, widthRatio] = RAYS[i];
         dirX[i] = Math.cos(angle + turn);
         dirY[i] = Math.sin(angle + turn);
-        reach[i] = radius * length * (1 + BREATH * Math.sin(t * BREATH_SPEED + i * 1.9));
-        if (reach[i] > longest) longest = reach[i];
+        const r = radius * length * (1 + BREATH * Math.sin(t * BREATH_SPEED + i * 1.9));
+        reach[i] = r;
+        invReach[i] = 1 / r;
+        rayHalfWidth[i] = radius * widthRatio;
+        if (r > longest) longest = r;
       }
 
       const core = radius * 0.2;
       const sweep = t * SWEEP_SPEED;
+      const cosSweep = Math.cos(sweep);
+      const sinSweep = Math.sin(sweep);
+      const invLongest = 1 / longest;
+      const shadesLen = shades.length;
       const tick = shimmerTick(t);
       const { canvas, tile } = atlas;
 
@@ -122,15 +149,15 @@ function createBurst(): Emblem {
           if (along < 0 || along > reach[i]) continue;
           const across = Math.abs(px * dirY[i] - py * dirX[i]);
           // Rays are thick at the root and taper towards the tip.
-          inside = across <= radius * RAYS[i][2] * (1.2 - 0.35 * (along / reach[i]));
+          inside = across <= rayHalfWidth[i] * (1.2 - 0.35 * (along * invReach[i]));
         }
         if (!inside) continue;
 
         // Lower k is lighter, so the side facing the travelling highlight brightens.
-        const light = Math.cos(cell.angle - sweep);
-        const k = dist / longest + cell.dither * 0.18 - light * SWEEP_DEPTH;
-        const shade = Math.min(SHADES.length - 1, Math.max(0, Math.floor(k * SHADES.length)));
-        const glyph = shimmerGlyphAtTick(cell.cx, cell.cy, tick);
+        const light = cell.cosA * cosSweep + cell.sinA * sinSweep;
+        const k = dist * invLongest + cell.dither * 0.18 - light * SWEEP_DEPTH;
+        const shade = Math.min(shadesLen - 1, Math.max(0, Math.floor(k * shadesLen)));
+        const glyph = shimmerGlyphFromHash(cell.hash, tick);
         ctx.drawImage(canvas, glyph * tile, shade * tile, tile, tile, cell.cx * CELL, cell.cy * CELL, BLOCK, BLOCK);
       }
     },
@@ -185,7 +212,28 @@ const crab: Mascot = {
   },
 };
 
-export function createClaudeScene(): Scene {
+export function createClaudeScene(mode: ColorMode = "dark"): Scene {
+  if (mode === "light") {
+    return createSpriteScene({
+      seed: 37,
+      haloColor: "rgba(218, 114, 72, 0.28)",
+      cloudLow: "rgba(212, 132, 96, 0.08)",
+      cloudHigh: "rgba(202, 108, 72, 0.13)",
+      glow: "rgba(222, 126, 86, 0.19)",
+      secondaryGlow: "rgba(236, 178, 140, 0.16)",
+      starOpacityScale: 0,
+      ambientAlphaMax: 0.22,
+      ambientPixelsOnly: true,
+      ambientColors: ["#DF7F58", "#E89E78", "#C86440"],
+      ambientGlyphs: ["{", "<", ";", "+", "%", ".", ":", "}"],
+      sparkColors: ["#DF7F58", "#EB9D78", "#C9653F"],
+      sparkAlpha: 0.52,
+      emblemAlpha: 0.72,
+      mascotAlpha: 0.88,
+      createEmblem: () => createBurst("light"),
+      mascot: crab,
+    });
+  }
   return createSpriteScene({
     seed: 37,
     haloColor: "rgba(217, 119, 87, 0.38)",
@@ -196,7 +244,7 @@ export function createClaudeScene(): Scene {
     ambientGlyphs: ["{", "<", ";", "+", "%", ".", ":", "}"],
     sparkColors: ["#EBC7B4"],
     emblemAlpha: BURST_ALPHA,
-    createEmblem: createBurst,
+    createEmblem: () => createBurst("dark"),
     mascot: crab,
   });
 }
