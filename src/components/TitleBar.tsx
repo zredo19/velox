@@ -31,6 +31,7 @@ import type {
   UsageSnapshot,
 } from "../types/ipc";
 import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
+import { FlowMusicButton } from "./FlowMusic";
 import { UsageMeters } from "./UsageMeters";
 
 const TeamTasksPopover = lazy(() =>
@@ -375,6 +376,8 @@ export const TitleBar = memo(function TitleBar({
               <span className="max-w-[220px] truncate">{fullControlLabel}</span>
             </button>
           )}
+
+          <FlowMusicButton />
 
           {usageConfig?.enabled && onOpenUsage && (
             <UsageMeters
