@@ -65,6 +65,11 @@ pub struct VeloxConfig {
     #[serde(default)]
     pub workspaces: Vec<WorkspaceConfig>,
 
+    /// Plan usage meters shown in the title bar (one per agent account) and their customization.
+    /// Must stay after plain values: TOML emits tables after scalars.
+    #[serde(default)]
+    pub usage: UsageConfig,
+
     /// Velox Online: share sessions with teammates over Tailscale (see docs/online/PLAN.md).
     /// Must stay after plain values: TOML emits tables after scalars.
     #[serde(default)]
@@ -132,6 +137,105 @@ pub struct PeerConfig {
     /// Only activates when BOTH teammates enable it for each other.
     #[serde(default)]
     pub full_control: bool,
+}
+
+/// Usage meters (`[usage]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageConfig {
+    /// Show the usage meters in the title bar.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// Minutes between automatic refreshes (Claude's usage API is rate limited: keep >= 1).
+    #[serde(default = "default_usage_refresh_minutes")]
+    pub refresh_minutes: u64,
+
+    /// Which window each meter shows: "max" (the fullest), "short" (5 h) or "long" (weekly).
+    #[serde(default = "default_usage_display")]
+    pub display: String,
+
+    /// Meter turns amber at this percentage.
+    #[serde(default = "default_usage_warn")]
+    pub warn_percent: u8,
+
+    /// Meter turns red at this percentage.
+    #[serde(default = "default_usage_critical")]
+    pub critical_percent: u8,
+
+    /// Show the percentage text next to each icon (icons only when false).
+    #[serde(default = "default_true")]
+    pub show_percent: bool,
+
+    /// Account ids hidden from the title bar (they stay listed in the usage menu).
+    #[serde(default)]
+    pub hidden: Vec<String>,
+
+    /// Order of account ids in the title bar; accounts not listed follow in detection order.
+    #[serde(default)]
+    pub order: Vec<String>,
+
+    /// Custom display names per account id (e.g. "claude:trabajo" -> "Trabajo").
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
+
+    /// User-defined meters fed by a command. Keep LAST (array of tables).
+    #[serde(default)]
+    pub sources: Vec<CustomUsageSource>,
+}
+
+/// A meter fed by any command that prints JSON (see `usage::parse_custom_output`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomUsageSource {
+    /// Stable identifier (the meter id becomes `custom:<id>`).
+    pub id: String,
+    /// Name shown in the tooltip and the usage menu.
+    pub label: String,
+    /// Icon: "claude", "agy", "codex", "opencode" or "shell".
+    #[serde(default = "default_custom_icon")]
+    pub icon: String,
+    /// PowerShell command run on each refresh; its stdout must be JSON.
+    pub command: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_usage_refresh_minutes() -> u64 {
+    5
+}
+
+fn default_usage_display() -> String {
+    "max".to_string()
+}
+
+fn default_usage_warn() -> u8 {
+    70
+}
+
+fn default_usage_critical() -> u8 {
+    90
+}
+
+fn default_custom_icon() -> String {
+    "shell".to_string()
+}
+
+impl Default for UsageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            refresh_minutes: default_usage_refresh_minutes(),
+            display: default_usage_display(),
+            warn_percent: default_usage_warn(),
+            critical_percent: default_usage_critical(),
+            show_percent: true,
+            hidden: Vec::new(),
+            order: Vec::new(),
+            labels: Default::default(),
+            sources: Vec::new(),
+        }
+    }
 }
 
 fn default_team_port() -> u16 {
@@ -219,6 +323,7 @@ impl Default for VeloxConfig {
             completion_sound: true,
             recent_dirs: vec![default_cwd()],
             workspaces: Vec::new(),
+            usage: UsageConfig::default(),
             team: TeamConfig::default(),
         }
     }
@@ -393,6 +498,47 @@ mod tests {
         cfg.save_to(&path).unwrap();
 
         let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(reloaded.workspaces, cfg.workspaces);
+        assert_eq!(reloaded.team.peers, cfg.team.peers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_config_round_trips_and_defaults_for_legacy_configs() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(legacy.usage, UsageConfig::default());
+
+        let mut cfg = VeloxConfig::default();
+        cfg.workspaces.push(WorkspaceConfig {
+            id: "ws-1".into(),
+            name: "CIG".into(),
+            path: r"D:\Workspace\CIG".into(),
+        });
+        cfg.usage.hidden = vec!["agy:default".into()];
+        cfg.usage.order = vec!["claude:trabajo".into(), "claude:default".into()];
+        cfg.usage.labels.insert("claude:trabajo".into(), "Trabajo".into());
+        cfg.usage.sources.push(CustomUsageSource {
+            id: "openrouter".into(),
+            label: "OpenRouter".into(),
+            icon: "opencode".into(),
+            command: "Write-Output '{\"percent\": 12}'".into(),
+            enabled: true,
+        });
+        cfg.team.peers.push(PeerConfig {
+            name: "Benja".into(),
+            host: "100.64.0.1".into(),
+            port: 43120,
+            full_control: false,
+        });
+        cfg.save_to(&path).unwrap();
+
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(reloaded.usage, cfg.usage);
         assert_eq!(reloaded.workspaces, cfg.workspaces);
         assert_eq!(reloaded.team.peers, cfg.team.peers);
         let _ = std::fs::remove_dir_all(&dir);

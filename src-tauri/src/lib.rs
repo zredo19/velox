@@ -5,6 +5,7 @@ pub mod pty;
 pub mod session;
 pub mod team;
 pub mod telemetry;
+pub mod usage;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -23,6 +24,7 @@ pub struct AppState {
     pub mcp: McpGatewayManager,
     pub telemetry: Arc<TelemetryMonitor>,
     pub team: Arc<TeamHub>,
+    pub usage: Arc<crate::usage::UsageService>,
 }
 
 impl AppState {
@@ -40,6 +42,7 @@ impl AppState {
             mcp,
             telemetry,
             team,
+            usage: Arc::new(crate::usage::UsageService::new()),
         }
     }
 }
@@ -95,6 +98,8 @@ pub fn run() {
             commands::team::list_team_tasks,
             commands::team::respond_team_task,
             commands::team::generate_team_token,
+            commands::usage::get_usage,
+            commands::usage::test_usage_command,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

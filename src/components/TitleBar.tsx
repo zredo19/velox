@@ -27,8 +27,11 @@ import type {
   SessionRecord,
   TaskTicket,
   TeamSnapshot,
+  UsageConfig,
+  UsageSnapshot,
 } from "../types/ipc";
 import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
+import { UsageMeters } from "./UsageMeters";
 
 const TeamTasksPopover = lazy(() =>
   import("./team/TeamTasksPopover").then((m) => ({
@@ -56,6 +59,9 @@ export interface TitleBarProps {
   team?: TeamSnapshot | null;
   tasks?: TaskTicket[];
   pendingIncomingCount?: number;
+  usageConfig?: UsageConfig | null;
+  usageSnapshot?: UsageSnapshot | null;
+  onOpenUsage?: () => void;
 }
 
 function formatMb(mb: number): string {
@@ -73,7 +79,7 @@ const RamPill = memo(function RamPill({
   const telemetry = useSystemTelemetrySnapshot();
   const totalMb = telemetry?.totalMemoryMb ?? 0;
   const ramTooltip = telemetry
-    ? `Total ${formatMb(telemetry.totalMemoryMb)} — App ${formatMb(telemetry.appMemoryMb)} · Agents ${formatMb(telemetry.sessionsMemoryMb)} · MCP ${formatMb(telemetry.mcpMemoryMb)} (click to inspect)`
+    ? `Total ${formatMb(telemetry.totalMemoryMb)} â€” App ${formatMb(telemetry.appMemoryMb)} Â· Agents ${formatMb(telemetry.sessionsMemoryMb)} Â· MCP ${formatMb(telemetry.mcpMemoryMb)} (click to inspect)`
     : "Memory telemetry";
 
   return (
@@ -148,6 +154,9 @@ export const TitleBar = memo(function TitleBar({
   team = null,
   tasks = [],
   pendingIncomingCount = 0,
+  usageConfig = null,
+  usageSnapshot = null,
+  onOpenUsage,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
@@ -287,7 +296,7 @@ export const TitleBar = memo(function TitleBar({
           className="hidden lg:inline-flex h-6 px-2 items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
         >
           <Search className="w-3 h-3" />
-          <span>Search…</span>
+          <span>Searchâ€¦</span>
           <span className="text-[10px] font-mono text-[var(--velox-ink-faint)] pl-1">Ctrl K</span>
         </button>
       </div>
@@ -357,7 +366,7 @@ export const TitleBar = memo(function TitleBar({
             <button
               type="button"
               onClick={onOpenSettings}
-              title={`${fullControlLabel} — clic para abrir Ajustes → Team y desactivar`}
+              title={`${fullControlLabel} â€” clic para abrir Ajustes â†’ Team y desactivar`}
               aria-label={fullControlLabel}
               className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-amber-500/18 hover:bg-amber-500/28 border border-amber-500/40 text-[11.5px] font-medium text-[var(--velox-warning-text-strong)] transition-colors cursor-pointer shrink-0"
             >
@@ -365,6 +374,14 @@ export const TitleBar = memo(function TitleBar({
               <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)] shrink-0" />
               <span className="max-w-[220px] truncate">{fullControlLabel}</span>
             </button>
+          )}
+
+          {usageConfig?.enabled && onOpenUsage && (
+            <UsageMeters
+              snapshot={usageSnapshot}
+              config={usageConfig}
+              onOpen={onOpenUsage}
+            />
           )}
 
           <RamPill onToggleMcpDrawer={onToggleMcpDrawer} />
@@ -382,7 +399,7 @@ export const TitleBar = memo(function TitleBar({
                 onClick={() => setTeamPopoverOpen((v) => !v)}
                 title={
                   team.watchers.length > 0
-                    ? `Team tasks · ${team.watchers.length} watching (${team.watchers.join(", ")})`
+                    ? `Team tasks Â· ${team.watchers.length} watching (${team.watchers.join(", ")})`
                     : "Team tasks"
                 }
                 aria-label="Toggle team tasks popover"
@@ -400,7 +417,7 @@ export const TitleBar = memo(function TitleBar({
                 </span>
                 {team.watchers.length > 0 && (
                   <span className="text-[var(--velox-ink-muted)]">
-                    · {team.watchers.length} watching
+                    Â· {team.watchers.length} watching
                   </span>
                 )}
                 {pendingIncomingCount > 0 && (

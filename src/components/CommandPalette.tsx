@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Command,
   Eraser,
+  Gauge,
   Keyboard,
   Moon,
   Palette,
@@ -45,6 +46,7 @@ export interface CommandPaletteProps {
   onToggleMcpDrawer: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
+  onOpenUsage?: () => void;
   onSleepActive: () => void;
   onSleepIdle: () => void;
   onToggleAnimated: () => void;
@@ -106,6 +108,7 @@ export function CommandPalette({
   onToggleMcpDrawer,
   onOpenSettings,
   onOpenShortcuts,
+  onOpenUsage,
   onSleepActive,
   onSleepIdle,
   onToggleAnimated,
@@ -327,6 +330,17 @@ export function CommandPalette({
         run: onOpenShortcuts,
       },
     );
+    if (onOpenUsage) {
+      out.push({
+        id: "action:usage",
+        section: "Actions",
+        label: "Uso de planes",
+        subtitle: "Porcentaje de uso por cuenta (Claude, Codex, Antigravity…) y medidores personalizados",
+        keywords: "usage uso limite limit plan cuota quota porcentaje percent claude codex agy meters medidores",
+        icon: <Gauge className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onOpenUsage,
+      });
+    }
 
     for (const meta of THEME_OPTIONS) {
       const swatches = colorMode === "light" ? meta.lightSwatches : meta.swatches;
@@ -369,6 +383,7 @@ export function CommandPalette({
     onToggleMcpDrawer,
     onOpenSettings,
     onOpenShortcuts,
+    onOpenUsage,
     onSleepActive,
     onSleepIdle,
     onToggleAnimated,

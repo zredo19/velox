@@ -126,7 +126,78 @@ export interface VeloxConfig {
   completionSound: boolean;
   recentDirs: string[];
   workspaces: WorkspaceConfig[];
+  usage: UsageConfig;
   team: TeamConfig;
+}
+
+// ---------------------------------------------------------------------------
+// Usage meters. Mirrors src-tauri/src/usage/mod.rs and UsageConfig in config.rs.
+// ---------------------------------------------------------------------------
+
+/** "max" = the fullest window, "short" = 5 h window, "long" = weekly window. */
+export type UsageDisplay = "max" | "short" | "long";
+
+export interface CustomUsageSource {
+  id: string;
+  label: string;
+  /** Agent icon: "claude" | "agy" | "codex" | "opencode" | "shell". */
+  icon: AgentKind;
+  /** PowerShell command whose stdout is JSON, e.g. {"percent": 42}. */
+  command: string;
+  enabled: boolean;
+}
+
+export interface UsageConfig {
+  enabled: boolean;
+  refreshMinutes: number;
+  display: UsageDisplay;
+  warnPercent: number;
+  criticalPercent: number;
+  showPercent: boolean;
+  /** Account ids hidden from the title bar. */
+  hidden: string[];
+  /** Title bar order of account ids. */
+  order: string[];
+  /** Custom names per account id. */
+  labels: Record<string, string>;
+  sources: CustomUsageSource[];
+}
+
+export type UsageWindowScope = "short" | "long" | "other";
+
+export interface UsageWindow {
+  label: string;
+  scope: UsageWindowScope;
+  usedPercent: number;
+  resetsAt: string | null;
+}
+
+export type UsageStatus = "ok" | "stale" | "unavailable" | "error";
+
+export interface UsageAccount {
+  id: string;
+  provider: "claude" | "codex" | "agy" | "custom";
+  icon: AgentKind;
+  label: string;
+  profile: string | null;
+  account: string | null;
+  /** 1-based position among accounts sharing this icon. */
+  index: number;
+  groupSize: number;
+  windows: UsageWindow[];
+  status: UsageStatus;
+  message: string | null;
+  updatedAt: string | null;
+}
+
+export interface UsageSnapshot {
+  accounts: UsageAccount[];
+  refreshedAt: string;
+}
+
+export interface UsageCommandTest {
+  windows: UsageWindow[];
+  account: string | null;
 }
 
 export interface CreateSessionRequest {

@@ -17,8 +17,24 @@ import type {
   TeamPtySnapshotEvent,
   TeamSessionGoneEvent,
   TeamSnapshot,
+  UsageCommandTest,
+  UsageConfig,
+  UsageSnapshot,
   VeloxConfig,
 } from "../types/ipc";
+
+export const DEFAULT_USAGE_CONFIG: UsageConfig = {
+  enabled: true,
+  refreshMinutes: 5,
+  display: "max",
+  warnPercent: 70,
+  criticalPercent: 90,
+  showPercent: true,
+  hidden: [],
+  order: [],
+  labels: {},
+  sources: [],
+};
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -152,6 +168,7 @@ function createDevMockApi() {
       { id: "ws-velox", name: "velox", path: "C:\\Users\\dev\\Projects\\velox" },
       { id: "ws-api", name: "api-gateway", path: "C:\\Users\\dev\\Projects\\api-gateway" },
     ],
+    usage: { ...DEFAULT_USAGE_CONFIG },
     team: {
       enabled: false,
       displayName: "Dev",
@@ -545,6 +562,77 @@ function createDevMockApi() {
       updatedAt: new Date().toISOString(),
     }),
     generateTeamToken: async () => "mock-team-token",
+    getUsage: async (): Promise<UsageSnapshot> => {
+      const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
+      const base = {
+        profile: null,
+        account: "pro",
+        status: "ok" as const,
+        message: null,
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        refreshedAt: new Date().toISOString(),
+        accounts: [
+          {
+            ...base,
+            id: "claude:default",
+            provider: "claude",
+            icon: "claude",
+            label: "Claude",
+            index: 1,
+            groupSize: 2,
+            windows: [
+              { label: "5h", scope: "short", usedPercent: 34, resetsAt: inHours(2) },
+              { label: "7d", scope: "long", usedPercent: 58, resetsAt: inHours(70) },
+            ],
+          },
+          {
+            ...base,
+            id: "claude:trabajo",
+            provider: "claude",
+            icon: "claude",
+            label: "Claude",
+            profile: "trabajo",
+            account: "max",
+            index: 2,
+            groupSize: 2,
+            windows: [
+              { label: "5h", scope: "short", usedPercent: 92, resetsAt: inHours(1) },
+              { label: "7d", scope: "long", usedPercent: 47, resetsAt: inHours(100) },
+            ],
+          },
+          {
+            ...base,
+            id: "codex:default",
+            provider: "codex",
+            icon: "codex",
+            label: "Codex",
+            index: 1,
+            groupSize: 1,
+            windows: [{ label: "5h", scope: "short", usedPercent: 12, resetsAt: inHours(3) }],
+          },
+          {
+            ...base,
+            id: "agy:default",
+            provider: "agy",
+            icon: "agy",
+            label: "Antigravity",
+            account: null,
+            index: 1,
+            groupSize: 1,
+            windows: [],
+            status: "unavailable",
+            message: "Antigravity no expone su cuota localmente.",
+            updatedAt: null,
+          },
+        ],
+      };
+    },
+    testUsageCommand: async (): Promise<UsageCommandTest> => ({
+      windows: [{ label: "uso", scope: "other", usedPercent: 42, resetsAt: null }],
+      account: null,
+    }),
     subscribePtyOutput: async (sessionId: string, cb: PtyListener): Promise<UnlistenFn> => {
       let set = ptySubscribers.get(sessionId);
       if (!set) {
@@ -653,6 +741,12 @@ const tauriApi = {
   respondTeamTask: (requestId: string, accept: boolean) =>
     invoke<TaskTicket>("respond_team_task", { requestId, accept }),
   generateTeamToken: () => invoke<string>("generate_team_token"),
+
+  // Usage meters
+  /** `force` refreshes now (the backend allows it at most every 30 s). */
+  getUsage: (force = false) => invoke<UsageSnapshot>("get_usage", { force }),
+  testUsageCommand: (command: string) =>
+    invoke<UsageCommandTest>("test_usage_command", { command }),
 
   // Events
   subscribePtyOutput: async (sessionId: string, cb: PtyListener): Promise<UnlistenFn> => {

@@ -31,11 +31,13 @@ import {
   shouldPlayCompletionSound,
   unlockCompletionSound,
 } from "./lib/completionSound";
-import { veloxApi } from "./lib/tauri";
+import { useUsage } from "./hooks/useUsage";
+import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import type {
   AgentKind,
   LocalMessageEvent,
   SessionRecord,
+  UsageConfig,
   VeloxConfig,
   WorkspaceConfig,
 } from "./types/ipc";
@@ -58,6 +60,9 @@ const ShortcutsModal = lazy(() =>
 );
 const ThemePickerModal = lazy(() =>
   import("./components/ThemePickerModal").then((m) => ({ default: m.ThemePickerModal })),
+);
+const UsageModal = lazy(() =>
+  import("./components/UsageModal").then((m) => ({ default: m.UsageModal })),
 );
 const RemoteTerminalPane = lazy(() =>
   import("./components/team/RemoteTerminalPane").then((m) => ({
@@ -110,6 +115,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [themesOpen, setThemesOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference(),
   );
@@ -646,6 +652,34 @@ export function App() {
     [updateConfig, refreshTeam],
   );
 
+  // Plan usage meters (title bar) and their customization menu.
+  const usageConfig: UsageConfig = useMemo(
+    () => ({ ...DEFAULT_USAGE_CONFIG, ...config?.usage }),
+    [config?.usage],
+  );
+  const usageSourcesKey = useMemo(
+    () => JSON.stringify(usageConfig.sources),
+    [usageConfig.sources],
+  );
+  const {
+    snapshot: usageSnapshot,
+    loading: usageLoading,
+    error: usageError,
+    refresh: refreshUsage,
+  } = useUsage(Boolean(config) && (usageConfig.enabled || usageOpen), usageSourcesKey);
+  const handleOpenUsage = useCallback(() => setUsageOpen(true), []);
+  const handleCloseUsage = useCallback(() => setUsageOpen(false), []);
+  const handleForceRefreshUsage = useCallback(() => void refreshUsage(true), [refreshUsage]);
+  const handleSaveUsage = useCallback(
+    async (usage: UsageConfig) => {
+      if (!config) return;
+      await updateConfig({ ...config, recentDirs, usage });
+      void refreshUsage();
+      showToast("Medidores de uso guardados");
+    },
+    [config, recentDirs, updateConfig, refreshUsage, showToast],
+  );
+
   const handleTogglePeerFullControl = useCallback(
     async (peerName: string, enabled: boolean) => {
       const saved = await veloxApi.setPeerFullControl(peerName, enabled);
@@ -754,6 +788,9 @@ export function App() {
         team={team}
         tasks={tasks}
         pendingIncomingCount={pendingIncoming.length}
+        usageConfig={usageConfig}
+        usageSnapshot={usageSnapshot}
+        onOpenUsage={handleOpenUsage}
       />
 
       {bannerError && (
@@ -972,6 +1009,7 @@ export function App() {
             onToggleMcpDrawer={handleToggleMcpDrawer}
             onOpenSettings={handleOpenSettings}
             onOpenShortcuts={handleOpenShortcuts}
+            onOpenUsage={handleOpenUsage}
             onSleepActive={handleSleepActive}
             onSleepIdle={handleSleepIdleSessions}
             onToggleAnimated={handleToggleAnimated}
@@ -993,6 +1031,19 @@ export function App() {
             onSelectTheme={handleSelectTheme}
             onChangeColorMode={handleChangeColorMode}
             onToggleAnimated={handleToggleAnimated}
+          />
+        )}
+
+        {usageOpen && (
+          <UsageModal
+            open={usageOpen}
+            onClose={handleCloseUsage}
+            config={usageConfig}
+            snapshot={usageSnapshot}
+            loading={usageLoading}
+            error={usageError}
+            onRefresh={handleForceRefreshUsage}
+            onSave={handleSaveUsage}
           />
         )}
 
