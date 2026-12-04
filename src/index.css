@@ -877,6 +877,16 @@ main[data-velox-scene-main] {
 
 /* ---- UI Motion Primitives ------------------------------------------------------------ */
 
+/* Flow music equalizer bars in the title bar. */
+@keyframes velox-eq {
+  from {
+    height: 25%;
+  }
+  to {
+    height: 100%;
+  }
+}
+
 @keyframes velox-fade-in {
   from {
     opacity: 0;

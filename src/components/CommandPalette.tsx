@@ -3,7 +3,9 @@ import {
   Command,
   Eraser,
   Gauge,
+  Headphones,
   Keyboard,
+  Timer,
   Moon,
   Palette,
   PanelLeft,
@@ -47,6 +49,8 @@ export interface CommandPaletteProps {
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onOpenUsage?: () => void;
+  onToggleMusic?: () => void;
+  onToggleFocus?: () => void;
   onSleepActive: () => void;
   onSleepIdle: () => void;
   onToggleAnimated: () => void;
@@ -109,6 +113,8 @@ export function CommandPalette({
   onOpenSettings,
   onOpenShortcuts,
   onOpenUsage,
+  onToggleMusic,
+  onToggleFocus,
   onSleepActive,
   onSleepIdle,
   onToggleAnimated,
@@ -341,6 +347,29 @@ export function CommandPalette({
         run: onOpenUsage,
       });
     }
+    if (onToggleMusic) {
+      out.push({
+        id: "action:music",
+        section: "Actions",
+        label: "Música: reproducir / pausar",
+        subtitle: "Lo-fi, ambient, lluvia o radios para programar",
+        keywords: "music musica lofi lo-fi radio ambient lluvia rain play pause focus flow",
+        shortcut: "Ctrl+Shift+F",
+        icon: <Headphones className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onToggleMusic,
+      });
+    }
+    if (onToggleFocus) {
+      out.push({
+        id: "action:flow",
+        section: "Actions",
+        label: "Modo flow: empezar / terminar",
+        subtitle: "Música + temporizador de enfoque",
+        keywords: "flow focus pomodoro timer temporizador concentracion musica enfoque",
+        icon: <Timer className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onToggleFocus,
+      });
+    }
 
     for (const meta of THEME_OPTIONS) {
       const swatches = colorMode === "light" ? meta.lightSwatches : meta.swatches;
@@ -384,6 +413,8 @@ export function CommandPalette({
     onOpenSettings,
     onOpenShortcuts,
     onOpenUsage,
+    onToggleMusic,
+    onToggleFocus,
     onSleepActive,
     onSleepIdle,
     onToggleAnimated,
