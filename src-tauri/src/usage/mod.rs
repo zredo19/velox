@@ -4,6 +4,7 @@
 //! dir, each Codex home, each Antigravity profile, plus the user's custom command sources.
 //! Accounts of the same agent are numbered (1, 2, ...) so the title bar can tell them apart.
 
+mod agy;
 mod claude;
 mod codex;
 mod custom;
@@ -258,7 +259,7 @@ impl UsageService {
         let now = Utc::now();
         let home = dirs::home_dir().unwrap_or_else(|| ".".into());
 
-        let (claude_accounts, codex_accounts, custom_accounts) = tokio::join!(
+        let (claude_accounts, codex_accounts, agy_accounts, custom_accounts) = tokio::join!(
             claude::collect(&self.http, &home, last_good, now),
             async {
                 let home = home.clone();
@@ -266,13 +267,14 @@ impl UsageService {
                     .await
                     .unwrap_or_default()
             },
+            agy::collect(&home),
             custom::collect(&cfg.sources),
         );
 
         let mut accounts = Vec::new();
         accounts.extend(claude_accounts);
         accounts.extend(codex_accounts);
-        accounts.extend(agy_accounts(&home));
+        accounts.extend(agy_accounts);
         accounts.extend(custom_accounts);
         assign_indexes(&mut accounts);
 
@@ -280,44 +282,6 @@ impl UsageService {
             accounts,
             refreshed_at: now.to_rfc3339(),
         }
-    }
-}
-
-/// Antigravity accounts: listed so a custom source can be attached, but AGY keeps its quota
-/// server-side behind the OS keyring credential, so there is nothing local to read.
-fn agy_accounts(home: &Path) -> Vec<UsageAccount> {
-    let root = home.join(".gemini").join("antigravity-cli");
-    if !root.is_dir() {
-        return Vec::new();
-    }
-    let profiles_dir = root.join("profiles");
-    let mut profiles: Vec<String> = std::fs::read_dir(&profiles_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().to_str().map(ToOwned::to_owned))
-        .filter(|n| is_profile_name(n))
-        .collect();
-    profiles.sort();
-
-    let message = "Antigravity no expone su cuota localmente. Añade una fuente personalizada \
-                   con icono Antigravity para mostrarla."
-        .to_string();
-    let make = |id: String, profile: Option<String>| {
-        let mut a = UsageAccount::new(id, "agy", AgentKind::Agy, "Antigravity");
-        a.profile = profile;
-        a.message = Some(message.clone());
-        a
-    };
-
-    if profiles.is_empty() {
-        vec![make("agy:default".to_string(), None)]
-    } else {
-        profiles
-            .into_iter()
-            .map(|p| make(format!("agy:{p}"), Some(p)))
-            .collect()
     }
 }
 

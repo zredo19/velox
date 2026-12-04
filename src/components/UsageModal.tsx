@@ -458,7 +458,7 @@ export function UsageModal({
               Un comando de PowerShell que imprima JSON: <code>{"{\"percent\": 42}"}</code>,{" "}
               <code>{"{\"used\": 30, \"limit\": 120}"}</code> o{" "}
               <code>{"{\"windows\": [{\"label\": \"5h\", \"percent\": 12}]}"}</code>. Sirve para
-              Antigravity, OpenRouter, créditos de una API o lo que quieras.
+              OpenRouter, créditos de una API o lo que quieras.
             </p>
             {draft.sources.map((source) => {
               const test = tests[source.id];

@@ -621,10 +621,10 @@ function createDevMockApi() {
             account: null,
             index: 1,
             groupSize: 1,
-            windows: [],
-            status: "unavailable",
-            message: "Antigravity no expone su cuota localmente.",
-            updatedAt: null,
+            windows: [
+              { label: "5h Gemini", scope: "short", usedPercent: 0, resetsAt: inHours(4) },
+              { label: "7d Gemini", scope: "long", usedPercent: 32, resetsAt: inHours(98) },
+            ],
           },
         ],
       };
