@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="v-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1B2233" />
+      <stop offset="100%" stop-color="#0B0F18" />
+    </linearGradient>
+    <linearGradient id="v-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F08F69" />
+      <stop offset="48%" stop-color="#1A2FFB" />
+      <stop offset="72%" stop-color="#7AA8FF" />
+      <stop offset="100%" stop-color="#19C37D" />
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#v-bg)" />
+  <rect x="3" y="3" width="58" height="58" rx="15" stroke="url(#v-rim)" stroke-opacity="0.82" stroke-width="2.6" />
+  <path
+    d="M15 21.8L23.8 32L15 42.2"
+    stroke="#F2F5FB"
+    stroke-width="5.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path d="M31 21.8H49" stroke="#F08F69" stroke-width="5.4" stroke-linecap="round" />
+  <path d="M31 32H44.4" stroke="#7AA8FF" stroke-width="5.4" stroke-linecap="round" />
+  <path d="M31 42.2H36.6" stroke="#19C37D" stroke-width="5.4" stroke-linecap="round" />
+  <rect x="40.8" y="39" width="6.2" height="6.4" rx="1.4" fill="#F2F5FB" fill-opacity="0.9" />
+</svg>
