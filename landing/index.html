@@ -1,21 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Velox — Lightweight Rust Workspace for AI Coding Agents</title>
+    <title>Velox — Workspace nativo en Rust para agentes de IA en paralelo</title>
     <meta
       name="description"
-      content="Run Claude Code, Antigravity, Codex, and OpenCode in one native Rust desktop workspace with 0 MB session hibernation, Windows Job Objects isolation, a shared MCP gateway, and GPU-accelerated terminals."
+      content="Corre Claude Code, Antigravity, Codex y OpenCode en un solo escritorio nativo en Rust: sesiones que hibernan a 0 MB, aislamiento con Job Objects de Windows, gateway MCP compartido y terminales WebGL."
     />
-    <meta name="theme-color" content="#F0F1FA" />
+    <meta name="theme-color" content="#E9E1F8" />
     <link rel="canonical" href="https://velox.exotype.cl/" />
 
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://velox.exotype.cl/" />
     <meta property="og:site_name" content="Velox" />
-    <meta property="og:title" content="Velox — Lightweight Rust Workspace for AI Coding Agents" />
+    <meta property="og:title" content="Velox — Workspace nativo en Rust para agentes de IA" />
+    <meta property="og:locale" content="es_CL" />
+    <meta property="og:locale:alternate" content="en_US" />
     <meta
       property="og:description"
       content="Native Rust desktop workspace for parallel AI coding agents. 42 MB footprint, instant session hibernation, shared MCP gateway, and WebGL terminals."
@@ -31,11 +33,25 @@
 
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 
-    <!-- Fonts: DM Sans 400/500 & IBM Plex Mono 400/500 -->
+    <script>
+      (function () {
+        try {
+          var m = new URLSearchParams(location.search).get("motion");
+          if (m === "reduced" || m === "full") localStorage.setItem("velox-landing-motion", m);
+          if (localStorage.getItem("velox-landing-motion") === "reduced") {
+            document.documentElement.setAttribute("data-motion", "reduced");
+          }
+          var l = new URLSearchParams(location.search).get("lang") || localStorage.getItem("velox-landing-locale");
+          if (l === "en" || l === "es") document.documentElement.lang = l;
+        } catch (e) {}
+      })();
+    </script>
+
+    <!-- Fonts: Manrope 400-700 (display) & IBM Plex Mono 400/500 -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;1,9..40,400&family=IBM+Plex+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
   </head>

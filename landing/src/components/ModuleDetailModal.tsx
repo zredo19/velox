@@ -1,23 +1,26 @@
 import { useEffect, useRef } from "react";
-import { GITHUB_BLOB_BASE, type ModuleDetailSpec } from "../data/veloxContent";
-import { scrollStore } from "../engine/scrollStore";
+import { X } from "lucide-react";
+import { LusionPillButton } from "@/components/motion/LusionPillButton";
+import type { Locale } from "@/components/providers";
+import { GITHUB_BLOB_BASE, type VeloxModule } from "@/data/velox";
 
 interface ModuleDetailModalProps {
-  module: ModuleDetailSpec | null;
+  module: VeloxModule | null;
+  locale: Locale;
   onClose: () => void;
 }
 
-export function ModuleDetailModal({ module, onClose }: ModuleDetailModalProps) {
+/** Technical sheet for a core module: specs, verified source files and its shortcut. */
+export function ModuleDetailModal({ module, locale, onClose }: ModuleDetailModalProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const es = locale === "es";
 
   useEffect(() => {
     if (!module) return;
-
     previousFocusRef.current = document.activeElement as HTMLElement | null;
-    scrollStore.setPaused(true);
+    document.documentElement.classList.add("vx-modal-open");
     closeBtnRef.current?.focus();
-
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -25,106 +28,90 @@ export function ModuleDetailModal({ module, onClose }: ModuleDetailModalProps) {
       }
     };
     window.addEventListener("keydown", onKeyDown);
-
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      scrollStore.setPaused(false);
+      document.documentElement.classList.remove("vx-modal-open");
       previousFocusRef.current?.focus();
     };
   }, [module, onClose]);
 
-  if (!module) {
-    return null;
-  }
+  if (!module) return null;
 
   return (
     <div
-      className="velox-modal-backdrop"
+      className="vx-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="velox-module-modal-title"
+      aria-labelledby="vx-module-modal-title"
+      data-lenis-prevent=""
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
+        if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="velox-modal-panel">
-        <div className="velox-modal-head">
-          <div>
-            <div className="velox-modal-tags">
-              <span>{module.tags}</span>
-            </div>
-            <h3 id="velox-module-modal-title" className="velox-modal-title">
-              {module.title}
-            </h3>
-          </div>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="velox-modal-close"
-            onClick={onClose}
-            aria-label="Close module technical details"
-          >
-            Close
-          </button>
+      <div className="vx-modal-panel">
+        <div className="vx-modal-media">
+          <img src={module.image} alt="" width={1536} height={1024} />
+          <span className="module-card-badge">{module.badge[locale]}</span>
         </div>
 
-        <p className="velox-modal-summary">{module.summary}</p>
-
-        <div className="velox-modal-specs">
-          {module.specs.map((spec) => (
-            <div key={spec.label} className="velox-modal-spec">
-              <span className="velox-modal-spec-label">{spec.label}</span>
-              <span className="velox-modal-spec-value">{spec.value}</span>
+        <div className="vx-modal-body">
+          <div className="vx-modal-head">
+            <div>
+              <span className="vx-modal-tags">{module.tags}</span>
+              <h3 id="vx-module-modal-title" className="vx-modal-title">
+                {module.title[locale]}
+              </h3>
             </div>
-          ))}
-        </div>
-
-        <div className="velox-modal-files">
-          <span className="velox-modal-spec-label">Verified repository source</span>
-          {module.repoFiles.map((file) => (
-            <a
-              key={file.path}
-              href={`${GITHUB_BLOB_BASE}${file.path}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="velox-modal-file-link"
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="vx-modal-close"
+              onClick={onClose}
+              aria-label={es ? "Cerrar detalle del módulo" : "Close module details"}
             >
-              <span>
-                <strong>{file.path}</strong> — {file.role}
-              </span>
-              <span aria-hidden="true">↗</span>
-            </a>
-          ))}
-        </div>
+              <X className="h-5 w-5" />
+            </button>
+          </div>
 
-        <div className="velox-modal-foot">
-          <span className="velox-modal-kbd">
-            Default shortcut
-            <kbd>{module.shortcut}</kbd>
-          </span>
+          <p className="vx-modal-summary">{module.summary[locale]}</p>
 
-          <a
-            href={`${GITHUB_BLOB_BASE}${module.repoFiles[0].path}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="velox-pill"
-          >
-            <span className="velox-pill-indicator" aria-hidden="true">
-              <span className="velox-pill-dot" />
-              <svg className="velox-pill-arrow" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M3 8h10M9.5 4.2L13.3 8l-3.8 3.8"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+          <dl className="vx-modal-specs">
+            {module.specs.map((spec) => (
+              <div key={spec.label.en} className="vx-modal-spec">
+                <dt>{spec.label[locale]}</dt>
+                <dd>{spec.value}</dd>
+              </div>
+            ))}
+          </dl>
+
+          <div className="vx-modal-files">
+            <span className="vx-modal-files-label">{es ? "Código fuente verificado" : "Verified source files"}</span>
+            {module.repoFiles.map((file) => (
+              <a
+                key={file.path}
+                href={`${GITHUB_BLOB_BASE}${file.path}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="vx-modal-file"
+              >
+                <code>{file.path}</code>
+                <span>{file.role[locale]}</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            ))}
+          </div>
+
+          <div className="vx-modal-foot">
+            <span className="vx-modal-kbd">
+              {es ? "Atajo" : "Shortcut"} <kbd className="vx-kbd">{module.shortcut}</kbd>
             </span>
-            <span>Read source on GitHub</span>
-          </a>
+            <LusionPillButton
+              label={es ? "Ver código en GitHub" : "Read source on GitHub"}
+              href={`${GITHUB_BLOB_BASE}${module.repoFiles[0].path}`}
+              external
+              variant="dark"
+            />
+          </div>
         </div>
       </div>
     </div>

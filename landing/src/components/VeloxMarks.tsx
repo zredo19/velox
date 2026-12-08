@@ -1,5 +1,5 @@
 import { memo, useId } from "react";
-import type { AgentBrandId } from "../data/veloxContent";
+export type AgentBrandId = "claude" | "agy" | "codex" | "opencode" | "shell";
 
 // Authentic SVG paths sourced directly from src/components/icons/AgentIcons.tsx and src/themes/<agent>/logo.ts
 const CLAUDE_PATH =
@@ -23,76 +23,31 @@ export interface MarkProps {
   className?: string;
 }
 
+/** The Velox app icon: the pixel "Glifo V" (served as /favicon.svg, same art as the desktop app). */
+const VELOX_ICON_URL = `${import.meta.env.BASE_URL}favicon.svg`;
+
 export const VeloxLogo = memo(function VeloxLogo({
   className,
   monochrome = false,
 }: MarkProps & { monochrome?: boolean }) {
-  const id = useId().replace(/[^a-zA-Z0-9]/g, "");
-
   if (monochrome) {
+    // Line version of the Glifo V: the ring, a clean V and the small loose agent above it.
     return (
       <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-        <rect
-          x="1.25"
-          y="1.25"
-          width="21.5"
-          height="21.5"
-          rx="5.5"
-          stroke="currentColor"
-          strokeWidth="1.5"
-        />
+        <circle cx="12" cy="12" r="10.25" stroke="currentColor" strokeWidth="1.5" strokeDasharray="1.6 1" />
         <path
-          d="M5.6 8.2L8.9 12L5.6 15.8"
+          d="M7 7.6L12 17.2L17 7.6"
           stroke="currentColor"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          strokeWidth="2.2"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
         />
-        <path d="M11.6 8.2H18.4" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-        <path d="M11.6 12H16.6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-        <path d="M11.6 15.8H13.6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-        <rect x="15.2" y="14.6" width="2.3" height="2.4" rx="0.5" fill="currentColor" />
+        <rect x="11" y="8.2" width="2" height="2" fill="currentColor" />
       </svg>
     );
   }
 
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id={`${id}bg`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#1B2233" />
-          <stop offset="1" stopColor="#0C1019" />
-        </linearGradient>
-        <linearGradient id={`${id}rim`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#F08F69" />
-          <stop offset="0.5" stopColor="#7AA8FF" />
-          <stop offset="1" stopColor="#19C37D" />
-        </linearGradient>
-      </defs>
-      <rect x="1.25" y="1.25" width="21.5" height="21.5" rx="5.5" fill={`url(#${id}bg)`} />
-      <rect
-        x="1.25"
-        y="1.25"
-        width="21.5"
-        height="21.5"
-        rx="5.5"
-        stroke={`url(#${id}rim)`}
-        strokeOpacity="0.8"
-        strokeWidth="1.1"
-      />
-      <path
-        d="M5.6 8.2L8.9 12L5.6 15.8"
-        stroke="#F2F5FB"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path d="M11.6 8.2H18.4" stroke="#F08F69" strokeWidth="2.1" strokeLinecap="round" />
-      <path d="M11.6 12H16.6" stroke="#7AA8FF" strokeWidth="2.1" strokeLinecap="round" />
-      <path d="M11.6 15.8H13.6" stroke="#19C37D" strokeWidth="2.1" strokeLinecap="round" />
-      <rect x="15.2" y="14.6" width="2.3" height="2.4" rx="0.5" fill="#F2F5FB" fillOpacity="0.9" />
-    </svg>
-  );
+  return <img src={VELOX_ICON_URL} alt="" aria-hidden="true" draggable={false} className={className} />;
 });
 
 export const ClaudeMark = memo(function ClaudeMark({ className }: MarkProps) {
