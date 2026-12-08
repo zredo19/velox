@@ -1364,12 +1364,12 @@ export class AgentsHeroScene {
 
           // Crisp raised light `>_` prompt sitting cleanly on the lower half of the slanted slab
           const promptMesh = new THREE.Mesh(shellPromptGeo, shellPromptMat);
-          promptMesh.position.set(-0.035, -0.145, 0.224);
+          promptMesh.position.set(-0.028, -0.12, 0.224);
           root.add(promptMesh);
 
           // Expressive glossy eyes in the upper half tracking cursor & blinking
           eyeGroup = new THREE.Group();
-          eyeRestPos.set(0.035, 0.145, 0.224);
+          eyeRestPos.set(0.038, 0.16, 0.224);
           eyeGroup.position.copy(eyeRestPos);
           blinkParts = addEyePair(eyeGroup, pillEyeGeo, darkEyeMat, 0.155, 0.036, 0.032, true);
           root.add(eyeGroup);
