@@ -28,6 +28,8 @@ import type {
 import type { AgentActivity } from "../lib/agentActivity";
 import { partitionSessions } from "../hooks/useSessions";
 import { useSessionMemoryMb } from "../hooks/useSystemTelemetry";
+import { useSessionWindowTitle } from "../hooks/useSessionTaskTitle";
+import { AGENT_DISPLAY_NAMES, cleanAgentTitle, stripCopySuffix } from "../lib/sessionTitles";
 import {
   findMatchingWorkspace,
   getFolderBasename,
@@ -1857,6 +1859,17 @@ const SessionRow = memo(function SessionRow({
   const folderLabel = workspacePath
     ? (getWorkspaceRelativeSubpath(session.cwd, workspacePath) ?? getFolderBasename(session.cwd))
     : getFolderBasename(session.cwd);
+  // Second line: what the agent is working on (from its window title), else the folder, else the
+  // agent name when the folder only repeats the title ("srdip / srdip").
+  const selectTaskTitle = useCallback(
+    (raw: string) => cleanAgentTitle(raw, { sessionTitle: session.title, cwd: session.cwd }),
+    [session.title, session.cwd],
+  );
+  const taskTitle = useSessionWindowTitle(session.id, selectTaskTitle);
+  const folderRepeatsTitle =
+    folderLabel.toLowerCase() === stripCopySuffix(session.title).toLowerCase();
+  const subtitle = taskTitle ?? (folderRepeatsTitle ? AGENT_DISPLAY_NAMES[effectiveKind] : folderLabel);
+  const subtitleIsPath = !taskTitle && !folderRepeatsTitle;
 
   return (
     <div
@@ -2064,10 +2077,12 @@ const SessionRow = memo(function SessionRow({
         )}
         <div className="flex items-center gap-1.5 min-w-0">
           <span
-            title={session.cwd}
-            className="truncate text-[11px] font-mono text-[var(--velox-ink-muted)]"
+            title={taskTitle ? `${taskTitle}\n${session.cwd}` : session.cwd}
+            className={`truncate text-[var(--velox-ink-muted)] ${
+              subtitleIsPath ? "text-[11px] font-mono" : "text-[11.5px]"
+            }`}
           >
-            {folderLabel}
+            {subtitle}
           </span>
           {isSleeping && workspacePath && (
             <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-[var(--velox-tint)] text-[var(--velox-ink-faint)]">

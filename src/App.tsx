@@ -24,6 +24,11 @@ import {
   THEME_OPTIONS,
 } from "./themes/registry";
 import type { ColorMode, ThemePreference } from "./themes/types";
+import {
+  loadSceneIntensity,
+  saveSceneIntensity,
+  type SceneIntensity,
+} from "./themes/sceneIntensity";
 import type { AgentActivity } from "./lib/agentActivity";
 import {
   playCompletionSound,
@@ -77,6 +82,17 @@ const TaskInbox = lazy(() =>
 );
 
 const DEFAULT_FONT_SIZE = 13;
+const RESTART_TOAST_MS = 7000;
+
+interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+interface ToastState {
+  message: string;
+  action?: ToastAction;
+}
 
 export function App() {
   const {
@@ -121,23 +137,37 @@ export function App() {
     loadThemePreference(),
   );
   const [colorMode, setColorMode] = useState<ColorMode>(() => loadColorMode());
+  const [sceneIntensity, setSceneIntensity] = useState<SceneIntensity>(() => loadSceneIntensity());
+  const handleChangeSceneIntensity = useCallback((value: SceneIntensity) => {
+    setSceneIntensity(value);
+    saveSceneIntensity(value);
+  }, []);
   const [clearRequest, setClearRequest] = useState<{
     sessionId: string;
     seq: number;
   } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [selectedRemote, setSelectedRemote] =
     useState<SelectedRemoteTarget | null>(null);
   const [activity, setActivity] = useState<Record<string, AgentActivity | null>>({});
   const [completedSessions, setCompletedSessions] = useState<Record<string, boolean>>({});
   const toastTimerRef = useRef<number | undefined>(undefined);
 
-  const showToast = useCallback((message: string, durationMs = 2000) => {
+  const showToast = useCallback(
+    (message: string, durationMs = 2000, action?: ToastAction) => {
+      window.clearTimeout(toastTimerRef.current);
+      setToast({ message, action });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, durationMs);
+    },
+    [],
+  );
+
+  const runToastAction = useCallback((action: ToastAction) => {
     window.clearTimeout(toastTimerRef.current);
-    setToast(message);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, durationMs);
+    setToast(null);
+    action.run();
   }, []);
 
   const handleRemoteAutoMessage = useCallback(
@@ -477,6 +507,17 @@ export function App() {
     [closeLauncher, createSession],
   );
 
+  // A running agent keeps its original working directory; sleeping and waking it relaunches
+  // (and resumes) it in the session's new folder.
+  const restartSession = useCallback(
+    (id: string) => {
+      void sleepSession(id)
+        .then(() => wakeSession(id))
+        .catch(() => {});
+    },
+    [sleepSession, wakeSession],
+  );
+
   const handleMoveSessionToWorkspace = useCallback(
     (session: SessionRecord, workspace: WorkspaceConfig) => {
       void moveSessionCwd(session.id, workspace.path)
@@ -488,15 +529,15 @@ export function App() {
           } else if (effective === "shell") {
             showToast(`Moved to ${workspace.name} · folder switched`, 2600);
           } else {
-            showToast(
-              `Moved to ${workspace.name} · sleep & wake to restart agent there`,
-              3600,
-            );
+            showToast(`Moved to ${workspace.name} · agent still runs in the old folder`, RESTART_TOAST_MS, {
+              label: "Restart here",
+              run: () => restartSession(updated.id),
+            });
           }
         })
         .catch(() => {});
     },
-    [moveSessionCwd, showToast],
+    [moveSessionCwd, showToast, restartSession],
   );
 
   const canMoveToOther = useMemo(
@@ -518,20 +559,22 @@ export function App() {
             showToast(`Moved to Other (${folderLabel}) · folder switched`, 2600);
           } else {
             showToast(
-              `Moved to Other (${folderLabel}) · sleep & wake to restart agent there`,
-              3600,
+              `Moved to Other (${folderLabel}) · agent still runs in the old folder`,
+              RESTART_TOAST_MS,
+              { label: "Restart here", run: () => restartSession(updated.id) },
             );
           }
         })
         .catch(() => {});
     },
-    [defaultCwd, moveSessionCwd, showToast],
+    [defaultCwd, moveSessionCwd, showToast, restartSession],
   );
 
   const handleDuplicateSession = useCallback(
     (session: SessionRecord) => {
       setSelectedRemote(null);
-      void createSession(session.presetId, session.cwd, `${session.title} (2)`);
+      // createSession numbers the copy ("api #2", "api #3"…) instead of stacking "(2) (2)".
+      void createSession(session.presetId, session.cwd, session.title);
       showToast(`Duplicated ${session.title}`);
     },
     [createSession, showToast],
@@ -863,7 +906,7 @@ export function App() {
         </div>
 
         <main className="flex-1 min-w-0 h-full bg-[var(--velox-canvas)] relative overflow-hidden velox-chrome-transition">
-          {showBackground && <ThemeBackground theme={activeTheme} />}
+          {showBackground && <ThemeBackground theme={activeTheme} intensity={sceneIntensity} />}
           {loading ? (
             <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 text-[13px] text-[var(--velox-ink-muted)]">
               <div className="w-5 h-5 rounded-full border-2 border-[var(--velox-accent)]/30 border-t-[var(--velox-accent)] animate-spin" />
@@ -950,9 +993,18 @@ export function App() {
         <div
           role="status"
           aria-live="polite"
-          className="velox-toast pointer-events-none fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-xl bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] font-medium text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in"
+          className="velox-toast pointer-events-none fixed bottom-4 right-4 z-50 flex items-center gap-3 px-3.5 py-2 rounded-xl bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] font-medium text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in"
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              onClick={() => toast.action && runToastAction(toast.action)}
+              className="pointer-events-auto shrink-0 h-6 px-2.5 rounded-md bg-[var(--velox-accent)]/18 hover:bg-[var(--velox-accent)]/30 border border-[var(--velox-accent)]/40 text-[11.5px] font-semibold text-[var(--velox-accent-soft)] transition-colors cursor-pointer"
+            >
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
 
@@ -1040,6 +1092,8 @@ export function App() {
             onSelectTheme={handleSelectTheme}
             onChangeColorMode={handleChangeColorMode}
             onToggleAnimated={handleToggleAnimated}
+            sceneIntensity={sceneIntensity}
+            onChangeSceneIntensity={handleChangeSceneIntensity}
           />
         )}
 

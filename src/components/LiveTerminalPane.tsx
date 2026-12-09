@@ -20,6 +20,7 @@ import {
 } from "../lib/terminalPromptEdit";
 import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
+import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
 
 export interface LiveTerminalPaneProps {
   session: SessionRecord;
@@ -288,6 +289,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
 
     term.onTitleChange((title) => {
       titleRef.current = title;
+      setSessionWindowTitle(session.id, title);
     });
 
     term.open(container);

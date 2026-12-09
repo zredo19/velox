@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Check, Moon, Palette, Sparkles, Sun, X } from "lucide-react";
 import { THEME_OPTIONS } from "../themes/registry";
+import { SCENE_INTENSITY_OPTIONS, type SceneIntensity } from "../themes/sceneIntensity";
 import type { ColorMode, ThemeMeta, ThemePreference } from "../themes/types";
 import { useBackdropClose } from "../lib/useBackdropClose";
 
@@ -13,6 +14,8 @@ export interface ThemePickerModalProps {
   onSelectTheme: (pref: ThemePreference) => void;
   onChangeColorMode: (mode: ColorMode) => void;
   onToggleAnimated: () => void;
+  sceneIntensity: SceneIntensity;
+  onChangeSceneIntensity: (value: SceneIntensity) => void;
 }
 
 function ThemeCard({
@@ -139,6 +142,8 @@ export function ThemePickerModal({
   onSelectTheme,
   onChangeColorMode,
   onToggleAnimated,
+  sceneIntensity,
+  onChangeSceneIntensity,
 }: ThemePickerModalProps) {
   const backdropClose = useBackdropClose(onClose);
 
@@ -250,6 +255,37 @@ export function ThemePickerModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {animatedBackgrounds && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[var(--velox-ink)]">Wallpaper intensity</div>
+                <p className="text-[11px] text-[var(--velox-ink-soft)]">
+                  Dim the scene so agent output stays easy to read over it
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label="Wallpaper intensity"
+                className="h-7 p-0.5 shrink-0 rounded-lg border border-[var(--velox-border)] bg-[var(--velox-canvas)] inline-flex items-center"
+              >
+                {SCENE_INTENSITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeSceneIntensity(opt.id)}
+                    aria-pressed={sceneIntensity === opt.id}
+                    className={`h-full px-2.5 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+                      sceneIntensity === opt.id
+                        ? "bg-[var(--velox-active)] text-[var(--velox-ink)] shadow-xs"
+                        : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {autoOpt && (
             <section>
               <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">

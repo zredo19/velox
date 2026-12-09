@@ -16,6 +16,11 @@ export default defineConfig({
             return "react-vendor";
           }
           if (id.includes("@tauri-apps/")) return "tauri";
+          // xterm core is shared by the lazy terminal panes; without its own chunk Rollup folds it
+          // into whatever small shared module comes first (it used to ship as "shortcuts-*.js").
+          // The stylesheet is imported eagerly by the entry: keep it out, or the entry would
+          // statically import (and load) the whole xterm chunk just for its CSS.
+          if (id.includes("node_modules/@xterm/xterm") && !id.endsWith(".css")) return "xterm";
         },
       },
     },
