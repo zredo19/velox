@@ -7,6 +7,7 @@ import {
   Keyboard,
   Minus,
   Moon,
+  Network,
   Palette,
   PanelLeft,
   Plus,
@@ -60,6 +61,8 @@ export interface TitleBarProps {
   completedCount?: number;
   mcpDrawerOpen: boolean;
   onToggleMcpDrawer: () => void;
+  graphOpen?: boolean;
+  onToggleGraph?: () => void;
   onOpenSettings?: () => void;
   team?: TeamSnapshot | null;
   tasks?: TaskTicket[];
@@ -162,6 +165,8 @@ export const TitleBar = memo(function TitleBar({
   completedCount = 0,
   mcpDrawerOpen,
   onToggleMcpDrawer,
+  graphOpen = false,
+  onToggleGraph,
   onOpenSettings,
   team = null,
   tasks = [],
@@ -429,6 +434,24 @@ export const TitleBar = memo(function TitleBar({
             mcpDrawerOpen={mcpDrawerOpen}
             onToggleMcpDrawer={onToggleMcpDrawer}
           />
+
+          {onToggleGraph && (
+            <button
+              type="button"
+              onClick={onToggleGraph}
+              title={t("titlebar.graph.tooltip")}
+              aria-label={t("titlebar.graph.aria")}
+              aria-pressed={graphOpen}
+              style={{ boxShadow: graphOpen ? undefined : "var(--velox-pill-shadow)" }}
+              className={`h-6 w-6 flex items-center justify-center rounded-md border transition-all duration-150 cursor-pointer ${
+                graphOpen
+                  ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/45 text-[var(--velox-accent-soft)]"
+                  : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+              }`}
+            >
+              <Network className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           {team?.enabled && (
             <>

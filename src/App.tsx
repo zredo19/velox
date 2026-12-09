@@ -85,6 +85,11 @@ const TaskInbox = lazy(() =>
     default: m.TaskInbox,
   })),
 );
+const SessionGraphView = lazy(() =>
+  import("./components/graph/SessionGraphView").then((m) => ({
+    default: m.SessionGraphView,
+  })),
+);
 
 const DEFAULT_FONT_SIZE = 13;
 const RESTART_TOAST_MS = 7000;
@@ -140,6 +145,7 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [themesOpen, setThemesOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference(),
   );
@@ -449,6 +455,7 @@ export function App() {
   const showBackground =
     !loading &&
     !selectedRemote &&
+    !graphOpen &&
     paneIds.some((id) => {
       const pane = sessions.find((s) => s.id === id);
       return pane !== undefined && pane.status !== "sleeping";
@@ -545,6 +552,17 @@ export function App() {
   const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const handleCloseThemes = useCallback(() => setThemesOpen(false), []);
   const handleClearSelectedRemote = useCallback(() => setSelectedRemote(null), []);
+  const handleToggleGraph = useCallback(() => {
+    setGraphOpen((v) => {
+      if (!v) setSelectedRemote(null);
+      return !v;
+    });
+  }, []);
+  const handleCloseGraph = useCallback(() => setGraphOpen(false), []);
+  const handleSelectRemoteTarget = useCallback((target: SelectedRemoteTarget | null) => {
+    if (target) setGraphOpen(false);
+    setSelectedRemote(target);
+  }, []);
 
   const handleSelectTheme = useCallback(
     (pref: ThemePreference) => {
@@ -587,6 +605,7 @@ export function App() {
     (presetId: string, cwd: string, title?: string) => {
       closeLauncher();
       setSelectedRemote(null);
+      setGraphOpen(false);
       void createSession(presetId, cwd, title);
     },
     [closeLauncher, createSession],
@@ -658,6 +677,7 @@ export function App() {
   const handleDuplicateSession = useCallback(
     (session: SessionRecord) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       // createSession numbers the copy ("api #2", "api #3"…) instead of stacking "(2) (2)".
       void createSession(session.presetId, session.cwd, session.title);
       showToast(t("app.toast.duplicated", { title: session.title }));
@@ -682,6 +702,7 @@ export function App() {
   const handleQuickLaunch = useCallback(
     (presetId: string) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       void createSession(presetId, defaultCwd || undefined);
     },
     [createSession, defaultCwd],
@@ -773,6 +794,7 @@ export function App() {
   const handleSelectLocalSession = useCallback(
     (id: string) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       void selectSession(id);
     },
     [selectSession],
@@ -781,6 +803,7 @@ export function App() {
   const handleOpenInSplit = useCallback(
     (session: SessionRecord) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       openInSplit(session.id);
     },
     [openInSplit],
@@ -789,6 +812,7 @@ export function App() {
   const handleWakeLocalSession = useCallback(
     (id: string) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       void wakeSession(id);
     },
     [wakeSession],
@@ -879,6 +903,7 @@ export function App() {
         const target = visibleSessions[(index + delta + count) % count];
         if (!target) return;
         setSelectedRemote(null);
+        setGraphOpen(false);
         void selectSession(target.id);
       };
       const run = (action: () => void) => {
@@ -894,8 +919,9 @@ export function App() {
         else if (key === "t") run(() => setThemesOpen((v) => !v));
         else if (key === "l") run(handleToggleColorMode);
         else if (key === "f") run(toggleFlowMusic);
+        else if (key === "g") run(handleToggleGraph);
         else if (key === "tab") run(() => cycleSession(-1));
-        else if (key === "s" && !selectedRemote) run(toggleSplit);
+        else if (key === "s" && !selectedRemote && !graphOpen) run(toggleSplit);
         else if (key === "h" && activeSessionId && !selectedRemote) run(handleSleepActive);
         return;
       }
@@ -917,6 +943,7 @@ export function App() {
         if (target) {
           run(() => {
             setSelectedRemote(null);
+            setGraphOpen(false);
             void selectSession(target.id);
           });
         }
@@ -938,6 +965,8 @@ export function App() {
     handleZoomOut,
     handleZoomReset,
     handleFindInTerminal,
+    handleToggleGraph,
+    graphOpen,
     toggleSplit,
   ]);
 
@@ -965,6 +994,8 @@ export function App() {
         completedCount={completedCount}
         mcpDrawerOpen={mcpDrawerOpen}
         onToggleMcpDrawer={handleToggleMcpDrawer}
+        graphOpen={graphOpen}
+        onToggleGraph={handleToggleGraph}
         onOpenSettings={handleOpenSettings}
         team={team}
         tasks={tasks}
@@ -1014,7 +1045,7 @@ export function App() {
             selectedRemote={selectedRemote}
             onSelectSession={handleSelectLocalSession}
             onDismissLocalMessage={dismissLocalMessage}
-            onSelectRemote={setSelectedRemote}
+            onSelectRemote={handleSelectRemoteTarget}
             onToggleShare={setShared}
             onWakeSession={handleWakeLocalSession}
             onSleepSession={sleepSession}
@@ -1046,7 +1077,7 @@ export function App() {
             </div>
           ) : (
             <>
-              {sessions.length === 0 && !selectedRemote && (
+              {sessions.length === 0 && !selectedRemote && !graphOpen && (
                 <EmptyState
                   presets={presets}
                   defaultCwd={defaultCwd}
@@ -1062,7 +1093,7 @@ export function App() {
                 visibleIds={paneIds}
                 splitShown={splitShown}
                 activeSessionId={activeSessionId}
-                hidden={selectedRemote !== null}
+                hidden={selectedRemote !== null || graphOpen}
                 fontFamily={fontFamily}
                 fontSize={fontSize}
                 animated={animated}
@@ -1076,6 +1107,21 @@ export function App() {
                 onDropSession={handleDropSessionInSplit}
                 onRatioChange={handleSplitRatioChange}
               />
+
+              {graphOpen && (
+                <Suspense fallback={null}>
+                  <SessionGraphView
+                    sessions={sessions}
+                    activeSessionId={activeSessionId}
+                    activity={activity}
+                    colorMode={colorMode}
+                    onOpenSession={handleSelectLocalSession}
+                    onWakeSession={wakeSession}
+                    onClose={handleCloseGraph}
+                    onToast={showToast}
+                  />
+                </Suspense>
+              )}
 
               {selectedRemote &&
                 (remoteSessionMissing ? (
@@ -1210,6 +1256,8 @@ export function App() {
             onFindInTerminal={canFindInTerminal ? handleFindInTerminal : undefined}
             splitShown={splitShown}
             onToggleSplit={selectedRemote ? undefined : toggleSplit}
+            graphOpen={graphOpen}
+            onToggleGraph={handleToggleGraph}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onZoomReset={handleZoomReset}

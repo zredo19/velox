@@ -9,6 +9,7 @@ import {
   Keyboard,
   Timer,
   Moon,
+  Network,
   Palette,
   PanelLeft,
   Play,
@@ -37,7 +38,11 @@ import {
   type MessageKey,
 } from "../i18n";
 import { AgentIcon } from "./icons/AgentIcons";
-import { FIND_IN_TERMINAL_SHORTCUT, TOGGLE_SPLIT_SHORTCUT } from "../lib/shortcuts";
+import {
+  FIND_IN_TERMINAL_SHORTCUT,
+  TOGGLE_GRAPH_SHORTCUT,
+  TOGGLE_SPLIT_SHORTCUT,
+} from "../lib/shortcuts";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -72,6 +77,8 @@ export interface CommandPaletteProps {
   /** Whether the split view is on screen. */
   splitShown?: boolean;
   onToggleSplit?: () => void;
+  graphOpen?: boolean;
+  onToggleGraph?: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
@@ -148,6 +155,8 @@ export function CommandPalette({
   onFindInTerminal,
   splitShown = false,
   onToggleSplit,
+  graphOpen = false,
+  onToggleGraph,
   onZoomIn,
   onZoomOut,
   onZoomReset,
@@ -269,6 +278,20 @@ export function CommandPalette({
         shortcut: TOGGLE_SPLIT_SHORTCUT,
         icon: <Columns2 className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: onToggleSplit,
+      });
+    }
+
+    if (onToggleGraph) {
+      out.push({
+        id: "action:graph",
+        section: "actions",
+        label: graphOpen ? t("palette.action.graphClose") : t("palette.action.graphOpen"),
+        subtitle: t("palette.action.graph.sub"),
+        keywords:
+          "graph grafo sessions sesiones team equipo leader lider vassal vasallo hierarchy jerarquia network mapa",
+        shortcut: TOGGLE_GRAPH_SHORTCUT,
+        icon: <Network className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: onToggleGraph,
       });
     }
 
@@ -516,6 +539,8 @@ export function CommandPalette({
     onFindInTerminal,
     splitShown,
     onToggleSplit,
+    graphOpen,
+    onToggleGraph,
     onZoomIn,
     onZoomOut,
     onZoomReset,

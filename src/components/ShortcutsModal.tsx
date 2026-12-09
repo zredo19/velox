@@ -23,6 +23,7 @@ const GROUPS: ShortcutGroup[] = [
       { keys: ["Ctrl", "1–9"], labelKey: "shortcuts.item.switchSession" },
       { keys: ["Ctrl+Tab", "Ctrl+Shift+Tab"], labelKey: "shortcuts.item.cycleSession" },
       { keys: ["Ctrl", "Shift", "S"], labelKey: "shortcuts.item.toggleSplit" },
+      { keys: ["Ctrl", "Shift", "G"], labelKey: "shortcuts.item.sessionGraph" },
       { keys: [{ key: "shortcuts.key.drag" }], labelKey: "shortcuts.item.dragSplit" },
       { keys: ["Ctrl", "Shift", "B"], labelKey: "shortcuts.item.toggleSidebar" },
       { keys: ["Ctrl", "Shift", "M"], labelKey: "shortcuts.item.mcpDrawer" },

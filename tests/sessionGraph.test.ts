@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionGraphSnapshot, SessionRecord } from "../src/types/ipc.ts";
+import { isVeloxGlobalShortcut, TOGGLE_GRAPH_SHORTCUT } from "../src/lib/shortcuts.ts";
 import {
   buildSessionGraph,
   computeEdgeStrokeWidth,
@@ -368,4 +369,12 @@ test("getRelativeTimeParts buckets elapsed times accurately", () => {
   assert.deepEqual(getRelativeTimeParts("2026-01-01T11:45:00Z", now), { unit: "minutes", value: 15 });
   assert.deepEqual(getRelativeTimeParts("2026-01-01T09:00:00Z", now), { unit: "hours", value: 3 });
   assert.deepEqual(getRelativeTimeParts("2025-12-30T12:00:00Z", now), { unit: "days", value: 2 });
+});
+
+test("Ctrl+Shift+G is treated as a Velox global shortcut while plain Ctrl+G stays with the terminal", () => {
+  assert.equal(TOGGLE_GRAPH_SHORTCUT, "Ctrl+Shift+G");
+  const makeKey = (opts: Partial<KeyboardEvent>) =>
+    ({ ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, key: "", ...opts }) as KeyboardEvent;
+  assert.equal(isVeloxGlobalShortcut(makeKey({ ctrlKey: true, shiftKey: true, key: "G" })), true);
+  assert.equal(isVeloxGlobalShortcut(makeKey({ ctrlKey: true, shiftKey: false, key: "g" })), false);
 });
