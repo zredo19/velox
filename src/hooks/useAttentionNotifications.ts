@@ -24,6 +24,8 @@ export interface AttentionNotificationsOptions {
   sessions: SessionRecord[];
   activeSessionId: string | null;
   remoteSelected: boolean;
+  /** Local sessions on screen right now (the split view shows several). Read when needed. */
+  getVisibleSessionIds?: () => readonly string[];
   /** `config.notifications`: native notification + taskbar flash. */
   enabled: boolean;
   /** Selects a local session (called when the user clicks a notification). */
@@ -101,6 +103,7 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
           windowFocused: document.hasFocus(),
           activeSessionId: opts.activeSessionId,
           remoteSelected: opts.remoteSelected,
+          visibleSessionIds: opts.getVisibleSessionIds?.(),
         };
         const resolved: ResolvedAttentionItem[] = [];
         for (const item of items) {
@@ -174,6 +177,7 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
       windowFocused: document.hasFocus(),
       activeSessionId: opts.activeSessionId,
       remoteSelected: opts.remoteSelected,
+      visibleSessionIds: opts.getVisibleSessionIds?.(),
     };
     if (isSessionInView(view, sessionId)) return;
     batcher.push({ sessionId, kind });

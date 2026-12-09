@@ -11,7 +11,8 @@ import {
 } from "./lib/workspaces";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
-import { TerminalPane } from "./components/TerminalPane";
+import { SplitView } from "./components/SplitView";
+import { useSplitLayout } from "./hooks/useSplitLayout";
 import { EmptyState } from "./components/EmptyState";
 import type { SelectedRemoteTarget } from "./components/team/TeamSidebarSection";
 import { ThemeBackground } from "./themes/ThemeBackground";
@@ -40,6 +41,8 @@ import { useUsage } from "./hooks/useUsage";
 import { useAttentionNotifications } from "./hooks/useAttentionNotifications";
 import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
+import { isFindInTerminalShortcut } from "./lib/shortcuts";
+import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
   AgentKind,
   LocalMessageEvent,
@@ -108,6 +111,7 @@ export function App() {
     clearError,
     createSession,
     selectSession,
+    focusSession,
     wakeSession,
     sleepSession,
     sleepIdleSessions,
@@ -240,11 +244,14 @@ export function App() {
   activeSessionIdRef.current = activeSessionId;
   const selectedRemoteRef = useRef<SelectedRemoteTarget | null>(selectedRemote);
   selectedRemoteRef.current = selectedRemote;
+  // Panes on screen; filled in below by useSplitLayout, read by notifications at fire time.
+  const paneIdsRef = useRef<readonly string[]>([]);
 
   const notifyAttention = useAttentionNotifications({
     sessions,
     activeSessionId,
     remoteSelected: selectedRemote !== null,
+    getVisibleSessionIds: () => paneIdsRef.current,
     enabled: config?.notifications ?? true,
     onOpenSession: (id) => {
       setSelectedRemote(null);
@@ -399,6 +406,29 @@ export function App() {
     [sessions, workspaces],
   );
 
+  const handleNothingToSplit = useCallback(
+    () => showToast("Open another session to use the split view", 2600),
+    [showToast],
+  );
+  const {
+    layout: splitLayout,
+    visibleIds: paneIds,
+    splitShown,
+    openInSplit,
+    toggleSplit,
+    removeFromSplit,
+    dropSession: handleDropSessionInSplit,
+    setRatio: handleSplitRatioChange,
+  } = useSplitLayout({
+    sessions,
+    orderedSessions: visibleSessions,
+    loading,
+    activeSessionId,
+    focusSession,
+    onNothingToSplit: handleNothingToSplit,
+  });
+  paneIdsRef.current = paneIds;
+
   const { blockedCount, workingCount, completedCount } = useMemo(() => {
     let blocked = 0;
     let working = 0;
@@ -417,8 +447,10 @@ export function App() {
   const showBackground =
     !loading &&
     !selectedRemote &&
-    !!activeSession &&
-    activeSession.status !== "sleeping";
+    paneIds.some((id) => {
+      const pane = sessions.find((s) => s.id === id);
+      return pane !== undefined && pane.status !== "sleeping";
+    });
 
   const openLauncher = useCallback(
     (
@@ -714,6 +746,19 @@ export function App() {
     }));
   }, [activeSessionId, selectedRemote]);
 
+  const canFindInTerminal = selectedRemote
+    ? !remoteSessionMissing
+    : Boolean(
+        activeSession &&
+          activeSession.status !== "sleeping" &&
+          activeSession.status !== "exited",
+      );
+
+  const handleFindInTerminal = useCallback(() => {
+    if (selectedRemote) requestTerminalSearch(REMOTE_TERMINAL_SEARCH_ID);
+    else if (activeSessionId) requestTerminalSearch(activeSessionId);
+  }, [activeSessionId, selectedRemote]);
+
   const handleSleepActive = useCallback(() => {
     if (activeSessionId && !selectedRemote) {
       void sleepSession(activeSessionId);
@@ -727,6 +772,14 @@ export function App() {
       void selectSession(id);
     },
     [selectSession],
+  );
+
+  const handleOpenInSplit = useCallback(
+    (session: SessionRecord) => {
+      setSelectedRemote(null);
+      openInSplit(session.id);
+    },
+    [openInSplit],
   );
 
   const handleWakeLocalSession = useCallback(
@@ -802,6 +855,16 @@ export function App() {
         !inTerminal &&
         (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement);
 
+      if (
+        !inInput &&
+        isFindInTerminalShortcut(e) &&
+        !document.querySelector('[role="dialog"]')
+      ) {
+        e.preventDefault();
+        handleFindInTerminal();
+        return;
+      }
+
       if (inInput || !e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
       // Ctrl+Tab / Ctrl+Shift+Tab: next / previous session, in sidebar order (wraps around).
@@ -828,6 +891,7 @@ export function App() {
         else if (key === "l") run(handleToggleColorMode);
         else if (key === "f") run(toggleFlowMusic);
         else if (key === "tab") run(() => cycleSession(-1));
+        else if (key === "s" && !selectedRemote) run(toggleSplit);
         else if (key === "h" && activeSessionId && !selectedRemote) run(handleSleepActive);
         return;
       }
@@ -869,6 +933,8 @@ export function App() {
     handleZoomIn,
     handleZoomOut,
     handleZoomReset,
+    handleFindInTerminal,
+    toggleSplit,
   ]);
 
   const bannerError = error ?? teamError;
@@ -953,6 +1019,7 @@ export function App() {
             onMoveSessionToWorkspace={handleMoveSessionToWorkspace}
             onMoveSessionToOther={handleMoveSessionToOther}
             onDuplicateSession={handleDuplicateSession}
+            onOpenInSplit={handleOpenInSplit}
             onCopyPath={handleCopyPath}
             onReorderSessions={reorderSessions}
             onSleepIdleSessions={handleSleepIdleSessions}
@@ -985,26 +1052,26 @@ export function App() {
                 />
               )}
 
-              {sessions.map((session) => (
-                <TerminalPane
-                  key={session.id}
-                  session={session}
-                  isActive={!selectedRemote && activeSessionId === session.id}
-                  fontFamily={fontFamily}
-                  fontSize={fontSize}
-                  theme={getAgentTheme(
-                    session.activeAgent ?? session.agentKind,
-                    animated,
-                    themePreference,
-                    colorMode,
-                  )}
-                  clearTrigger={
-                    clearRequest?.sessionId === session.id ? clearRequest.seq : 0
-                  }
-                  onActivity={reportActivity}
-                  onWake={wakeSession}
-                />
-              ))}
+              <SplitView
+                sessions={sessions}
+                layout={splitLayout}
+                visibleIds={paneIds}
+                splitShown={splitShown}
+                activeSessionId={activeSessionId}
+                hidden={selectedRemote !== null}
+                fontFamily={fontFamily}
+                fontSize={fontSize}
+                animated={animated}
+                themePreference={themePreference}
+                colorMode={colorMode}
+                clearRequest={clearRequest}
+                onActivity={reportActivity}
+                onWake={wakeSession}
+                onFocusPane={focusSession}
+                onRemovePane={removeFromSplit}
+                onDropSession={handleDropSessionInSplit}
+                onRatioChange={handleSplitRatioChange}
+              />
 
               {selectedRemote &&
                 (remoteSessionMissing ? (
@@ -1137,6 +1204,9 @@ export function App() {
             onToggleAnimated={handleToggleAnimated}
             onToggleCompletionSound={handleToggleCompletionSound}
             onClearTerminal={handleClearTerminal}
+            onFindInTerminal={canFindInTerminal ? handleFindInTerminal : undefined}
+            splitShown={splitShown}
+            onToggleSplit={selectedRemote ? undefined : toggleSplit}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onZoomReset={handleZoomReset}

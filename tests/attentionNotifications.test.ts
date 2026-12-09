@@ -34,6 +34,19 @@ test("isSessionInView: only the focused, selected local session counts as seen",
   assert.equal(isSessionInView({ ...view, remoteSelected: true }, "a"), false);
 });
 
+test("isSessionInView: every pane of the split view counts as seen", () => {
+  const view = {
+    windowFocused: true,
+    activeSessionId: "a",
+    remoteSelected: false,
+    visibleSessionIds: ["a", "b"],
+  };
+  assert.equal(isSessionInView(view, "b"), true);
+  assert.equal(isSessionInView(view, "c"), false);
+  assert.equal(isSessionInView({ ...view, windowFocused: false }, "b"), false);
+  assert.equal(isSessionInView({ ...view, remoteSelected: true }, "b"), false);
+});
+
 test("single notifications use the agent and session title", () => {
   const blocked = buildAttentionNotification([
     { sessionId: "s", kind: "blocked", agentLabel: "Claude", title: "portafolio" },

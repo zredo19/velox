@@ -42,6 +42,22 @@ function getCore(term: Terminal): XtermInternalCore | undefined {
   return (term as unknown as { _core?: XtermInternalCore })._core;
 }
 
+const quietSelectionTerminals = new WeakSet<Terminal>();
+
+/**
+ * Runs `fn` without auto-copying the selections it makes. Find-in-terminal selects each match
+ * through `term.select`, and that must not overwrite the user's clipboard.
+ */
+export function withoutSelectionCopy<T>(term: Terminal, fn: () => T): T {
+  if (quietSelectionTerminals.has(term)) return fn();
+  quietSelectionTerminals.add(term);
+  try {
+    return fn();
+  } finally {
+    quietSelectionTerminals.delete(term);
+  }
+}
+
 /**
  * Formats a concise clipboard confirmation message with Unicode character count
  * (and line count when multiple lines are selected).
@@ -309,6 +325,7 @@ export function attachTerminalSelectionCopy(
   container.addEventListener("mousedown", onContainerMouseDown, true);
 
   const selectionDisposable = term.onSelectionChange(() => {
+    if (quietSelectionTerminals.has(term)) return;
     if (mouseDragging) {
       selectionChangedDuringDrag = true;
       return;

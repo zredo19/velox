@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -22,9 +31,15 @@ import {
 import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
 import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
+import { onTerminalSearchRequest } from "../lib/terminalSearch";
+
+const TerminalSearchBar = lazy(() => import("./TerminalSearchBar"));
 
 export interface LiveTerminalPaneProps {
   session: SessionRecord;
+  /** On screen: renders, keeps WebGL, fits and writes output at frame rate. */
+  isVisible: boolean;
+  /** Has the focus: keyboard, paste, file drops and the find bar. Implies visible. */
   isActive: boolean;
   fontFamily: string;
   fontSize: number;
@@ -42,6 +57,7 @@ const HIDDEN_MAX_QUEUED_BYTES = 512 * 1024;
 
 export const LiveTerminalPane = memo(function LiveTerminalPane({
   session,
+  isVisible,
   isActive,
   fontFamily,
   fontSize,
@@ -65,12 +81,16 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
   const scrollReleaseRafRef = useRef<number | null>(null);
   const promptEditSeqRef = useRef(0);
   const [copyNotice, setCopyNotice] = useState<{ message: string; seq: number } | null>(null);
+  /** Find bar state while open; `seq` refocuses its field when the shortcut is pressed again. */
+  const [search, setSearch] = useState<{ seq: number } | null>(null);
 
   const effectiveKind = session.activeAgent ?? session.agentKind;
   const effectiveKindRef = useRef(effectiveKind);
   effectiveKindRef.current = effectiveKind;
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
 
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -193,7 +213,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
         }
         scrollVerifyRafRef.current = window.requestAnimationFrame(() => {
           scrollVerifyRafRef.current = null;
-          if (termRef.current !== term || !isActiveRef.current) {
+          if (termRef.current !== term || !isVisibleRef.current) {
             suppressScrollTrackRef.current = false;
             return;
           }
@@ -399,7 +419,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
 
     const scrollDisposable = term.onScroll((newViewportY) => {
       if (
-        !isActiveRef.current ||
+        !isVisibleRef.current ||
         suppressScrollTrackRef.current ||
         container.clientHeight < 40
       ) {
@@ -461,7 +481,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       queuedBytes = 0;
       const keepPinned = pinnedToBottomRef.current;
       term.write(batch, () => {
-        if (!disposed && isActiveRef.current && keepPinned && pinnedToBottomRef.current) {
+        if (!disposed && isVisibleRef.current && keepPinned && pinnedToBottomRef.current) {
           if (term.buffer.active.viewportY !== term.buffer.active.baseY) {
             term.scrollToBottom();
           }
@@ -474,7 +494,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     const enqueueBytes = (bytes: Uint8Array) => {
       if (bytes.length === 0) return;
 
-      if (!isActiveRef.current) {
+      if (!isVisibleRef.current) {
         if (flushRaf !== 0) {
           cancelAnimationFrame(flushRaf);
           flushRaf = 0;
@@ -597,14 +617,14 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
-  // GPU renderer only for the visible pane: each WebGL context holds a texture atlas in the
+  // GPU renderer only for visible panes: each WebGL context holds a texture atlas in the
   // GPU process. A pane hidden for a while drops it (xterm falls back to its DOM renderer,
   // which costs nothing while display:none) and gets it back when shown again.
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
 
-    if (isActive) {
+    if (isVisible) {
       if (!webglRef.current) {
         let cancelled = false;
         void import("@xterm/addon-webgl")
@@ -635,7 +655,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       webglRef.current = null;
     }, WEBGL_RELEASE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [isActive, session.id, fitIfVisible]);
+  }, [isVisible, session.id, fitIfVisible]);
 
   // The PTY of a new or woken tab is spawned in the background: once it exists (pid set),
   // push the pane's real size to it.
@@ -643,11 +663,11 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     if (session.pid != null) fitIfVisible(true);
   }, [session.pid, fitIfVisible]);
 
-  // Live theme, color mode & font updates for the visible pane only. Hidden panes defer option
-  // mutations until they become active so display:none terminals never corrupt viewport scroll state.
+  // Live theme, color mode & font updates for visible panes only. Hidden panes defer option
+  // mutations until they are shown so display:none terminals never corrupt viewport scroll state.
   useEffect(() => {
     const term = termRef.current;
-    if (!term || !isActiveRef.current) return;
+    if (!term || !isVisibleRef.current) return;
     const { changed, needsFit } = applyPendingVisualOptions(term);
     if (!changed) return;
     if (needsFit) {
@@ -658,7 +678,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
 
   // Apply any deferred theme/font changes, flush hidden-tab output, sync viewport & refit before paint
   useLayoutEffect(() => {
-    if (!isActive || !termRef.current) return;
+    if (!isVisible || !termRef.current) return;
     const term = termRef.current;
     const { changed } = applyPendingVisualOptions(term);
     flushPendingWritesRef.current?.();
@@ -666,8 +686,34 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     if (changed) {
       term.refresh(0, term.rows - 1);
     }
-    term.focus();
-  }, [isActive, applyPendingVisualOptions, fitIfVisible]);
+  }, [isVisible, applyPendingVisualOptions, fitIfVisible]);
+
+  // The keyboard follows the focused pane (in split view, the others stay visible).
+  useLayoutEffect(() => {
+    if (!isActive || !isVisible) return;
+    termRef.current?.focus();
+  }, [isActive, isVisible]);
+
+  // Find in terminal: opened by the shortcut or the Command Palette for the focused pane.
+  useEffect(
+    () =>
+      onTerminalSearchRequest(session.id, () => {
+        if (!termRef.current || !isActiveRef.current) return;
+        setSearch((prev) => ({ seq: (prev?.seq ?? 0) + 1 }));
+      }),
+    [session.id],
+  );
+
+  // A pane that leaves the screen drops its search, so hidden terminals don't keep re-running
+  // it on every output burst.
+  useEffect(() => {
+    if (!isVisible) setSearch(null);
+  }, [isVisible]);
+
+  const closeSearch = useCallback((refocusTerminal: boolean) => {
+    setSearch(null);
+    if (refocusTerminal) termRef.current?.focus();
+  }, []);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -694,7 +740,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
 
   return (
     <div
-      className={isActive ? "velox-term-frame relative z-10 h-full w-full overflow-hidden" : "hidden"}
+      className={isVisible ? "velox-term-frame relative z-10 h-full w-full overflow-hidden" : "hidden"}
       style={{ contain: "strict" }}
     >
       <div className="velox-term-sheet h-full w-full overflow-hidden">
@@ -709,11 +755,21 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
           }
         />
       </div>
+      {search && termRef.current && (
+        <Suspense fallback={null}>
+          <TerminalSearchBar
+            term={termRef.current}
+            mode={theme.mode}
+            focusRequest={search.seq}
+            onClose={closeSearch}
+          />
+        </Suspense>
+      )}
       {paneNotice && (
         <div
           key={paneNotice.key}
           role="status"
-          className="velox-toast pointer-events-none absolute right-3.5 top-3 max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in"
+          className={`velox-toast pointer-events-none absolute right-3.5 ${search ? "top-12" : "top-3"} max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in`}
         >
           {paneNotice.message}
         </div>
@@ -721,6 +777,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     </div>
   );
 }, (prev, next) =>
+  prev.isVisible === next.isVisible &&
   prev.isActive === next.isActive &&
   prev.fontFamily === next.fontFamily &&
   prev.fontSize === next.fontSize &&

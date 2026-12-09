@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Terminal } from "@xterm/xterm";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -35,6 +45,9 @@ import type {
 } from "../../types/ipc";
 import { AgentIcon } from "../icons/AgentIcons";
 import { getSessionStatusDotClass } from "./taskStyles";
+import { onTerminalSearchRequest, REMOTE_TERMINAL_SEARCH_ID } from "../../lib/terminalSearch";
+
+const TerminalSearchBar = lazy(() => import("../TerminalSearchBar"));
 
 export interface RemoteTerminalPaneProps {
   peer: string;
@@ -210,6 +223,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
   const [sendError, setSendError] = useState<string | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
   const [copyNotice, setCopyNotice] = useState<{ message: string; seq: number } | null>(null);
+  const [search, setSearch] = useState<{ seq: number } | null>(null);
   const copyNoticeTimerRef = useRef<number | undefined>(undefined);
 
   const showCopyNotice = useCallback((message: string) => {
@@ -724,6 +738,26 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [peer, sessionId, retryNonce]);
 
+  // Find in terminal (shortcut / Command Palette) for the mirrored terminal.
+  useEffect(
+    () =>
+      onTerminalSearchRequest(REMOTE_TERMINAL_SEARCH_ID, () => {
+        if (!termRef.current) return;
+        setSearch((prev) => ({ seq: (prev?.seq ?? 0) + 1 }));
+      }),
+    [],
+  );
+
+  // A new target (or a retry) builds a new terminal: the old search goes with it.
+  useEffect(() => {
+    setSearch(null);
+  }, [peer, sessionId, retryNonce]);
+
+  const closeSearch = useCallback((refocusTerminal: boolean) => {
+    setSearch(null);
+    if (refocusTerminal) termRef.current?.focus();
+  }, []);
+
   // Reset draft & error when switching target
   useEffect(() => {
     setTaskText("");
@@ -914,11 +948,22 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
             />
           </div>
 
+          {search && termRef.current && (
+            <Suspense fallback={null}>
+              <TerminalSearchBar
+                term={termRef.current}
+                mode={agentTheme.mode}
+                focusRequest={search.seq}
+                onClose={closeSearch}
+              />
+            </Suspense>
+          )}
+
           {copyNotice && (
             <div
               key={copyNotice.seq}
               role="status"
-              className="pointer-events-none absolute right-3.5 top-3 max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in"
+              className={`pointer-events-none absolute right-3.5 ${search ? "top-12" : "top-3"} max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in`}
             >
               {copyNotice.message}
             </div>

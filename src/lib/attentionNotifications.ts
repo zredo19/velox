@@ -47,11 +47,14 @@ export interface ViewState {
   activeSessionId: string | null;
   /** A teammate's remote session is shown instead of a local one. */
   remoteSelected: boolean;
+  /** Every local session on screen, the active one included (several in the split view). */
+  visibleSessionIds?: readonly string[];
 }
 
 /** True when the user is already looking at this session: no notification needed. */
 export function isSessionInView(view: ViewState, sessionId: string): boolean {
-  return view.windowFocused && !view.remoteSelected && view.activeSessionId === sessionId;
+  if (!view.windowFocused || view.remoteSelected) return false;
+  return view.activeSessionId === sessionId || (view.visibleSessionIds?.includes(sessionId) ?? false);
 }
 
 export interface AttentionItem {

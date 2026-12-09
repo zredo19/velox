@@ -13,6 +13,8 @@ const GROUPS = [
     items: [
       { keys: ["Ctrl", "K"], label: "Command palette" },
       { keys: ["Ctrl", "1–9"], label: "Switch to session 1–9" },
+      { keys: ["Ctrl", "Shift", "S"], label: "Toggle split view" },
+      { keys: ["Drag"], label: "Drop a sidebar session on the terminals to split" },
       { keys: ["Ctrl", "Shift", "B"], label: "Toggle sidebar" },
       { keys: ["Ctrl", "Shift", "M"], label: "Lazy MCP Gateway drawer" },
       { keys: ["Ctrl", "Shift", "T"], label: "Themes & wallpapers gallery" },
@@ -34,6 +36,8 @@ const GROUPS = [
   {
     title: "Terminal & Zoom",
     items: [
+      { keys: ["Ctrl", "Alt", "F"], label: "Find in terminal" },
+      { keys: ["Enter", "Shift+Enter"], label: "Next / previous match while finding" },
       { keys: ["Click"], label: "Move cursor inside active prompt text" },
       { keys: ["Select", "Backspace"], label: "Delete selected prompt text in one shot" },
       { keys: ["Select"], label: "Auto-copy text (works in Claude, Agy & TUIs)" },
