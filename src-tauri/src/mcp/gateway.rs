@@ -105,6 +105,63 @@ impl McpGatewayManager {
         self.inner.builtins.write().await.insert(name.into(), handler);
     }
 
+    pub fn port(&self) -> u16 {
+        self.inner.port
+    }
+
+    pub fn backends_path(&self) -> &Path {
+        &self.inner.backends_path
+    }
+
+    pub async fn mode(&self) -> McpGatewayMode {
+        *self.inner.mode.read().await
+    }
+
+    /// PIDs of the backend processes running right now.
+    pub async fn backend_pids(&self) -> Vec<u32> {
+        let backends: Vec<Arc<StdioMcpBackend>> =
+            self.inner.backends.read().await.values().cloned().collect();
+        backends.iter().filter_map(|b| b.pid()).collect()
+    }
+
+    /// Re-reads `backends.json` without restarting the gateway. Unchanged backends keep their
+    /// process and cache; changed or removed ones are put to sleep; new ones start asleep.
+    pub async fn reload_backends(&self) -> VeloxResult<McpGatewaySnapshot> {
+        let file = load_backends_config(&self.inner.backends_path)?;
+        let disk_cache = load_schema_cache_from_disk(self.inner.schema_cache_path.as_deref());
+        let retired: Vec<Arc<StdioMcpBackend>> = {
+            let mut guard = self.inner.backends.write().await;
+            let mut next = BTreeMap::new();
+            for (name, cfg) in file.backends {
+                let backend = match guard.get(&name) {
+                    Some(existing) if existing.config() == &cfg => Arc::clone(existing),
+                    _ => Arc::new(StdioMcpBackend::new_with_schema_cache(
+                        name.clone(),
+                        cfg,
+                        &disk_cache,
+                        self.inner.schema_cache_path.clone(),
+                    )),
+                };
+                next.insert(name, backend);
+            }
+            let previous = std::mem::replace(&mut *guard, next);
+            previous
+                .into_iter()
+                .filter(|(name, old)| !guard.get(name).is_some_and(|kept| Arc::ptr_eq(kept, old)))
+                .map(|(_, old)| old)
+                .collect()
+        };
+        for backend in retired {
+            backend.sleep().await;
+        }
+        Ok(self.snapshot().await)
+    }
+
+    #[cfg(test)]
+    async fn backend(&self, name: &str) -> Option<Arc<StdioMcpBackend>> {
+        self.inner.backends.read().await.get(name).cloned()
+    }
+
     pub async fn start(&self) -> VeloxResult<McpGatewaySnapshot> {
         // Load backends.json only if not already populated in `new()`
         if self.inner.backends.read().await.is_empty() {
@@ -399,6 +456,36 @@ mod tests {
         assert_eq!(snap.total_memory_mb, 0.0);
         assert!(!snap.backends[0].running);
         assert_eq!(snap.backends[0].memory_mb, 0.0);
+    }
+
+    #[tokio::test]
+    async fn reload_keeps_unchanged_backends_and_applies_edits() {
+        let dir = std::env::temp_dir().join(format!("velox-mcp-reload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("backends.json");
+        std::fs::write(
+            &file,
+            r#"{"backends":{"keep":{"command":"a.exe"},"edit":{"command":"b.exe"},"drop":{"command":"c.exe"}}}"#,
+        )
+        .expect("write backends.json");
+        let mgr = McpGatewayManager::with_schema_cache_path(file.clone(), 0, None);
+        let keep_before = mgr.backend("keep").await.expect("keep");
+        let edit_before = mgr.backend("edit").await.expect("edit");
+
+        std::fs::write(
+            &file,
+            r#"{"backends":{"keep":{"command":"a.exe"},"edit":{"command":"b2.exe"},"new":{"command":"d.exe"}}}"#,
+        )
+        .expect("rewrite backends.json");
+        let snap = mgr.reload_backends().await.expect("reload");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let names: Vec<&str> = snap.backends.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["edit", "keep", "new"]);
+        assert!(Arc::ptr_eq(&keep_before, &mgr.backend("keep").await.unwrap()));
+        let edit_after = mgr.backend("edit").await.unwrap();
+        assert!(!Arc::ptr_eq(&edit_before, &edit_after));
+        assert_eq!(edit_after.config().command, "b2.exe");
     }
 
     /// Minimal line-delimited MCP server: answers every request with its own PID.
