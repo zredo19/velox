@@ -155,6 +155,17 @@ describe("theme registry (dark + light modes)", () => {
     );
   });
 
+  it("has a translated description for every theme (and light variant)", async () => {
+    const { en } = await import("../src/i18n/en.ts");
+    const keys = new Set(Object.keys(en));
+    for (const meta of THEME_OPTIONS) {
+      assert.ok(keys.has(`themes.desc.${meta.id}`), `missing themes.desc.${meta.id}`);
+      if (meta.lightDescription) {
+        assert.ok(keys.has(`themes.descLight.${meta.id}`), `missing themes.descLight.${meta.id}`);
+      }
+    }
+  });
+
   it("keeps Ctrl+Shift+F (flow music) and Ctrl+[Shift+]Tab out of the terminal", () => {
     const ev = (key: string, shiftKey: boolean) =>
       ({ ctrlKey: true, shiftKey, altKey: false, key }) as KeyboardEvent;

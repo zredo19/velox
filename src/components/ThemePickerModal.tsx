@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Check, Moon, Palette, Sparkles, Sun, X } from "lucide-react";
 import { THEME_OPTIONS } from "../themes/registry";
 import { SCENE_INTENSITY_OPTIONS, type SceneIntensity } from "../themes/sceneIntensity";
-import { useT } from "../i18n";
+import { useT, type MessageKey } from "../i18n";
 import type { ColorMode, ThemeMeta, ThemePreference } from "../themes/types";
 import { useBackdropClose } from "../lib/useBackdropClose";
 
@@ -32,8 +32,18 @@ function ThemeCard({
 }) {
   const isLight = colorMode === "light";
   const [canvas, surface, accent, accentSoft] = isLight ? meta.lightSwatches : meta.swatches;
-  const label = isLight ? (meta.lightLabel ?? meta.label) : meta.label;
-  const description = isLight ? (meta.lightDescription ?? meta.description) : meta.description;
+  const t = useT();
+  // Theme names are proper names (kept as is); "Auto" and the descriptions are translated.
+  const label =
+    meta.id === "auto"
+      ? t("themes.label.auto")
+      : isLight
+        ? (meta.lightLabel ?? meta.label)
+        : meta.label;
+  const description =
+    isLight && meta.lightDescription
+      ? t(`themes.descLight.${meta.id}` as MessageKey)
+      : t(`themes.desc.${meta.id}` as MessageKey);
 
   return (
     <button
