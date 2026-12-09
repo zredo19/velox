@@ -1419,7 +1419,7 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Scrollback snapshot as one binary frame (same 16-byte header as live output frames).
+    /// Scrollback snapshot as one binary frame (16-byte stream-position header, see `frame`).
     pub fn get_scrollback_frame(&self, session_id: &str) -> Vec<u8> {
         let (bytes, pos) = self.pty.get_scrollback_with_pos(session_id);
         encode_frame(pos, &bytes)
