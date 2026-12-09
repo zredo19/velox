@@ -1,5 +1,5 @@
 // "f" (flow music) must be here too: otherwise xterm also sends Ctrl+F to the agent.
-const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "tab"]);
+const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "g", "tab"]);
 const VELOX_CTRL_KEYS = new Set([
   "tab",
   "n",
@@ -25,6 +25,8 @@ const VELOX_CTRL_KEYS = new Set([
 export const FIND_IN_TERMINAL_SHORTCUT = "Ctrl+Alt+F";
 /** Toggle between the single view and the split view. */
 export const TOGGLE_SPLIT_SHORTCUT = "Ctrl+Shift+S";
+/** Toggle the interactive session graph view. */
+export const TOGGLE_GRAPH_SHORTCUT = "Ctrl+Shift+G";
 
 /**
  * Ctrl+Alt+F. Uses `key` (not `code`) so an AltGr layout where AltGr+F types a character
