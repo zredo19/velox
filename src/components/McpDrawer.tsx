@@ -6,6 +6,7 @@ import {
   useMcpSnapshot,
   useSystemTelemetrySnapshot,
 } from "../hooks/useSystemTelemetry";
+import { t, useT } from "../i18n";
 import type { McpGatewaySnapshot } from "../types/ipc";
 import { useBackdropClose } from "../lib/useBackdropClose";
 
@@ -21,9 +22,9 @@ function formatIdleCountdown(ms: number | null): string {
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   if (mins > 0) {
-    return `sleeps in ${mins}m ${secs}s`;
+    return t("mcp.sleepsInMinSec", { m: mins, s: secs });
   }
-  return `sleeps in ${secs}s`;
+  return t("mcp.sleepsInSec", { s: secs });
 }
 
 function formatModeLabel(mode: McpGatewaySnapshot["mode"]): {
@@ -33,22 +34,22 @@ function formatModeLabel(mode: McpGatewaySnapshot["mode"]): {
   switch (mode) {
     case "embedded":
       return {
-        label: "Embedded",
+        label: t("mcp.mode.embedded"),
         className: "bg-emerald-500/15 text-[var(--velox-success-text)] border-emerald-500/28",
       };
     case "externalAttached":
       return {
-        label: "External",
+        label: t("mcp.mode.external"),
         className: "bg-sky-500/15 text-[var(--velox-info-text)] border-sky-500/28",
       };
     case "error":
       return {
-        label: "Error",
+        label: t("mcp.mode.error"),
         className: "bg-rose-500/15 text-[var(--velox-danger-text)] border-rose-500/28",
       };
     case "disabled":
       return {
-        label: "Disabled",
+        label: t("mcp.mode.disabled"),
         className: "bg-slate-500/15 text-[var(--velox-ink-secondary)] border-slate-500/28",
       };
   }
@@ -59,6 +60,7 @@ export function McpDrawer({
   onClose,
   onSleepIdleSessions,
 }: McpDrawerProps) {
+  useT();
   const mcp = useMcpSnapshot();
   const telemetry = useSystemTelemetrySnapshot();
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export function McpDrawer({
   const modeBadge = mcp
     ? formatModeLabel(mcp.mode)
     : {
-      label: "Offline",
+      label: t("mcp.mode.offline"),
       className: "bg-slate-500/15 text-slate-400 border-slate-500/25",
     };
 
@@ -126,7 +128,7 @@ export function McpDrawer({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label="Lazy MCP Gateway"
+        aria-label={t("mcp.title")}
         className="relative z-10 w-[378px] max-w-[92vw] h-full bg-[var(--velox-modal-bg)] border-l border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] flex flex-col outline-none animate-velox-slide-in"
       >
         {/* Header */}
@@ -135,7 +137,7 @@ export function McpDrawer({
             <div className="flex items-center gap-2">
               <Server className="w-4 h-4 text-[var(--velox-accent-soft)] shrink-0" />
               <h2 className="text-[14px] font-medium text-[var(--velox-ink)]">
-                Lazy MCP Gateway
+                {t("mcp.title")}
               </h2>
             </div>
             <div className="flex items-center gap-2 mt-1.5">
@@ -153,7 +155,7 @@ export function McpDrawer({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close MCP drawer"
+            aria-label={t("mcp.close")}
             className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -163,20 +165,20 @@ export function McpDrawer({
         {/* Summary metrics */}
         <div className="grid grid-cols-3 border-b border-[var(--velox-border-subtle)] divide-x divide-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/55">
           <div className="px-3.5 py-2.5">
-            <div className="text-[11px] text-[var(--velox-ink-soft)]">Total RAM</div>
+            <div className="text-[11px] text-[var(--velox-ink-soft)]">{t("mcp.totalRam")}</div>
             <div className="text-[14px] font-mono font-semibold tabular-nums text-[var(--velox-ink)] mt-0.5">
               {totalRam} MB
             </div>
           </div>
           <div className="px-3.5 py-2.5">
-            <div className="text-[11px] text-[var(--velox-ink-soft)]">Sessions</div>
+            <div className="text-[11px] text-[var(--velox-ink-soft)]">{t("mcp.sessions")}</div>
             <div className="text-[13px] font-mono tabular-nums text-[var(--velox-ink)] mt-0.5">
               {activeSessions}
               <span className="text-[var(--velox-ink-muted)]"> / {sleepingSessions}z</span>
             </div>
           </div>
           <div className="px-3.5 py-2.5">
-            <div className="text-[11px] text-[var(--velox-ink-soft)]">MCP active</div>
+            <div className="text-[11px] text-[var(--velox-ink-soft)]">{t("mcp.active")}</div>
             <div className="text-[13px] font-mono tabular-nums text-[var(--velox-ink)] mt-0.5">
               {activeMcps}
               <span className="text-[var(--velox-ink-muted)]"> / {totalMcps}</span>
@@ -190,31 +192,31 @@ export function McpDrawer({
             <div
               className="h-full bg-slate-400/75 transition-all duration-300"
               style={{ width: `${appPct}%` }}
-              title={`Velox App: ${appRam} MB`}
+              title={t("mcp.ram.appTooltip", { mb: appRam })}
             />
             <div
               className="h-full bg-[var(--velox-accent)] transition-all duration-300"
               style={{ width: `${agentsPct}%` }}
-              title={`Agents: ${agentsRam} MB`}
+              title={t("mcp.ram.agentsTooltip", { mb: agentsRam })}
             />
             <div
               className="h-full bg-emerald-500 transition-all duration-300"
               style={{ width: `${mcpPct}%` }}
-              title={`MCP Backends: ${mcpRam} MB`}
+              title={t("mcp.ram.backendsTooltip", { mb: mcpRam })}
             />
           </div>
           <div className="mt-1.5 flex items-center justify-between text-[10.5px] font-mono tabular-nums text-[var(--velox-ink-muted)]">
             <span className="inline-flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-slate-400/75" />
-              App {appRam}M
+              {t("mcp.ram.appShort", { mb: appRam })}
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--velox-accent)]" />
-              Agents {agentsRam}M
+              {t("mcp.ram.agentsShort", { mb: agentsRam })}
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              MCP {mcpRam}M
+              {t("mcp.ram.mcpShort", { mb: mcpRam })}
             </span>
           </div>
         </div>
@@ -228,7 +230,7 @@ export function McpDrawer({
             className="flex-1 h-8 px-2.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed text-[var(--velox-ink)] border border-[var(--velox-border)] transition-all cursor-pointer"
           >
             <Moon className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
-            <span>Sleep all MCPs</span>
+            <span>{t("mcp.sleepAll")}</span>
           </button>
           <button
             type="button"
@@ -237,7 +239,7 @@ export function McpDrawer({
             className="flex-1 h-8 px-2.5 rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed text-[var(--velox-ink)] border border-[var(--velox-border)] transition-all cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
-            <span>Sleep idle tabs</span>
+            <span>{t("mcp.sleepIdleTabs")}</span>
           </button>
         </div>
 
@@ -253,11 +255,10 @@ export function McpDrawer({
           {backends.length === 0 ? (
             <div className="py-12 px-4 text-center">
               <p className="text-[13px] text-[var(--velox-ink-secondary)]">
-                No MCP backends configured
+                {t("mcp.empty.title")}
               </p>
               <p className="text-[12px] text-[var(--velox-ink-muted)] mt-1">
-                Point backends.json in Settings to enable scale-to-zero stdio MCP
-                management.
+                {t("mcp.empty.hint")}
               </p>
             </div>
           ) : (
@@ -286,7 +287,7 @@ export function McpDrawer({
                       {backend.running ? (
                         <>
                           <span className="text-[var(--velox-success-text)]">
-                            Active · {Math.round(backend.memoryMb)} MB
+                            {t("mcp.backend.active", { mb: Math.round(backend.memoryMb) })}
                           </span>
                           {countdown && (
                             <span className="text-[var(--velox-ink-muted)]"> · {countdown}</span>
@@ -294,10 +295,9 @@ export function McpDrawer({
                         </>
                       ) : (
                         <span>
-                          Sleeping · 0 MB
                           {backend.cachedMethods > 0
-                            ? ` · ${backend.cachedMethods} cached`
-                            : ""}
+                            ? t("mcp.backend.sleepingCached", { count: backend.cachedMethods })
+                            : t("mcp.backend.sleeping")}
                         </span>
                       )}
                     </div>
@@ -314,7 +314,7 @@ export function McpDrawer({
                       }
                       className="shrink-0 h-7 px-2.5 rounded-md text-[11.5px] font-medium text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-95 border border-[var(--velox-border)] transition-all cursor-pointer disabled:opacity-50"
                     >
-                      {isBusy ? "..." : "Sleep"}
+                      {isBusy ? "…" : t("mcp.backend.sleep")}
                     </button>
                   )}
                 </div>

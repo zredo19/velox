@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { format } from "../src/i18n/core.ts";
+import { en } from "../src/i18n/en.ts";
+import { es } from "../src/i18n/es.ts";
 import {
-  ATTENTION_TEXT,
   buildAttentionNotification,
   classifyAttention,
   createAttentionBatcher,
   isSessionInView,
   type AttentionItem,
+  type AttentionTranslator,
 } from "../src/lib/attentionNotifications.ts";
 import { MIN_WORKING_MS } from "../src/lib/completionSound.ts";
+
+const tEs: AttentionTranslator = (key, vars) => format(es[key], vars);
 
 test("classifyAttention: finished needs a real work turn", () => {
   assert.equal(classifyAttention("working", "idle", MIN_WORKING_MS), "finished");
@@ -52,12 +57,35 @@ test("single notifications use the agent and session title", () => {
     { sessionId: "s", kind: "blocked", agentLabel: "Claude", title: "portafolio" },
   ]);
   assert.equal(blocked?.title, "Claude · portafolio needs your input");
-  assert.equal(blocked?.body, ATTENTION_TEXT.blockedBody);
+  assert.equal(blocked?.body, en["notify.blocked.body"]);
   const finished = buildAttentionNotification([
     { sessionId: "s", kind: "finished", agentLabel: "Claude", title: "portafolio" },
   ]);
   assert.equal(finished?.title, "Claude · portafolio finished");
+  assert.equal(finished?.body, en["notify.finished.body"]);
   assert.equal(buildAttentionNotification([]), null);
+});
+
+test("notifications localize with the provided translator (Spanish)", () => {
+  const blocked = buildAttentionNotification(
+    [{ sessionId: "s", kind: "blocked", agentLabel: "Claude", title: "portafolio" }],
+    tEs,
+  );
+  assert.equal(blocked?.title, "Claude · portafolio necesita tu respuesta");
+  assert.equal(blocked?.body, es["notify.blocked.body"]);
+
+  const mixed = buildAttentionNotification(
+    [
+      { sessionId: "a", kind: "finished", agentLabel: "Codex", title: "api" },
+      { sessionId: "b", kind: "blocked", agentLabel: "Claude", title: "web" },
+    ],
+    tEs,
+  );
+  assert.equal(mixed?.title, "2 agentes necesitan tu atención");
+  assert.deepEqual(mixed?.body.split("\n"), [
+    "Claude · web necesita tu respuesta",
+    "Codex · api terminó",
+  ]);
 });
 
 test("grouped notifications summarize and list blocked sessions first", () => {

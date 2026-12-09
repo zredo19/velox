@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { onAction, sendNotification } from "@tauri-apps/plugin-notification";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
+import { t } from "../i18n";
 import type { AgentActivity } from "../lib/agentActivity";
 import {
   AGENT_LABELS,
@@ -73,7 +74,7 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
     const sessionByNotification = new Map<number, string>();
 
     const notify = (items: ResolvedAttentionItem[]) => {
-      const content = buildAttentionNotification(items);
+      const content = buildAttentionNotification(items, t);
       if (!content) return;
       // Clicking a grouped notification opens the first session that needs input.
       const target = items.find((i) => i.kind === "blocked") ?? items[0];

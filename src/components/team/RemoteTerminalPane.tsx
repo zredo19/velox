@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   WifiOff,
 } from "lucide-react";
+import { t, useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import { isVeloxGlobalShortcut } from "../../lib/shortcuts";
 import { concatBytes, decodeBase64ToBytes, veloxApi } from "../../lib/tauri";
@@ -126,32 +127,32 @@ function formatTicketStatus(
   switch (ticket.state) {
     case "pending":
       return {
-        text: `Waiting for ${peer} to accept…`,
+        text: t("remote.ticket.pending", { peer }),
         toneClass: "text-[var(--velox-warning-text)]",
       };
     case "accepted":
       return {
-        text: "Accepted — delivering…",
+        text: t("remote.ticket.accepted"),
         toneClass: "text-[var(--velox-info-text)]",
       };
     case "delivered":
       return {
-        text: "Delivered",
+        text: t("tasks.state.delivered"),
         toneClass: "text-[var(--velox-success-text)]",
       };
     case "rejected":
       return {
-        text: ticket.message || "Rejected",
+        text: ticket.message || t("tasks.state.rejected"),
         toneClass: "text-[var(--velox-danger-text)]",
       };
     case "failed":
       return {
-        text: ticket.message || "Delivery failed",
+        text: ticket.message || t("remote.ticket.failed"),
         toneClass: "text-[var(--velox-danger-text)]",
       };
     case "expired":
       return {
-        text: ticket.message || "Request expired",
+        text: ticket.message || t("remote.ticket.expired"),
         toneClass: "text-[var(--velox-ink-muted)]",
       };
   }
@@ -171,6 +172,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
   onSendTask,
   onBack,
 }: RemoteTerminalPaneProps) {
+  useT();
   const [cachedMeta, setCachedMeta] = useState<RemoteSessionInfo | null>(
     remoteSession,
   );
@@ -421,7 +423,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
       void veloxApi.sendTeamInput(peer, sessionId, data).catch((err) => {
         if (!disposed) {
           setInputError(
-            getErrorMessage(err, "No se pudo enviar entrada remota"),
+            getErrorMessage(err, t("remote.err.input")),
           );
         }
       });
@@ -671,7 +673,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
       } catch (err) {
         if (!disposed) {
           setSubscribeError(
-            getErrorMessage(err, "Failed to listen to remote terminal events"),
+            getErrorMessage(err, t("remote.err.listen")),
           );
           setConnecting(false);
         }
@@ -683,7 +685,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
       } catch (err) {
         if (!disposed) {
           setSubscribeError(
-            getErrorMessage(err, `Could not connect to ${peer}`),
+            getErrorMessage(err, t("remote.err.connect", { peer })),
           );
           setConnecting(false);
         }
@@ -808,7 +810,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
         textareaRef.current.style.height = "48px";
       }
     } catch (err) {
-      setSendError(getErrorMessage(err, "Failed to send task"));
+      setSendError(getErrorMessage(err, t("remote.err.sendTask")));
     } finally {
       setSending(false);
     }
@@ -838,10 +840,10 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
 
   const displayTitle = meta?.title ?? sessionId;
   const statusLabel = !peerOnline
-    ? "offline"
+    ? t("remote.status.offline")
     : sessionGone
-      ? "ended"
-      : (meta?.status ?? "running");
+      ? t("remote.status.ended")
+      : t(`remote.status.${meta?.status ?? "running"}`);
 
   return (
     <div className="relative z-10 h-full w-full flex flex-col bg-[var(--velox-canvas)] overflow-hidden">
@@ -851,15 +853,15 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
           <button
             type="button"
             onClick={onBack}
-            title="Back to local sessions"
-            aria-label="Back to local sessions"
+            title={t("remote.back.aria")}
+            aria-label={t("remote.back.aria")}
             className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
           </button>
 
           <span
-            title={peerOnline && !sessionGone ? "Live" : statusLabel}
+            title={peerOnline && !sessionGone ? t("remote.live") : statusLabel}
             className={`w-2 h-2 rounded-full shrink-0 ${
               sessionGone
                 ? "bg-rose-500"
@@ -886,7 +888,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
             </span>
           </div>
 
-          <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--velox-tint-subtle)] border border-[var(--velox-border-subtle)] text-[11px] text-[var(--velox-ink-secondary)] capitalize">
+          <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--velox-tint-subtle)] border border-[var(--velox-border-subtle)] text-[11px] text-[var(--velox-ink-secondary)]">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 !peerOnline || sessionGone
@@ -905,12 +907,12 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
           {canControl ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/18 border border-amber-500/40 text-[11px] font-medium text-[var(--velox-warning-text-strong)]">
               <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)]" />
-              <span>Control total</span>
+              <span>{t("team.fullControl")}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--velox-tint-subtle)] border border-[var(--velox-border)] text-[11px] text-[var(--velox-ink-secondary)]">
               <Eye className="w-3 h-3 text-[var(--velox-ink-muted)]" />
-              <span>Read-only</span>
+              <span>{t("remote.readOnly")}</span>
             </span>
           )}
         </div>
@@ -974,7 +976,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--velox-canvas)]/85 backdrop-blur-[1px]">
               <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-popover)]">
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--velox-accent-soft)]" />
-                <span>Connecting to {peer}…</span>
+                <span>{t("remote.connecting", { peer })}</span>
               </div>
             </div>
           )}
@@ -986,7 +988,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
                 <AlertCircle className="w-6 h-6 text-rose-500 mx-auto" />
                 <div className="space-y-1">
                   <div className="text-[13px] font-medium text-[var(--velox-ink)]">
-                    Unable to mirror session
+                    {t("remote.mirrorError")}
                   </div>
                   <div className="text-[12px] text-[var(--velox-danger-text)] break-words">
                     {subscribeError}
@@ -998,7 +1000,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
                     onClick={onBack}
                     className="h-8 px-3 rounded-lg bg-[var(--velox-surface)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink-secondary)] cursor-pointer"
                   >
-                    Go back
+                    {t("remote.goBack")}
                   </button>
                   <button
                     type="button"
@@ -1006,7 +1008,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
                     className="h-8 px-3 rounded-lg bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 border border-[var(--velox-accent)]/30 text-[12px] font-medium text-[var(--velox-accent-soft)] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Retry</span>
+                    <span>{t("remote.retry")}</span>
                   </button>
                 </div>
               </div>
@@ -1017,9 +1019,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
           {meta?.status === "sleeping" && !connecting && !subscribeError && !sessionGone && (
             <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[11.5px] text-[var(--velox-ink-secondary)] inline-flex items-center gap-2 shadow-[var(--velox-shadow-toast)]">
               <Moon className="w-3.5 h-3.5 text-[var(--velox-warning-text)] shrink-0" />
-              <span>
-                Sesión dormida · envía una tarea o escribe en la terminal para despertarla
-              </span>
+              <span>{t("remote.sleepingHint")}</span>
             </div>
           )}
 
@@ -1028,17 +1028,17 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--velox-canvas)]/88 backdrop-blur-[1px] p-6">
               <div className="w-full max-w-[340px] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border)] p-5 text-center shadow-[var(--velox-shadow-popover)] space-y-3">
                 <div className="text-[13.5px] font-medium text-[var(--velox-ink)]">
-                  Session no longer shared
+                  {t("remote.gone.title")}
                 </div>
                 <p className="text-[12px] text-[var(--velox-ink-muted)]">
-                  {peer} unshared, slept, or closed this session.
+                  {t("remote.gone.desc", { peer })}
                 </p>
                 <button
                   type="button"
                   onClick={onBack}
                   className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 text-[var(--velox-accent-fg)] text-[12px] font-semibold cursor-pointer"
                 >
-                  Go back
+                  {t("remote.goBack")}
                 </button>
               </div>
             </div>
@@ -1051,7 +1051,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
         {!peerOnline && !sessionGone && (
           <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--velox-warning-text)]">
             <WifiOff className="w-3.5 h-3.5 shrink-0" />
-            <span>{peer} is offline. Task sending is disabled until reconnected.</span>
+            <span>{t("remote.offlineBanner", { peer })}</span>
           </div>
         )}
 
@@ -1063,8 +1063,8 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
             disabled={!peerOnline || sessionGone || sending}
             placeholder={
               peerOnline
-                ? `Send a task to ${peer} · ${displayTitle}…`
-                : `${peer} is offline`
+                ? t("remote.task.placeholder", { peer, title: displayTitle })
+                : t("remote.task.offlinePlaceholder", { peer })
             }
             onChange={(e) => {
               setTaskText(e.target.value);
@@ -1085,7 +1085,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
               !peerOnline || sessionGone || sending || taskText.trim().length === 0
             }
             onClick={() => void handleSend()}
-            title="Send task (Ctrl+Enter)"
+            title={t("remote.task.sendTooltip")}
             className="h-9 px-3.5 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed text-[var(--velox-accent-fg)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
             {sending ? (
@@ -1093,17 +1093,17 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
             ) : (
               <Send className="w-3.5 h-3.5" />
             )}
-            <span>Send task</span>
+            <span>{t("remote.task.send")}</span>
           </button>
         </div>
 
         <div className="flex items-center justify-between gap-3 text-[11px]">
           <span className="text-[var(--velox-ink-muted)]">
             {canControl
-              ? "Control total activo · las tareas llegan directo y tu teclado controla esta terminal. "
-              : "They review it before it runs. "}
+              ? t("remote.footer.fullControl")
+              : t("remote.footer.review")}{" "}
             <span className="hidden sm:inline text-[var(--velox-ink-faint)]">
-              Ctrl+Enter to send
+              {t("remote.footer.shortcut")}
             </span>
           </span>
 
