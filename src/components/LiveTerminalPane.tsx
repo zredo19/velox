@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -20,6 +29,9 @@ import {
 } from "../lib/terminalPromptEdit";
 import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
+import { onTerminalSearchRequest } from "../lib/terminalSearch";
+
+const TerminalSearchBar = lazy(() => import("./TerminalSearchBar"));
 
 export interface LiveTerminalPaneProps {
   session: SessionRecord;
@@ -63,6 +75,8 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
   const scrollReleaseRafRef = useRef<number | null>(null);
   const promptEditSeqRef = useRef(0);
   const [copyNotice, setCopyNotice] = useState<{ message: string; seq: number } | null>(null);
+  /** Find bar state while open; `seq` refocuses its field when the shortcut is pressed again. */
+  const [search, setSearch] = useState<{ seq: number } | null>(null);
 
   const effectiveKind = session.activeAgent ?? session.agentKind;
   const effectiveKindRef = useRef(effectiveKind);
@@ -677,6 +691,27 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     term.focus();
   }, [isActive, applyPendingVisualOptions, fitIfVisible]);
 
+  // Find in terminal: opened by the shortcut or the Command Palette for the focused pane.
+  useEffect(
+    () =>
+      onTerminalSearchRequest(session.id, () => {
+        if (!termRef.current || !isActiveRef.current) return;
+        setSearch((prev) => ({ seq: (prev?.seq ?? 0) + 1 }));
+      }),
+    [session.id],
+  );
+
+  // A pane that leaves the screen drops its search, so hidden terminals don't keep re-running
+  // it on every output burst.
+  useEffect(() => {
+    if (!isActive) setSearch(null);
+  }, [isActive]);
+
+  const closeSearch = useCallback((refocusTerminal: boolean) => {
+    setSearch(null);
+    if (refocusTerminal) termRef.current?.focus();
+  }, []);
+
   const handleContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -717,11 +752,21 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
           }
         />
       </div>
+      {search && termRef.current && (
+        <Suspense fallback={null}>
+          <TerminalSearchBar
+            term={termRef.current}
+            mode={theme.mode}
+            focusRequest={search.seq}
+            onClose={closeSearch}
+          />
+        </Suspense>
+      )}
       {paneNotice && (
         <div
           key={paneNotice.key}
           role="status"
-          className="velox-toast pointer-events-none absolute right-3.5 top-3 max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in"
+          className={`velox-toast pointer-events-none absolute right-3.5 ${search ? "top-12" : "top-3"} max-w-[80%] px-3 py-1.5 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in`}
         >
           {paneNotice.message}
         </div>

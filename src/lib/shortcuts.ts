@@ -19,11 +19,23 @@ const VELOX_CTRL_KEYS = new Set([
   "9",
 ]);
 
+/** Find in terminal. Plain Ctrl+F belongs to Claude Code (agents view find, transcript paging). */
+export const FIND_IN_TERMINAL_SHORTCUT = "Ctrl+Alt+F";
+
+/**
+ * Ctrl+Alt+F. Uses `key` (not `code`) so an AltGr layout where AltGr+F types a character
+ * (e.g. "[" on Hungarian) keeps typing it.
+ */
+export function isFindInTerminalShortcut(ev: KeyboardEvent): boolean {
+  return ev.ctrlKey && ev.altKey && !ev.shiftKey && !ev.metaKey && ev.key.toLowerCase() === "f";
+}
+
 /**
  * Returns true when `ev` matches a Velox window-level shortcut that must NOT
  * be forwarded to xterm / PTY. Plain Ctrl+B/M/H/W and Ctrl+. stay with the terminal.
  */
 export function isVeloxGlobalShortcut(ev: KeyboardEvent): boolean {
+  if (isFindInTerminalShortcut(ev)) return true;
   if (!ev.ctrlKey || ev.altKey) return false;
   const key = ev.key.toLowerCase();
   return ev.shiftKey

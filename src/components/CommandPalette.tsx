@@ -16,6 +16,7 @@ import {
   Settings,
   Sparkles,
   Sun,
+  TextSearch,
   Volume2,
   VolumeX,
   ZoomIn,
@@ -27,6 +28,7 @@ import { THEME_OPTIONS } from "../themes/registry";
 import type { ColorMode, ThemePreference } from "../themes/types";
 import { useBackdropClose } from "../lib/useBackdropClose";
 import { AgentIcon } from "./icons/AgentIcons";
+import { FIND_IN_TERMINAL_SHORTCUT } from "../lib/shortcuts";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -56,6 +58,8 @@ export interface CommandPaletteProps {
   onToggleAnimated: () => void;
   onToggleCompletionSound: () => void;
   onClearTerminal: () => void;
+  /** Set only while a live terminal is on screen. */
+  onFindInTerminal?: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
@@ -120,6 +124,7 @@ export function CommandPalette({
   onToggleAnimated,
   onToggleCompletionSound,
   onClearTerminal,
+  onFindInTerminal,
   onZoomIn,
   onZoomOut,
   onZoomReset,
@@ -206,6 +211,19 @@ export function CommandPalette({
         keywords: "wake resume start sleeping session",
         icon: <Play className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: () => onSelectSession(activeSession.id),
+      });
+    }
+
+    if (onFindInTerminal) {
+      out.push({
+        id: "action:find",
+        section: "Actions",
+        label: "Find in terminal",
+        subtitle: "Search the output of the focused terminal",
+        keywords: "find search buscar text output scrollback regex terminal",
+        shortcut: FIND_IN_TERMINAL_SHORTCUT,
+        icon: <TextSearch className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: onFindInTerminal,
       });
     }
 
@@ -420,6 +438,7 @@ export function CommandPalette({
     onToggleAnimated,
     onToggleCompletionSound,
     onClearTerminal,
+    onFindInTerminal,
     onZoomIn,
     onZoomOut,
     onZoomReset,

@@ -34,6 +34,8 @@ const GROUPS = [
   {
     title: "Terminal & Zoom",
     items: [
+      { keys: ["Ctrl", "Alt", "F"], label: "Find in terminal" },
+      { keys: ["Enter", "Shift+Enter"], label: "Next / previous match while finding" },
       { keys: ["Click"], label: "Move cursor inside active prompt text" },
       { keys: ["Select", "Backspace"], label: "Delete selected prompt text in one shot" },
       { keys: ["Select"], label: "Auto-copy text (works in Claude, Agy & TUIs)" },

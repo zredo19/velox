@@ -34,6 +34,8 @@ import {
 import { useUsage } from "./hooks/useUsage";
 import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
+import { isFindInTerminalShortcut } from "./lib/shortcuts";
+import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
   AgentKind,
   LocalMessageEvent,
@@ -622,6 +624,19 @@ export function App() {
     }));
   }, [activeSessionId, selectedRemote]);
 
+  const canFindInTerminal = selectedRemote
+    ? !remoteSessionMissing
+    : Boolean(
+        activeSession &&
+          activeSession.status !== "sleeping" &&
+          activeSession.status !== "exited",
+      );
+
+  const handleFindInTerminal = useCallback(() => {
+    if (selectedRemote) requestTerminalSearch(REMOTE_TERMINAL_SEARCH_ID);
+    else if (activeSessionId) requestTerminalSearch(activeSessionId);
+  }, [activeSessionId, selectedRemote]);
+
   const handleSleepActive = useCallback(() => {
     if (activeSessionId && !selectedRemote) {
       void sleepSession(activeSessionId);
@@ -710,6 +725,16 @@ export function App() {
         !inTerminal &&
         (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement);
 
+      if (
+        !inInput &&
+        isFindInTerminalShortcut(e) &&
+        !document.querySelector('[role="dialog"]')
+      ) {
+        e.preventDefault();
+        handleFindInTerminal();
+        return;
+      }
+
       if (inInput || !e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
       const run = (action: () => void) => {
@@ -765,6 +790,7 @@ export function App() {
     handleZoomIn,
     handleZoomOut,
     handleZoomReset,
+    handleFindInTerminal,
   ]);
 
   const bannerError = error ?? teamError;
@@ -1024,6 +1050,7 @@ export function App() {
             onToggleAnimated={handleToggleAnimated}
             onToggleCompletionSound={handleToggleCompletionSound}
             onClearTerminal={handleClearTerminal}
+            onFindInTerminal={canFindInTerminal ? handleFindInTerminal : undefined}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onZoomReset={handleZoomReset}
