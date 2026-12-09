@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
+import { createMockSessionGraph } from "./sessionGraphMock.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
@@ -8,6 +9,7 @@ import type {
   LocalMessageEvent,
   McpGatewaySnapshot,
   PtyOutputEvent,
+  SessionGraphSnapshot,
   SessionRecord,
   SessionSpawnFailedEvent,
   SessionUpdatedEvent,
@@ -278,6 +280,8 @@ function createDevMockApi() {
       shared: false,
     },
   ];
+
+  const sessionGraph = createMockSessionGraph(() => sessions);
 
   let mcp: McpGatewaySnapshot = {
     mode: "embedded",
@@ -758,7 +762,12 @@ function createDevMockApi() {
     onTeamPtySnapshot: async (): Promise<UnlistenFn> => () => {},
     onTeamPtyResize: async (): Promise<UnlistenFn> => () => {},
     onTeamSessionGone: async (): Promise<UnlistenFn> => () => {},
-    onTeamLocalMessage: async (): Promise<UnlistenFn> => () => {},
+    onTeamLocalMessage: sessionGraph.onTeamLocalMessage,
+    getSessionGraph: sessionGraph.getSessionGraph,
+    setSessionLeader: sessionGraph.setSessionLeader,
+    resetSessionLeader: sessionGraph.resetSessionLeader,
+    clearSessionGraphHistory: sessionGraph.clearSessionGraphHistory,
+    onSessionGraphUpdated: sessionGraph.onSessionGraphUpdated,
     onSessionUpdated: async (): Promise<UnlistenFn> => () => {},
     onSessionSpawnFailed: async (): Promise<UnlistenFn> => () => {},
     onTelemetryUpdated: async (): Promise<UnlistenFn> => () => {},
@@ -858,6 +867,18 @@ const tauriApi = {
     invoke<TaskTicket>("respond_team_task", { requestId, accept }),
   generateTeamToken: () => invoke<string>("generate_team_token"),
 
+  // Session graph (leader / vassals)
+  getSessionGraph: () => invoke<SessionGraphSnapshot>("get_session_graph"),
+  /** Pins `leaderId` as the session's leader; `null` pins "no leader". Rejects cycles. */
+  setSessionLeader: (sessionId: string, leaderId: string | null) =>
+    invoke<SessionGraphSnapshot>("set_session_leader", { sessionId, leaderId }),
+  /** Drops the pinned choice: the leader is inferred from message traffic again. */
+  resetSessionLeader: (sessionId: string) =>
+    invoke<SessionGraphSnapshot>("reset_session_leader", { sessionId }),
+  /** Forgets recorded message traffic (links + recent); pinned leaders stay. */
+  clearSessionGraphHistory: () =>
+    invoke<SessionGraphSnapshot>("clear_session_graph_history"),
+
   // Usage meters
   /** `force` refreshes now (the backend allows it at most every 30 s). */
   getUsage: (force = false) => invoke<UsageSnapshot>("get_usage", { force }),
@@ -893,6 +914,8 @@ const tauriApi = {
     listen<TeamSessionGoneEvent>("team-session-gone", (e) => cb(e.payload)),
   onTeamLocalMessage: (cb: (ev: LocalMessageEvent) => void): Promise<UnlistenFn> =>
     listen<LocalMessageEvent>("team-local-message", (e) => cb(e.payload)),
+  onSessionGraphUpdated: (cb: (ev: SessionGraphSnapshot) => void): Promise<UnlistenFn> =>
+    listen<SessionGraphSnapshot>("session-graph-updated", (e) => cb(e.payload)),
   onSessionUpdated: (
     cb: (ev: SessionUpdatedEvent) => void,
   ): Promise<UnlistenFn> =>

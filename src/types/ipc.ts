@@ -382,3 +382,55 @@ export interface LocalMessageEvent {
   /** True when delivered automatically from a remote peer under mutual "Control total". */
   isRemote?: boolean;
 }
+
+/* ---- Session graph (leader / vassal hierarchy between local sessions) ------------------ */
+
+/** How a session's leader was decided: set by a person/agent, or inferred from message traffic. */
+export type LeaderSource = "explicit" | "inferred";
+
+/** One local session's place in the hierarchy. */
+export interface SessionGraphNode {
+  sessionId: string;
+  /** Effective leader (explicit wins over inferred); null = top level. */
+  leaderId: string | null;
+  /** null when `leaderId` is null. */
+  leaderSource: LeaderSource | null;
+  /** True when someone pinned "no leader" for this session (inference is off for it). */
+  independent: boolean;
+}
+
+/** Aggregated direct-message traffic from one local session to another (directional). */
+export interface SessionGraphLink {
+  fromSessionId: string;
+  toSessionId: string;
+  delivered: number;
+  failed: number;
+  /** RFC 3339. */
+  firstAt: string;
+  /** RFC 3339. */
+  lastAt: string;
+  lastPreview: string;
+}
+
+/** One recorded message (terminal states only). */
+export interface SessionGraphMessage {
+  id: string;
+  fromSessionId: string;
+  toSessionId: string;
+  status: "delivered" | "failed";
+  preview: string;
+  /** RFC 3339. */
+  at: string;
+}
+
+/** `get_session_graph` result and `session-graph-updated` event payload. */
+export interface SessionGraphSnapshot {
+  /** Every local session the backend knows about (live, sleeping or exited). */
+  nodes: SessionGraphNode[];
+  /** Only links whose two ends are in `nodes`. */
+  links: SessionGraphLink[];
+  /** Newest first, at most 100. */
+  recent: SessionGraphMessage[];
+  /** RFC 3339. */
+  updatedAt: string;
+}
