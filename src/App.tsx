@@ -552,11 +552,11 @@ export function App() {
   const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const handleCloseThemes = useCallback(() => setThemesOpen(false), []);
   const handleClearSelectedRemote = useCallback(() => setSelectedRemote(null), []);
+  // Opening the graph leaves any remote terminal; selecting a remote target closes the graph,
+  // so the remote is already null whenever the graph is open.
   const handleToggleGraph = useCallback(() => {
-    setGraphOpen((v) => {
-      if (!v) setSelectedRemote(null);
-      return !v;
-    });
+    setSelectedRemote(null);
+    setGraphOpen((v) => !v);
   }, []);
   const handleCloseGraph = useCallback(() => setGraphOpen(false), []);
   const handleSelectRemoteTarget = useCallback((target: SelectedRemoteTarget | null) => {
