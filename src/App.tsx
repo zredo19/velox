@@ -37,6 +37,7 @@ import {
   unlockCompletionSound,
 } from "./lib/completionSound";
 import { useUsage } from "./hooks/useUsage";
+import { useAttentionNotifications } from "./hooks/useAttentionNotifications";
 import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import type {
@@ -240,6 +241,17 @@ export function App() {
   const selectedRemoteRef = useRef<SelectedRemoteTarget | null>(selectedRemote);
   selectedRemoteRef.current = selectedRemote;
 
+  const notifyAttention = useAttentionNotifications({
+    sessions,
+    activeSessionId,
+    remoteSelected: selectedRemote !== null,
+    enabled: config?.notifications ?? true,
+    onOpenSession: (id) => {
+      setSelectedRemote(null);
+      void selectSession(id);
+    },
+  });
+
   useEffect(() => unlockCompletionSound(), []);
 
   // Clear a tab's green "finished" indicator as soon as the user views it.
@@ -300,6 +312,7 @@ export function App() {
 
     if (next === "working") {
       workingSinceRef.current[id] = Date.now();
+      notifyAttention(id, prev, next, 0);
       setCompletedSessions((map) => {
         if (!map[id]) return map;
         const copy = { ...map };
@@ -310,6 +323,7 @@ export function App() {
       const startedAt = workingSinceRef.current[id];
       delete workingSinceRef.current[id];
       const workedMs = startedAt != null ? Date.now() - startedAt : 0;
+      notifyAttention(id, prev, next, workedMs);
       if (
         completionSoundEnabledRef.current &&
         shouldPlayCompletionSound(prev, next, workedMs)
@@ -336,7 +350,7 @@ export function App() {
 
     activityRef.current[id] = next;
     setActivity((map) => (map[id] === next ? map : { ...map, [id]: next }));
-  }, []);
+  }, [notifyAttention]);
 
   const selectedPeerObj = selectedRemote
     ? (team?.peers.find((p) => p.name === selectedRemote.peer) ?? null)

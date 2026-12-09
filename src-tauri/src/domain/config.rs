@@ -56,6 +56,11 @@ pub struct VeloxConfig {
     #[serde(default = "default_true")]
     pub completion_sound: bool,
 
+    /// Native Windows notification + taskbar flash when an agent needs input or finishes a turn
+    /// while Velox is unfocused or the session is not on screen.
+    #[serde(default = "default_true")]
+    pub notifications: bool,
+
     /// Recently used project directories for quick selection in the "+" launcher.
     #[serde(default)]
     pub recent_dirs: Vec<String>,
@@ -321,6 +326,7 @@ impl Default for VeloxConfig {
             font_size: default_font_size(),
             animated_backgrounds: true,
             completion_sound: true,
+            notifications: true,
             recent_dirs: vec![default_cwd()],
             workspaces: Vec::new(),
             usage: UsageConfig::default(),
@@ -541,6 +547,26 @@ mod tests {
         assert_eq!(reloaded.usage, cfg.usage);
         assert_eq!(reloaded.workspaces, cfg.workspaces);
         assert_eq!(reloaded.team.peers, cfg.team.peers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notifications_default_on_for_legacy_configs_and_round_trip_off() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-notify-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\ncompletionSound = false\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert!(legacy.notifications);
+        assert!(!legacy.completion_sound);
+
+        let cfg = VeloxConfig {
+            notifications: false,
+            ..VeloxConfig::default()
+        };
+        cfg.save_to(&path).unwrap();
+        assert!(!VeloxConfig::load_or_default_from(&path).notifications);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
   LocalMessageEvent,
   McpGatewaySnapshot,
   PtyOutputEvent,
-  ScrollbackSnapshot,
   SessionRecord,
   SessionSpawnFailedEvent,
   SessionUpdatedEvent,
@@ -43,8 +43,12 @@ function isTauriRuntime(): boolean {
 /* ---- Multiplexed PTY output dispatcher --------------------------------------------------
  * Instead of attaching one global Tauri `pty-output` listener per open TerminalPane (O(N)
  * fan-out on every chunk), share a single IPC listener and route in O(1) by sessionId.
+ *
+ * Live output stays a base64 JSON event on purpose: on WebView2, a binary Tauri Channel sends
+ * every message of 1 KiB or more through its own fetch round trip, which measured 1.5-10x
+ * slower than this event for the 1-32 KiB chunks agents usually emit (see REPORTE-C.md).
  */
-type PtyListener = (ev: PtyOutputEvent) => void;
+type PtyListener = (chunk: PtyChunk) => void;
 const ptySubscribers = new Map<string, Set<PtyListener>>();
 let sharedPtyUnlisten: UnlistenFn | null = null;
 let sharedPtyInitPromise: Promise<void> | null = null;
@@ -55,7 +59,12 @@ async function ensureSharedPtyListener(): Promise<void> {
     sharedPtyInitPromise = listen<PtyOutputEvent>("pty-output", (e) => {
       const listeners = ptySubscribers.get(e.payload.sessionId);
       if (!listeners) return;
-      for (const cb of listeners) cb(e.payload);
+      const chunk: PtyChunk = {
+        generation: e.payload.generation,
+        endOffset: e.payload.endOffset,
+        data: decodeBase64ToBytes(e.payload.dataB64),
+      };
+      for (const cb of listeners) cb(chunk);
     })
       .then((unlisten) => {
         if (ptySubscribers.size === 0) {
@@ -159,6 +168,7 @@ function createDevMockApi() {
     fontSize: 13,
     animatedBackgrounds: true,
     completionSound: true,
+    notifications: true,
     recentDirs: [
       "C:\\Users\\dev\\Projects\\velox",
       "C:\\Users\\dev\\Projects\\api-gateway",
@@ -448,25 +458,16 @@ function createDevMockApi() {
       ptyStreams.set(sessionId, state);
       const listeners = ptySubscribers.get(sessionId);
       if (listeners) {
-        const ev: PtyOutputEvent = {
-          sessionId,
-          dataB64: encodeBytesToBase64(bytes),
-          generation: state.gen,
-          endOffset: state.offset,
-        };
-        for (const cb of listeners) cb(ev);
+        const chunk: PtyChunk = { generation: state.gen, endOffset: state.offset, data: bytes };
+        for (const cb of listeners) cb(chunk);
       }
     },
     resizePty: async () => {},
-    getScrollback: async (sessionId: string): Promise<ScrollbackSnapshot> => {
+    getScrollback: async (sessionId: string): Promise<PtyChunk> => {
       const session = sessions.find((s) => s.id === sessionId);
       const bytes = encoder.encode(session ? makeBanner(session) : "");
       ptyStreams.set(sessionId, { gen: 1, offset: bytes.length });
-      return {
-        dataB64: encodeBytesToBase64(bytes),
-        generation: 1,
-        endOffset: bytes.length,
-      };
+      return { generation: 1, endOffset: bytes.length, data: bytes };
     },
     pasteImage: async () => "[image-pasted.png]",
     pasteFiles: async (_sessionId: string, paths: string[]) => paths.join(" "),
@@ -694,8 +695,9 @@ const tauriApi = {
     invoke<void>("write_pty", { sessionId, data }),
   resizePty: (sessionId: string, cols: number, rows: number) =>
     invoke<void>("resize_pty", { sessionId, cols, rows }),
-  getScrollback: (sessionId: string) =>
-    invoke<ScrollbackSnapshot>("get_scrollback", { sessionId }),
+  /** Scrollback snapshot, sent by the backend as one raw binary frame (see ptyFrame.ts). */
+  getScrollback: async (sessionId: string): Promise<PtyChunk> =>
+    decodePtyFrame(await invoke<ArrayBuffer>("get_scrollback", { sessionId })),
 
   // Paste & drop: both resolve to the text that should be pasted into the terminal
   pasteImage: (sessionId: string, extension: string, dataB64: string) =>

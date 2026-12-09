@@ -41,6 +41,7 @@ export interface SessionRecord {
   shared: boolean;
 }
 
+/** `pty-output` event (wire format). `veloxApi.subscribePtyOutput` hands panes a decoded `PtyChunk`. */
 export interface PtyOutputEvent {
   sessionId: string;
   dataB64: string;
@@ -50,11 +51,8 @@ export interface PtyOutputEvent {
   endOffset: number;
 }
 
-export interface ScrollbackSnapshot {
-  dataB64: string;
-  generation: number;
-  endOffset: number;
-}
+/** The scrollback snapshot travels as a raw binary frame: see `src/lib/ptyFrame.ts`. */
+export type { PtyChunk } from "../lib/ptyFrame.ts";
 
 export interface SessionUpdatedEvent {
   session: SessionRecord;
@@ -124,6 +122,8 @@ export interface VeloxConfig {
   fontSize: number;
   animatedBackgrounds: boolean;
   completionSound: boolean;
+  /** Native notification + taskbar flash when an agent needs input or finishes (default on). */
+  notifications: boolean;
   recentDirs: string[];
   workspaces: WorkspaceConfig[];
   usage: UsageConfig;
