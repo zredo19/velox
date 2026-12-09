@@ -1,6 +1,8 @@
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{McpBackendStatus, McpGatewayMode, McpGatewaySnapshot};
-use crate::mcp::backend::{load_schema_cache_from_disk, DiskSchemaCache, StdioMcpBackend};
+use crate::mcp::backend::{
+    default_schema_cache_path, load_schema_cache_from_disk, DiskSchemaCache, StdioMcpBackend,
+};
 use crate::mcp::config::load_backends_config;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -49,7 +51,8 @@ fn build_backends_map(
     if file.backends.is_empty() {
         return BTreeMap::new();
     }
-    let disk_cache: DiskSchemaCache = load_schema_cache_from_disk();
+    let cache_path = default_schema_cache_path();
+    let disk_cache: DiskSchemaCache = load_schema_cache_from_disk(Some(&cache_path));
     file.backends
         .into_iter()
         .map(|(name, cfg)| {
@@ -57,6 +60,7 @@ fn build_backends_map(
                 name.clone(),
                 cfg,
                 &disk_cache,
+                Some(cache_path.clone()),
             ));
             (name, backend)
         })
@@ -311,13 +315,17 @@ async fn mcp_rpc_route(
         );
     };
 
+    let req_id = body.get("id").cloned().unwrap_or(Value::Null);
     match backend.handle_jsonrpc(body).await {
         Ok(Some(response)) => (StatusCode::OK, Json(response)),
         Ok(None) => (StatusCode::ACCEPTED, Json(json!({ "ok": true }))),
+        // A JSON-RPC error tied to the request id fails only that call on the client; an HTTP
+        // 5xx would look like a broken transport for the whole server.
         Err(err) => (
-            StatusCode::BAD_GATEWAY,
+            StatusCode::OK,
             Json(json!({
                 "jsonrpc": "2.0",
+                "id": req_id,
                 "error": { "code": -32000, "message": err.to_string() }
             })),
         ),
