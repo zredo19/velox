@@ -2,6 +2,7 @@ import { memo } from "react";
 import type { RemoteSessionInfo, TeamSnapshot } from "../../types/ipc";
 import { AgentIcon } from "../icons/AgentIcons";
 import { getSessionStatusDotClass } from "./taskStyles";
+import { useT } from "../../i18n";
 
 export interface SelectedRemoteTarget {
   peer: string;
@@ -21,13 +22,14 @@ export const TeamSidebarSection = memo(function TeamSidebarSection({
   onSelectRemote,
   onOpenSettings,
 }: TeamSidebarSectionProps) {
+  const t = useT();
   if (!team?.enabled) return null;
 
   if (team.peers.length === 0) {
     return (
       <div className="pt-2.5 mt-2 border-t border-[var(--velox-border-subtle)]">
         <div className="px-2 pb-1 text-[11px] text-[var(--velox-ink-muted)]">
-          Team
+          {t("teamSidebar.title")}
         </div>
         {onOpenSettings ? (
           <button
@@ -35,11 +37,11 @@ export const TeamSidebarSection = memo(function TeamSidebarSection({
             onClick={onOpenSettings}
             className="w-full px-2 py-1 text-left text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
           >
-            Add a teammate in Settings
+            {t("teamSidebar.addHint")}
           </button>
         ) : (
           <div className="px-2 py-1 text-[11.5px] text-[var(--velox-ink-muted)]">
-            Add a teammate in Settings
+            {t("teamSidebar.addHint")}
           </div>
         )}
       </div>
@@ -70,10 +72,10 @@ export const TeamSidebarSection = memo(function TeamSidebarSection({
                 </span>
                 {peer.fullControlActive && (
                   <span
-                    title="Control total mutuo activo"
+                    title={t("team.fullControl.mutual")}
                     className="shrink-0 px-1 py-0 rounded bg-amber-500/18 border border-amber-500/35 text-[9.5px] font-medium text-[var(--velox-warning-text)]"
                   >
-                    control
+                    {t("teamSidebar.controlBadge")}
                   </span>
                 )}
               </div>
@@ -87,11 +89,11 @@ export const TeamSidebarSection = memo(function TeamSidebarSection({
                 title={peer.lastError ?? undefined}
                 className="px-2.5 py-1.5 text-[11.5px] text-[var(--velox-ink-muted)]"
               >
-                Offline
+                {t("teamSidebar.offline")}
               </div>
             ) : peer.sessions.length === 0 ? (
               <div className="px-2.5 py-1 text-[11.5px] text-[var(--velox-ink-faint)]">
-                No shared sessions
+                {t("teamSidebar.noShared")}
               </div>
             ) : (
               <div className="space-y-1">

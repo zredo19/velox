@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Loader2, Terminal, X } from "lucide-react";
 import { getErrorMessage } from "../../lib/errors";
 import type { TaskTicket } from "../../types/ipc";
+import { useT } from "../../i18n";
 
 export interface TaskInboxProps {
   pendingIncoming: TaskTicket[];
@@ -14,6 +15,7 @@ export const TaskInbox = memo(function TaskInbox({
   pendingIncoming,
   onRespond,
 }: TaskInboxProps) {
+  const t = useT();
   const [pendingAction, setPendingAction] = useState<
     Record<string, "accept" | "reject">
   >({});
@@ -98,7 +100,7 @@ export const TaskInbox = memo(function TaskInbox({
         });
       }
     } catch (err) {
-      const msg = getErrorMessage(err, "Could not submit response");
+      const msg = getErrorMessage(err, t("tasks.err.respond"));
       setPendingAction((prev) => {
         const next = { ...prev };
         delete next[requestId];
@@ -115,7 +117,7 @@ export const TaskInbox = memo(function TaskInbox({
     >
       {extraCount > 0 && (
         <div className="self-end pointer-events-auto px-2.5 py-1 rounded-full bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] text-[11px] font-mono tabular-nums text-[var(--velox-ink-secondary)] shadow-[var(--velox-shadow-toast)]">
-          +{extraCount} more
+          {t("tasks.more", { count: extraCount })}
         </div>
       )}
 
@@ -124,7 +126,7 @@ export const TaskInbox = memo(function TaskInbox({
         const busy = activeAction !== undefined;
         const cardError = errors[task.requestId];
         const isPulsing = Boolean(pulsingIds[task.requestId]);
-        const sender = task.peer ?? "This PC";
+        const sender = task.peer ?? t("tasks.thisPc");
         const target = task.sessionTitle ?? task.sessionId;
 
         return (
@@ -165,7 +167,7 @@ export const TaskInbox = memo(function TaskInbox({
               </div>
 
               <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-[var(--velox-warning-text)] border border-amber-500/28">
-                Task request
+                {t("tasks.request")}
               </span>
             </div>
 
@@ -193,7 +195,7 @@ export const TaskInbox = memo(function TaskInbox({
                 ) : (
                   <X className="w-3.5 h-3.5" />
                 )}
-                <span>Reject</span>
+                <span>{t("tasks.reject")}</span>
               </button>
 
               <button
@@ -207,7 +209,7 @@ export const TaskInbox = memo(function TaskInbox({
                 ) : (
                   <Check className="w-3.5 h-3.5" />
                 )}
-                <span>Accept</span>
+                <span>{t("tasks.accept")}</span>
               </button>
             </div>
           </div>
