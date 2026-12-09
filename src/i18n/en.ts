@@ -292,6 +292,38 @@ export const en = {
   "themes.descLight.opencode": "Gallery stone paper with architectural grid",
   "themes.desc.default": "Clean minimalist dark with no wallpaper",
   "themes.descLight.default": "Calm slate parchment with no wallpaper",
+
+  // == Lane D keys ==
+
+  // Shared stdio MCP servers (MCP drawer)
+  "mcpShare.title": "Detected stdio MCP servers",
+  "mcpShare.hint": "Each agent session starts its own copy of these servers. Share one to run a single copy through the Velox gateway.",
+  "mcpShare.refresh": "Look for servers again",
+  "mcpShare.loading": "Looking for MCP servers…",
+  "mcpShare.empty": "No stdio MCP servers in the Claude Code configs.",
+  "mcpShare.savings": "Sharing could free about {memory}",
+  "mcpShare.profileDefault": "default",
+  "mcpShare.badge.shared": "Shared",
+  "mcpShare.runningOne": "1 copy running · {memory}",
+  "mcpShare.runningMany": "{count} copies running · {memory}",
+  "mcpShare.notRunning": "Not running now",
+  "mcpShare.sharedRunning": "One shared copy · {memory}",
+  "mcpShare.sharedSleeping": "Shared · asleep until a session uses it",
+  "mcpShare.share": "Share",
+  "mcpShare.restore": "Restore",
+  "mcpShare.share.tooltip": "Share via the Velox gateway",
+  "mcpShare.restore.tooltip": "Put the original entry back",
+  "mcpShare.confirm.share": "Velox will back up {file}, add {name} to the gateway and point this entry at it.",
+  "mcpShare.confirm.restore": "Velox will put the original {name} entry back in {file}.",
+  "mcpShare.confirm.shareButton": "Share now",
+  "mcpShare.confirm.restoreButton": "Restore now",
+  "mcpShare.cancel": "Cancel",
+  "mcpShare.done.shared": "{name} now runs once, in the gateway.",
+  "mcpShare.done.restored": "{name} is back to one copy per session.",
+  "mcpShare.restartNote": "Restart agent sessions, or sleep and wake them, for the change to take effect.",
+  "mcpShare.stateNote": "Servers that keep state per client (a persistent REPL, a logged-in browser) may behave differently when shared.",
+  "mcpShare.err.load": "Could not read the agent configs: {error}",
+  "mcpShare.err.action": "Could not update {name}: {error}",
 } as const;
 
 export type MessageKey = keyof typeof en;
