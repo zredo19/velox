@@ -17,6 +17,7 @@ const GROUPS = [
       { keys: ["Ctrl", "Shift", "M"], label: "Lazy MCP Gateway drawer" },
       { keys: ["Ctrl", "Shift", "T"], label: "Themes & wallpapers gallery" },
       { keys: ["Ctrl", "Shift", "L"], label: "Toggle light / dark mode" },
+      { keys: ["Ctrl", "Shift", "F"], label: "Play / pause flow music" },
       { keys: ["Ctrl", ","], label: "Open settings" },
       { keys: ["Ctrl", "/"], label: "Keyboard shortcuts" },
     ],

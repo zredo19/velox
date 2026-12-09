@@ -32,6 +32,7 @@ import {
   unlockCompletionSound,
 } from "./lib/completionSound";
 import { useUsage } from "./hooks/useUsage";
+import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import type {
   AgentKind,
@@ -680,6 +681,11 @@ export function App() {
     [config, recentDirs, updateConfig, refreshUsage, showToast],
   );
 
+  useEffect(
+    () => onFocusComplete(() => showToast("Sesión de flow terminada · tómate un respiro ☕", 6000)),
+    [showToast],
+  );
+
   const handleTogglePeerFullControl = useCallback(
     async (peerName: string, enabled: boolean) => {
       const saved = await veloxApi.setPeerFullControl(peerName, enabled);
@@ -718,6 +724,7 @@ export function App() {
         else if (key === "p") run(() => setPaletteOpen((v) => !v));
         else if (key === "t") run(() => setThemesOpen((v) => !v));
         else if (key === "l") run(handleToggleColorMode);
+        else if (key === "f") run(toggleFlowMusic);
         else if (key === "h" && activeSessionId && !selectedRemote) run(handleSleepActive);
         return;
       }
@@ -1010,6 +1017,8 @@ export function App() {
             onOpenSettings={handleOpenSettings}
             onOpenShortcuts={handleOpenShortcuts}
             onOpenUsage={handleOpenUsage}
+            onToggleMusic={toggleFlowMusic}
+            onToggleFocus={toggleFocus}
             onSleepActive={handleSleepActive}
             onSleepIdle={handleSleepIdleSessions}
             onToggleAnimated={handleToggleAnimated}
