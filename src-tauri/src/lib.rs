@@ -78,6 +78,8 @@ pub fn run() {
             commands::sessions::write_pty,
             commands::sessions::resize_pty,
             commands::sessions::get_scrollback,
+            commands::sessions::subscribe_pty_output,
+            commands::sessions::unsubscribe_pty_output,
             commands::paste::paste_image,
             commands::paste::paste_files,
             commands::agents::list_agent_presets,
@@ -101,6 +103,14 @@ pub fn run() {
             commands::usage::get_usage,
             commands::usage::test_usage_command,
         ])
+        .on_page_load(|webview, payload| {
+            // A reloaded page lost its JS channel callbacks: stop streaming PTY output to them.
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                if let Some(state) = webview.try_state::<AppState>() {
+                    state.sessions.drop_output_for_webview(webview.label());
+                }
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             let setup_state = state.clone();

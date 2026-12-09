@@ -1,7 +1,9 @@
 use crate::domain::error::VeloxResult;
 use crate::domain::session::SessionRecord;
 use crate::AppState;
-use tauri::{AppHandle, State};
+use std::sync::Arc;
+use tauri::ipc::{Channel, InvokeResponseBody, Response};
+use tauri::{AppHandle, State, Webview};
 
 // Lifecycle commands are `async` so Tauri runs them on its worker pool instead of the main
 // thread: a slow disk write or process spawn there froze the whole window.
@@ -138,10 +140,33 @@ pub fn resize_pty(
     state.sessions.resize_pty(&session_id, cols, rows)
 }
 
+/// Scrollback snapshot as one binary frame: `generation` u64 LE, `end_offset` u64 LE, raw bytes.
 #[tauri::command(async)]
-pub fn get_scrollback(
+pub fn get_scrollback(state: State<'_, AppState>, session_id: String) -> Response {
+    Response::new(state.sessions.get_scrollback_frame(&session_id))
+}
+
+/// Streams live PTY output of a session to `on_output` as binary frames (see `get_scrollback`).
+/// Returns the subscription id to pass to `unsubscribe_pty_output`.
+#[tauri::command]
+pub fn subscribe_pty_output(
+    webview: Webview,
     state: State<'_, AppState>,
     session_id: String,
-) -> VeloxResult<crate::domain::session::ScrollbackSnapshot> {
-    Ok(state.sessions.get_scrollback_snapshot(&session_id))
+    on_output: Channel<InvokeResponseBody>,
+) -> u64 {
+    state
+        .sessions
+        .subscribe_output(&session_id, webview.label(), Arc::new(on_output))
+}
+
+#[tauri::command]
+pub fn unsubscribe_pty_output(
+    state: State<'_, AppState>,
+    session_id: String,
+    subscription_id: u64,
+) -> bool {
+    state
+        .sessions
+        .unsubscribe_output(&session_id, subscription_id)
 }

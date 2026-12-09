@@ -41,20 +41,8 @@ export interface SessionRecord {
   shared: boolean;
 }
 
-export interface PtyOutputEvent {
-  sessionId: string;
-  dataB64: string;
-  /** PTY spawn generation; changes when the session is respawned. */
-  generation: number;
-  /** Byte offset just past this chunk in the PTY stream. */
-  endOffset: number;
-}
-
-export interface ScrollbackSnapshot {
-  dataB64: string;
-  generation: number;
-  endOffset: number;
-}
+/** Live PTY output and scrollback travel as binary frames: see `src/lib/ptyFrame.ts`. */
+export type { PtyChunk } from "../lib/ptyFrame.ts";
 
 export interface SessionUpdatedEvent {
   session: SessionRecord;

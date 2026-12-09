@@ -1,12 +1,11 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
   LocalMessageEvent,
   McpGatewaySnapshot,
-  PtyOutputEvent,
-  ScrollbackSnapshot,
   SessionRecord,
   SessionSpawnFailedEvent,
   SessionUpdatedEvent,
@@ -40,49 +39,13 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-/* ---- Multiplexed PTY output dispatcher --------------------------------------------------
- * Instead of attaching one global Tauri `pty-output` listener per open TerminalPane (O(N)
- * fan-out on every chunk), share a single IPC listener and route in O(1) by sessionId.
- */
-type PtyListener = (ev: PtyOutputEvent) => void;
-const ptySubscribers = new Map<string, Set<PtyListener>>();
-let sharedPtyUnlisten: UnlistenFn | null = null;
-let sharedPtyInitPromise: Promise<void> | null = null;
-
-async function ensureSharedPtyListener(): Promise<void> {
-  if (sharedPtyUnlisten) return;
-  if (!sharedPtyInitPromise) {
-    sharedPtyInitPromise = listen<PtyOutputEvent>("pty-output", (e) => {
-      const listeners = ptySubscribers.get(e.payload.sessionId);
-      if (!listeners) return;
-      for (const cb of listeners) cb(e.payload);
-    })
-      .then((unlisten) => {
-        if (ptySubscribers.size === 0) {
-          unlisten();
-        } else {
-          sharedPtyUnlisten = unlisten;
-        }
-      })
-      .finally(() => {
-        sharedPtyInitPromise = null;
-      });
-  }
-  await sharedPtyInitPromise;
-}
-
-function teardownSharedPtyListenerIfEmpty(): void {
-  if (ptySubscribers.size === 0 && sharedPtyUnlisten) {
-    const fn = sharedPtyUnlisten;
-    sharedPtyUnlisten = null;
-    fn();
-  }
-}
+type PtyListener = (chunk: PtyChunk) => void;
 
 /* ---- Dev-only browser preview mock (tree-shaken in production builds) ------------------- */
 function createDevMockApi() {
   const now = new Date().toISOString();
   const encoder = new TextEncoder();
+  const ptySubscribers = new Map<string, Set<PtyListener>>();
 
   const presets: AgentPreset[] = [
     {
@@ -444,25 +407,16 @@ function createDevMockApi() {
       ptyStreams.set(sessionId, state);
       const listeners = ptySubscribers.get(sessionId);
       if (listeners) {
-        const ev: PtyOutputEvent = {
-          sessionId,
-          dataB64: encodeBytesToBase64(bytes),
-          generation: state.gen,
-          endOffset: state.offset,
-        };
-        for (const cb of listeners) cb(ev);
+        const chunk: PtyChunk = { generation: state.gen, endOffset: state.offset, data: bytes };
+        for (const cb of listeners) cb(chunk);
       }
     },
     resizePty: async () => {},
-    getScrollback: async (sessionId: string): Promise<ScrollbackSnapshot> => {
+    getScrollback: async (sessionId: string): Promise<PtyChunk> => {
       const session = sessions.find((s) => s.id === sessionId);
       const bytes = encoder.encode(session ? makeBanner(session) : "");
       ptyStreams.set(sessionId, { gen: 1, offset: bytes.length });
-      return {
-        dataB64: encodeBytesToBase64(bytes),
-        generation: 1,
-        endOffset: bytes.length,
-      };
+      return { generation: 1, endOffset: bytes.length, data: bytes };
     },
     pasteImage: async () => "[image-pasted.png]",
     pasteFiles: async (_sessionId: string, paths: string[]) => paths.join(" "),
@@ -690,8 +644,9 @@ const tauriApi = {
     invoke<void>("write_pty", { sessionId, data }),
   resizePty: (sessionId: string, cols: number, rows: number) =>
     invoke<void>("resize_pty", { sessionId, cols, rows }),
-  getScrollback: (sessionId: string) =>
-    invoke<ScrollbackSnapshot>("get_scrollback", { sessionId }),
+  /** Scrollback snapshot, sent by the backend as one raw binary frame (see ptyFrame.ts). */
+  getScrollback: async (sessionId: string): Promise<PtyChunk> =>
+    decodePtyFrame(await invoke<ArrayBuffer>("get_scrollback", { sessionId })),
 
   // Paste & drop: both resolve to the text that should be pasted into the terminal
   pasteImage: (sessionId: string, extension: string, dataB64: string) =>
@@ -749,18 +704,24 @@ const tauriApi = {
     invoke<UsageCommandTest>("test_usage_command", { command }),
 
   // Events
+  /**
+   * Live PTY output of one session over its own IPC channel, as raw binary frames (no base64,
+   * no JSON). Frames arrive in order; the callback is registered before the backend starts
+   * sending, so subscribing first and hydrating the scrollback afterwards loses nothing.
+   */
   subscribePtyOutput: async (sessionId: string, cb: PtyListener): Promise<UnlistenFn> => {
-    let set = ptySubscribers.get(sessionId);
-    if (!set) {
-      set = new Set();
-      ptySubscribers.set(sessionId, set);
-    }
-    set.add(cb);
-    await ensureSharedPtyListener();
+    let active = true;
+    const channel = new Channel<ArrayBuffer>((frame) => {
+      if (active) cb(decodePtyFrame(frame));
+    });
+    const subscriptionId = await invoke<number>("subscribe_pty_output", {
+      sessionId,
+      onOutput: channel,
+    });
     return () => {
-      set?.delete(cb);
-      if (set?.size === 0) ptySubscribers.delete(sessionId);
-      teardownSharedPtyListenerIfEmpty();
+      if (!active) return;
+      active = false;
+      void invoke<boolean>("unsubscribe_pty_output", { sessionId, subscriptionId }).catch(() => {});
     };
   },
   onTeamUpdated: (cb: (ev: TeamSnapshot) => void): Promise<UnlistenFn> =>

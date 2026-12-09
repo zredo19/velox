@@ -4,8 +4,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import type { WebglAddon } from "@xterm/addon-webgl";
-import { concatBytes, decodeBase64ToBytes, veloxApi } from "../lib/tauri";
-import type { PtyOutputEvent, SessionRecord } from "../types/ipc";
+import { concatBytes, veloxApi } from "../lib/tauri";
+import { takeUnwritten, type PtyChunk, type StreamCursor } from "../lib/ptyFrame";
+import type { SessionRecord } from "../types/ipc";
 import type { AgentTheme } from "../themes/types";
 import { useAgentActivity, type ReportActivity } from "../lib/useAgentActivity";
 import { useTerminalPaste } from "../lib/useTerminalPaste";
@@ -435,9 +436,8 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     // offset. Active panes coalesce streaming bursts within one animation frame; hidden panes
     // coalesce into ~250ms batches (with a memory cap) and flush synchronously on tab switch.
     let hydrated = false;
-    let streamGen = -1;
-    let writtenEnd = 0;
-    const pending: PtyOutputEvent[] = [];
+    const cursor: StreamCursor = { generation: -1, writtenEnd: 0 };
+    const pending: PtyChunk[] = [];
     const writeQueue: Uint8Array[] = [];
     let queuedBytes = 0;
     let flushRaf = 0;
@@ -506,27 +506,17 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       }
     };
 
-    const writeChunk = (ev: PtyOutputEvent) => {
-      if (ev.generation < streamGen) return; // late chunk from a previous, killed PTY
-      if (ev.generation !== streamGen) {
-        // The PTY was respawned under this session id: a new stream starts at offset 0.
-        streamGen = ev.generation;
-        writtenEnd = 0;
-      }
-      if (ev.endOffset <= writtenEnd) return; // already contained in the scrollback snapshot
-      let bytes = decodeBase64ToBytes(ev.dataB64);
-      const start = ev.endOffset - bytes.length;
-      if (start < writtenEnd) bytes = bytes.subarray(writtenEnd - start);
-      writtenEnd = ev.endOffset;
-      enqueueBytes(bytes);
+    const writeChunk = (chunk: PtyChunk) => {
+      const bytes = takeUnwritten(cursor, chunk);
+      if (bytes) enqueueBytes(bytes);
     };
 
     void (async () => {
       try {
-        const unlisten = await veloxApi.subscribePtyOutput(session.id, (ev) => {
+        const unlisten = await veloxApi.subscribePtyOutput(session.id, (chunk) => {
           if (disposed) return;
-          if (hydrated) writeChunk(ev);
-          else pending.push(ev);
+          if (hydrated) writeChunk(chunk);
+          else pending.push(chunk);
         });
         if (disposed) {
           unlisten();
@@ -540,10 +530,10 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       try {
         const snap = await veloxApi.getScrollback(session.id);
         if (!disposed && snap) {
-          streamGen = snap.generation;
-          writtenEnd = snap.endOffset;
-          if (snap.dataB64) {
-            term.write(decodeBase64ToBytes(snap.dataB64), () => {
+          cursor.generation = snap.generation;
+          cursor.writtenEnd = snap.endOffset;
+          if (snap.data.length > 0) {
+            term.write(snap.data, () => {
               if (!disposed) fitIfVisible();
             });
           }
