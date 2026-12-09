@@ -11,6 +11,11 @@ export const es: Record<MessageKey, string> = {
   "common.remove": "Eliminar",
   "common.name": "Nombre",
 
+  // Language
+  "language.title": "Idioma",
+  "language.hint": "Auto usa el idioma de Windows",
+  "language.auto": "Auto",
+
   // Relative time
   "time.resetDone": "ya reiniciado",
   "time.inMin": "en {n} min",

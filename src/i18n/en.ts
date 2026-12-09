@@ -13,6 +13,11 @@ export const en = {
   "common.remove": "Remove",
   "common.name": "Name",
 
+  // Language
+  "language.title": "Language",
+  "language.hint": "Auto follows your Windows language",
+  "language.auto": "Auto",
+
   // Relative time
   "time.resetDone": "already reset",
   "time.inMin": "in {n} min",
