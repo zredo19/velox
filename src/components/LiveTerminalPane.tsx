@@ -31,6 +31,7 @@ import {
 import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
 import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
+import { t } from "../i18n";
 import { onTerminalSearchRequest } from "../lib/terminalSearch";
 
 const TerminalSearchBar = lazy(() => import("./TerminalSearchBar"));
@@ -332,7 +333,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
         if (selection) {
           ev.preventDefault();
           void copyTextToClipboard(selection).then((ok) => {
-            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection));
+            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection, t));
           });
         }
         return false;
@@ -349,7 +350,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
         if (selection) {
           ev.preventDefault();
           void copyTextToClipboard(selection).then((ok) => {
-            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection));
+            if (!disposed && ok) showCopyNotice(formatCopiedNotice(selection, t));
           });
           term.clearSelection();
           return false;
@@ -439,6 +440,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       container,
       showCopyNotice,
       {
+        translate: t,
         onSingleClick: (coords) => {
           const seq = ++promptEditSeqRef.current;
           const targetBufY = term.buffer.active.viewportY + coords.row;
@@ -723,7 +725,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       const selection = term.getSelection();
       if (selection) {
         void copyTextToClipboard(selection).then((ok) => {
-          if (ok) showCopyNotice(formatCopiedNotice(selection));
+          if (ok) showCopyNotice(formatCopiedNotice(selection, t));
         });
         term.clearSelection();
       } else {

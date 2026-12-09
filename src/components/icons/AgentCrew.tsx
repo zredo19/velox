@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef } from "react";
+import { useT } from "../../i18n";
 import type { AgentKind } from "../../types/ipc";
 
 /**
@@ -220,6 +221,7 @@ export const AgentCrew = memo(function AgentCrew({
 }: {
   onCritterClick?: (kind: AgentKind) => void;
 }) {
+  const t = useT();
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -261,14 +263,14 @@ export const AgentCrew = memo(function AgentCrew({
     <div
       ref={rootRef}
       className="velox-crew relative flex items-end justify-around px-5 pt-2.5 pb-2"
-      aria-label="Agents"
+      aria-label={t("sidebar.agents")}
     >
       {CREW.map((critter) => (
         <button
           key={critter.name}
           type="button"
-          title={onCritterClick ? `Launch ${critter.name}` : critter.name}
-          aria-label={onCritterClick ? `Launch ${critter.name}` : critter.name}
+          title={onCritterClick ? t("launcher.launch", { agent: critter.name }) : critter.name}
+          aria-label={onCritterClick ? t("launcher.launch", { agent: critter.name }) : critter.name}
           className="velox-crew-critter bg-transparent border-0 p-0 focus:outline-none"
           onClick={(e) => {
             triggerCritterAct(e.currentTarget, "hop");

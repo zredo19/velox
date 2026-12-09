@@ -40,6 +40,7 @@ import {
 import { useUsage } from "./hooks/useUsage";
 import { useAttentionNotifications } from "./hooks/useAttentionNotifications";
 import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
+import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
@@ -99,6 +100,7 @@ interface ToastState {
 }
 
 export function App() {
+  const t = useT();
   const {
     sessions,
     presets,
@@ -220,14 +222,14 @@ export function App() {
         return;
       }
       closeArmedRef.current = { id, at: Date.now() };
-      const title = sessionsLatestRef.current.find((s) => s.id === id)?.title ?? "This session";
+      const title = sessionsLatestRef.current.find((s) => s.id === id)?.title ?? t("app.thisSession");
       showToast(
         state === "blocked"
-          ? `${title} is waiting for you · closing stops the agent`
-          : `${title} is still working · closing stops the agent`,
+          ? t("app.toast.closeBlocked", { title })
+          : t("app.toast.closeWorking", { title }),
         RESTART_TOAST_MS,
         {
-          label: "Close anyway",
+          label: t("app.toast.closeAnyway"),
           run: () => {
             closeArmedRef.current = null;
             void closeSession(id);
@@ -235,7 +237,7 @@ export function App() {
         },
       );
     },
-    [closeSession, showToast],
+    [closeSession, showToast, t],
   );
   const workingSinceRef = useRef<Record<string, number>>({});
   const completionSoundEnabledRef = useRef(true);
@@ -407,8 +409,8 @@ export function App() {
   );
 
   const handleNothingToSplit = useCallback(
-    () => showToast("Open another session to use the split view", 2600),
-    [showToast],
+    () => showToast(t("app.toast.nothingToSplit"), 2600),
+    [showToast, t],
   );
   const {
     layout: splitLayout,
@@ -483,7 +485,7 @@ export function App() {
         (w) => normalizeWorkspacePath(w.path) === normalized,
       );
       if (existing) {
-        showToast(`Workspace already added · ${existing.name}`);
+        showToast(t("app.toast.workspaceExists", { name: existing.name }));
         return;
       }
       const name = getFolderBasename(picked);
@@ -493,11 +495,11 @@ export function App() {
         { id, name, path: picked },
       ];
       await updateConfig({ ...config, recentDirs, workspaces: nextWorkspaces });
-      showToast(`Workspace added · ${name}`);
+      showToast(t("app.toast.workspaceAdded", { name }));
     } catch {
-      showToast("Failed to add workspace folder");
+      showToast(t("app.toast.workspaceAddFailed"));
     }
-  }, [config, defaultCwd, recentDirs, workspaces, updateConfig, showToast]);
+  }, [config, defaultCwd, recentDirs, workspaces, updateConfig, showToast, t]);
 
   const handleRemoveWorkspace = useCallback(
     (id: string) => {
@@ -506,10 +508,10 @@ export function App() {
       if (!target) return;
       const nextWorkspaces = workspaces.filter((w) => w.id !== id);
       void updateConfig({ ...config, recentDirs, workspaces: nextWorkspaces }).then(() => {
-        showToast(`Workspace removed · ${target.name}`);
+        showToast(t("app.toast.workspaceRemoved", { name: target.name }));
       });
     },
-    [config, recentDirs, workspaces, updateConfig, showToast],
+    [config, recentDirs, workspaces, updateConfig, showToast, t],
   );
 
   const handleRenameWorkspace = useCallback(
@@ -548,14 +550,16 @@ export function App() {
     (pref: ThemePreference) => {
       setThemePreference(pref);
       saveThemePreference(pref);
-      const meta = THEME_OPTIONS.find((t) => t.id === pref);
+      const meta = THEME_OPTIONS.find((item) => item.id === pref);
       const label =
-        colorMode === "light"
-          ? (meta?.lightLabel ?? meta?.label ?? pref)
-          : (meta?.label ?? pref);
-      showToast(`Theme · ${label}`);
+        pref === "auto"
+          ? t("themes.label.auto")
+          : colorMode === "light"
+            ? (meta?.lightLabel ?? meta?.label ?? pref)
+            : (meta?.label ?? pref);
+      showToast(t("app.toast.theme", { name: label }));
     },
-    [colorMode, showToast],
+    [colorMode, showToast, t],
   );
 
   const handleChangeColorMode = useCallback(
@@ -563,21 +567,21 @@ export function App() {
       setColorMode((prev) => {
         if (prev === next) return prev;
         saveColorMode(next);
-        showToast(next === "light" ? "Light mode enabled" : "Dark mode enabled");
+        showToast(next === "light" ? t("app.toast.lightMode") : t("app.toast.darkMode"));
         return next;
       });
     },
-    [showToast],
+    [showToast, t],
   );
 
   const handleToggleColorMode = useCallback(() => {
     setColorMode((prev) => {
       const next: ColorMode = prev === "dark" ? "light" : "dark";
       saveColorMode(next);
-      showToast(next === "light" ? "Light mode enabled" : "Dark mode enabled");
+      showToast(next === "light" ? t("app.toast.lightMode") : t("app.toast.darkMode"));
       return next;
     });
-  }, [showToast]);
+  }, [showToast, t]);
 
   const handleLaunch = useCallback(
     (presetId: string, cwd: string, title?: string) => {
@@ -606,19 +610,19 @@ export function App() {
           const isAsleep = updated.status === "sleeping" || updated.status === "exited";
           const effective = updated.activeAgent ?? updated.agentKind;
           if (isAsleep) {
-            showToast(`Moved to ${workspace.name}`, 2400);
+            showToast(t("app.toast.movedTo", { name: workspace.name }), 2400);
           } else if (effective === "shell") {
-            showToast(`Moved to ${workspace.name} · folder switched`, 2600);
+            showToast(t("app.toast.movedToSwitched", { name: workspace.name }), 2600);
           } else {
-            showToast(`Moved to ${workspace.name} · agent still runs in the old folder`, RESTART_TOAST_MS, {
-              label: "Restart here",
+            showToast(t("app.toast.movedToOldFolder", { name: workspace.name }), RESTART_TOAST_MS, {
+              label: t("app.toast.restartHere"),
               run: () => restartSession(updated.id),
             });
           }
         })
         .catch(() => {});
     },
-    [moveSessionCwd, showToast, restartSession],
+    [moveSessionCwd, showToast, restartSession, t],
   );
 
   const canMoveToOther = useMemo(
@@ -635,20 +639,20 @@ export function App() {
           const isAsleep = updated.status === "sleeping" || updated.status === "exited";
           const effective = updated.activeAgent ?? updated.agentKind;
           if (isAsleep) {
-            showToast(`Moved to Other (${folderLabel})`, 2400);
+            showToast(t("app.toast.movedToOther", { folder: folderLabel }), 2400);
           } else if (effective === "shell") {
-            showToast(`Moved to Other (${folderLabel}) · folder switched`, 2600);
+            showToast(t("app.toast.movedToOtherSwitched", { folder: folderLabel }), 2600);
           } else {
             showToast(
-              `Moved to Other (${folderLabel}) · agent still runs in the old folder`,
+              t("app.toast.movedToOtherOldFolder", { folder: folderLabel }),
               RESTART_TOAST_MS,
-              { label: "Restart here", run: () => restartSession(updated.id) },
+              { label: t("app.toast.restartHere"), run: () => restartSession(updated.id) },
             );
           }
         })
         .catch(() => {});
     },
-    [defaultCwd, moveSessionCwd, showToast, restartSession],
+    [defaultCwd, moveSessionCwd, showToast, restartSession, t],
   );
 
   const handleDuplicateSession = useCallback(
@@ -656,24 +660,24 @@ export function App() {
       setSelectedRemote(null);
       // createSession numbers the copy ("api #2", "api #3"…) instead of stacking "(2) (2)".
       void createSession(session.presetId, session.cwd, session.title);
-      showToast(`Duplicated ${session.title}`);
+      showToast(t("app.toast.duplicated", { title: session.title }));
     },
-    [createSession, showToast],
+    [createSession, showToast, t],
   );
 
   const handleCopyPath = useCallback(
     (path: string) => {
       void navigator.clipboard
         .writeText(path)
-        .then(() => showToast("Folder path copied"))
+        .then(() => showToast(t("app.toast.pathCopied")))
         .catch(() => {});
     },
-    [showToast],
+    [showToast, t],
   );
 
   const handleSleepIdleSessions = useCallback(() => {
-    void sleepIdleSessions().then(() => showToast("Idle sessions hibernated"));
-  }, [sleepIdleSessions, showToast]);
+    void sleepIdleSessions().then(() => showToast(t("app.toast.idleHibernated")));
+  }, [sleepIdleSessions, showToast, t]);
 
   const handleQuickLaunch = useCallback(
     (presetId: string) => {
@@ -695,13 +699,13 @@ export function App() {
       if (!config) return;
       const clamped = Math.max(10, Math.min(20, nextSize));
       if (clamped === config.fontSize) {
-        showToast(`Font size · ${clamped}px`);
+        showToast(t("app.toast.fontSize", { size: clamped }));
         return;
       }
       void updateConfig({ ...config, recentDirs, fontSize: clamped });
-      showToast(`Font size · ${clamped}px`);
+      showToast(t("app.toast.fontSize", { size: clamped }));
     },
-    [config, recentDirs, updateConfig, showToast],
+    [config, recentDirs, updateConfig, showToast, t],
   );
 
   const handleZoomIn = useCallback(
@@ -721,16 +725,16 @@ export function App() {
     if (!config) return;
     const next = !config.animatedBackgrounds;
     void updateConfig({ ...config, recentDirs, animatedBackgrounds: next });
-    showToast(next ? "Animated backgrounds enabled" : "Animated backgrounds disabled");
-  }, [config, recentDirs, updateConfig, showToast]);
+    showToast(next ? t("app.toast.animatedOn") : t("app.toast.animatedOff"));
+  }, [config, recentDirs, updateConfig, showToast, t]);
 
   const handleSetCompletionSound = useCallback(
     async (enabled: boolean) => {
       if (!config) return;
       await updateConfig({ ...config, recentDirs, completionSound: enabled });
-      showToast(enabled ? "Velox sound enabled" : "Velox sound muted");
+      showToast(enabled ? t("app.toast.soundOn") : t("app.toast.soundOff"));
     },
-    [config, recentDirs, updateConfig, showToast],
+    [config, recentDirs, updateConfig, showToast, t],
   );
 
   const handleToggleCompletionSound = useCallback(() => {
@@ -762,9 +766,9 @@ export function App() {
   const handleSleepActive = useCallback(() => {
     if (activeSessionId && !selectedRemote) {
       void sleepSession(activeSessionId);
-      showToast("Session hibernated · 0 MB RAM");
+      showToast(t("app.toast.hibernated"));
     }
-  }, [activeSessionId, selectedRemote, sleepSession, showToast]);
+  }, [activeSessionId, selectedRemote, sleepSession, showToast, t]);
 
   const handleSelectLocalSession = useCallback(
     (id: string) => {
@@ -821,14 +825,14 @@ export function App() {
       if (!config) return;
       await updateConfig({ ...config, recentDirs, usage });
       void refreshUsage();
-      showToast("Medidores de uso guardados");
+      showToast(t("usage.saved"));
     },
-    [config, recentDirs, updateConfig, refreshUsage, showToast],
+    [config, recentDirs, updateConfig, refreshUsage, showToast, t],
   );
 
   useEffect(
-    () => onFocusComplete(() => showToast("Sesión de flow terminada · tómate un respiro ☕", 6000)),
-    [showToast],
+    () => onFocusComplete(() => showToast(t("flow.focusDone"), 6000)),
+    [showToast, t],
   );
 
   const handleTogglePeerFullControl = useCallback(
@@ -838,12 +842,12 @@ export function App() {
       void refreshTeam();
       showToast(
         enabled
-          ? `Control total solicitado con ${peerName}`
-          : `Control total desactivado con ${peerName}`,
+          ? t("app.toast.fullControlRequested", { peer: peerName })
+          : t("app.toast.fullControlDisabled", { peer: peerName }),
         3000,
       );
     },
-    [applyLoadedConfig, refreshTeam, showToast],
+    [applyLoadedConfig, refreshTeam, showToast, t],
   );
   // Global keyboard shortcuts
   useEffect(() => {
@@ -979,7 +983,7 @@ export function App() {
               clearError();
               clearTeamError();
             }}
-            aria-label="Dismiss error"
+            aria-label={t("app.dismissError")}
             className="shrink-0 p-0.5 rounded hover:bg-rose-500/20 text-[var(--velox-danger-text)] transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
@@ -1038,7 +1042,7 @@ export function App() {
           {loading ? (
             <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 text-[13px] text-[var(--velox-ink-muted)]">
               <div className="w-5 h-5 rounded-full border-2 border-[var(--velox-accent)]/30 border-t-[var(--velox-accent)] animate-spin" />
-              <span>Loading workspace…</span>
+              <span>{t("app.loading")}</span>
             </div>
           ) : (
             <>
@@ -1078,18 +1082,17 @@ export function App() {
                   <div className="relative z-10 h-full w-full bg-[var(--velox-canvas)] flex items-center justify-center p-6">
                     <div className="w-full max-w-[360px] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border)] p-6 text-center shadow-[var(--velox-shadow-popover)] space-y-3">
                       <div className="text-[14px] font-medium text-[var(--velox-ink)]">
-                        Session no longer shared
+                        {t("app.remoteMissing.title")}
                       </div>
                       <p className="text-[12px] text-[var(--velox-ink-muted)]">
-                        This remote session is no longer available from{" "}
-                        {selectedRemote.peer}.
+                        {t("app.remoteMissing.body", { peer: selectedRemote.peer })}
                       </p>
                       <button
                         type="button"
                         onClick={() => setSelectedRemote(null)}
                         className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 text-[var(--velox-accent-fg)] text-[12px] font-semibold cursor-pointer"
                       >
-                        Go back
+                        {t("app.remoteMissing.back")}
                       </button>
                     </div>
                   </div>
