@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::mcp::builtin::BuiltinMcp;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -24,6 +24,8 @@ const BYTES_PER_MB: f64 = 1_048_576.0;
 
 struct GatewayInner {
     backends_path: PathBuf,
+    /// Persisted schema cache; `None` keeps it in memory only (tests).
+    schema_cache_path: Option<PathBuf>,
     port: u16,
     mode: RwLock<McpGatewayMode>,
     last_error: RwLock<Option<String>>,
@@ -43,7 +45,8 @@ pub struct McpGatewayManager {
 }
 
 fn build_backends_map(
-    backends_path: &PathBuf,
+    backends_path: &Path,
+    schema_cache_path: Option<&Path>,
 ) -> BTreeMap<String, Arc<StdioMcpBackend>> {
     let Ok(file) = load_backends_config(backends_path) else {
         return BTreeMap::new();
@@ -51,8 +54,7 @@ fn build_backends_map(
     if file.backends.is_empty() {
         return BTreeMap::new();
     }
-    let cache_path = default_schema_cache_path();
-    let disk_cache: DiskSchemaCache = load_schema_cache_from_disk(Some(&cache_path));
+    let disk_cache: DiskSchemaCache = load_schema_cache_from_disk(schema_cache_path);
     file.backends
         .into_iter()
         .map(|(name, cfg)| {
@@ -60,7 +62,7 @@ fn build_backends_map(
                 name.clone(),
                 cfg,
                 &disk_cache,
-                Some(cache_path.clone()),
+                schema_cache_path.map(Path::to_path_buf),
             ));
             (name, backend)
         })
@@ -69,11 +71,22 @@ fn build_backends_map(
 
 impl McpGatewayManager {
     pub fn new(backends_path: PathBuf, port: u16) -> Self {
-        let initial_map = build_backends_map(&backends_path);
+        Self::with_schema_cache_path(backends_path, port, Some(default_schema_cache_path()))
+    }
+
+    /// Like `new`, with an explicit schema cache file (`None`: memory only). Tests use this so
+    /// they never touch the real `%APPDATA%\velox\mcp-schema-cache.json`.
+    pub fn with_schema_cache_path(
+        backends_path: PathBuf,
+        port: u16,
+        schema_cache_path: Option<PathBuf>,
+    ) -> Self {
+        let initial_map = build_backends_map(&backends_path, schema_cache_path.as_deref());
 
         Self {
             inner: Arc::new(GatewayInner {
                 backends_path,
+                schema_cache_path,
                 port,
                 mode: RwLock::new(McpGatewayMode::Disabled),
                 last_error: RwLock::new(None),
@@ -95,7 +108,10 @@ impl McpGatewayManager {
     pub async fn start(&self) -> VeloxResult<McpGatewaySnapshot> {
         // Load backends.json only if not already populated in `new()`
         if self.inner.backends.read().await.is_empty() {
-            let loaded = build_backends_map(&self.inner.backends_path);
+            let loaded = build_backends_map(
+                &self.inner.backends_path,
+                self.inner.schema_cache_path.as_deref(),
+            );
             if !loaded.is_empty() {
                 let mut guard = self.inner.backends.write().await;
                 if guard.is_empty() {
@@ -374,7 +390,7 @@ mod tests {
         )
         .expect("write backends.json");
 
-        let mgr = McpGatewayManager::new(file, 0);
+        let mgr = McpGatewayManager::with_schema_cache_path(file, 0, None);
         let snap = mgr.snapshot().await;
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -383,6 +399,78 @@ mod tests {
         assert_eq!(snap.total_memory_mb, 0.0);
         assert!(!snap.backends[0].running);
         assert_eq!(snap.backends[0].memory_mb, 0.0);
+    }
+
+    /// Minimal line-delimited MCP server: answers every request with its own PID.
+    #[cfg(windows)]
+    const PS_FAKE_SERVER: &str = r#"
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $m = $line | ConvertFrom-Json
+  if ($null -eq $m.id -or $null -eq $m.method) { continue }
+  if ($m.method -eq 'initialize') {
+    $r = @{ jsonrpc = '2.0'; id = $m.id; result = @{ protocolVersion = $m.params.protocolVersion; capabilities = @{}; serverInfo = @{ name = 'ps' } } }
+  } else {
+    $r = @{ jsonrpc = '2.0'; id = $m.id; result = @{ pid = $PID; method = $m.method } }
+  }
+  [Console]::Out.WriteLine(($r | ConvertTo-Json -Compress -Depth 6))
+}
+"#;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn real_stdio_process_is_shared_through_the_http_route_and_killed_on_sleep() {
+        let dir = std::env::temp_dir().join(format!("velox-mcp-real-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let script = dir.join("server.ps1");
+        std::fs::write(&script, PS_FAKE_SERVER).expect("write script");
+        let file = dir.join("backends.json");
+        let backends = json!({ "backends": { "ps": {
+            "command": "powershell",
+            "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+            "idleMs": 60000
+        }}});
+        std::fs::write(&file, backends.to_string()).expect("write backends.json");
+        let mgr = McpGatewayManager::with_schema_cache_path(file, 0, None);
+
+        let call = |client: &str| {
+            let mgr = mgr.clone();
+            let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":client}});
+            async move {
+                mcp_rpc_route(
+                    AxumPath("ps".to_string()),
+                    State(mgr),
+                    HeaderMap::new(),
+                    Json(body),
+                )
+                .await
+            }
+        };
+        let ((s1, Json(r1)), (s2, Json(r2))) = tokio::join!(call("tab-1"), call("tab-2"));
+        assert_eq!(s1, StatusCode::OK, "{r1}");
+        assert_eq!(s2, StatusCode::OK, "{r2}");
+        assert_eq!(r1["id"], json!(1));
+        assert_eq!(r2["id"], json!(1));
+        let pid = r1["result"]["pid"].as_u64().expect("pid from the server");
+        assert_eq!(r2["result"]["pid"].as_u64(), Some(pid), "both tabs hit one process");
+
+        let snap = mgr.snapshot().await;
+        assert_eq!(snap.active_backends, 1);
+        assert_eq!(snap.backends[0].pid, Some(pid as u32));
+
+        mgr.sleep_all().await.expect("sleep all");
+        let mut sys = System::new();
+        let mut gone = false;
+        for _ in 0..40 {
+            sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid as u32)]), true);
+            if sys.process(Pid::from_u32(pid as u32)).is_none() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(gone, "backend process {pid} should be killed by sleep");
+        assert_eq!(mgr.snapshot().await.active_backends, 0);
     }
 
     struct CaptureSessionBuiltin {
@@ -408,7 +496,7 @@ mod tests {
     async fn mcp_rpc_route_forwards_valid_velox_session_header_only() {
         let dir = std::env::temp_dir().join(format!("velox-mcp-hdr-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let mgr = McpGatewayManager::new(dir.join("backends.json"), 0);
+        let mgr = McpGatewayManager::with_schema_cache_path(dir.join("backends.json"), 0, None);
         let builtin = Arc::new(CaptureSessionBuiltin {
             seen: std::sync::Mutex::new(Vec::new()),
         });
