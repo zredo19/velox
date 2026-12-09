@@ -22,43 +22,44 @@ export interface SceneInfo {
 }
 
 export const GENERATIVE_SCENES: SceneInfo[] = [
-  { id: "lofi", name: "Lo-fi", description: "Acordes jazz, bajo y batería suave con vinilo" },
-  { id: "ambient", name: "Ambient", description: "Pads lentos y campanas lejanas" },
-  { id: "rain", name: "Lluvia", description: "Lluvia constante con gotas" },
-  { id: "brown", name: "Ruido marrón", description: "Ruido grave y uniforme para concentrarse" },
+  // Display names and descriptions are translated by id (i18n keys flow.scene.<id>.*).
+  { id: "lofi", name: "Lo-fi", description: "Jazz chords, bass and soft drums with vinyl crackle" },
+  { id: "ambient", name: "Ambient", description: "Slow pads and distant bells" },
+  { id: "rain", name: "Rain", description: "Steady rain with drops" },
+  { id: "brown", name: "Brown noise", description: "Deep, even noise to help you focus" },
 ];
 
-/** Listener-supported, ad-free streams (SomaFM). */
+/** Listener-supported, ad-free streams (SomaFM). Descriptions are translated by id (flow.station.<id>). */
 export const DEFAULT_STATIONS: RadioStation[] = [
   {
     id: "somafm-groovesalad",
     name: "Groove Salad",
     url: "https://ice1.somafm.com/groovesalad-128-mp3",
-    description: "SomaFM · downtempo y chill",
+    description: "SomaFM · downtempo and chill",
   },
   {
     id: "somafm-dronezone",
     name: "Drone Zone",
     url: "https://ice1.somafm.com/dronezone-128-mp3",
-    description: "SomaFM · ambient atmosférico",
+    description: "SomaFM · atmospheric ambient",
   },
   {
     id: "somafm-defcon",
     name: "DEF CON Radio",
     url: "https://ice1.somafm.com/defcon-128-mp3",
-    description: "SomaFM · electrónica para hackear",
+    description: "SomaFM · electronica for hacking",
   },
   {
     id: "somafm-fluid",
     name: "Fluid",
     url: "https://ice1.somafm.com/fluid-128-mp3",
-    description: "SomaFM · hip-hop instrumental",
+    description: "SomaFM · instrumental hip-hop",
   },
   {
     id: "somafm-deepspaceone",
     name: "Deep Space One",
     url: "https://ice1.somafm.com/deepspaceone-128-mp3",
-    description: "SomaFM · ambient espacial",
+    description: "SomaFM · space ambient",
   },
 ];
 
