@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod graph;
 pub mod mcp;
 pub mod paste;
 pub mod sessions;

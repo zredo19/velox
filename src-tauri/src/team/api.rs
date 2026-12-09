@@ -125,6 +125,7 @@ pub const EVT_TEAM_PTY_SNAPSHOT: &str = "team-pty-snapshot"; // TeamPtySnapshotE
 pub const EVT_TEAM_PTY_RESIZE: &str = "team-pty-resize"; // TeamPtyResizeEvent
 pub const EVT_TEAM_SESSION_GONE: &str = "team-session-gone"; // TeamSessionGoneEvent
 pub const EVT_TEAM_LOCAL_MESSAGE: &str = "team-local-message"; // LocalMessageEvent
+pub const EVT_SESSION_GRAPH_UPDATED: &str = "session-graph-updated"; // SessionGraphSnapshot
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -323,4 +324,38 @@ pub trait TeamApi: Send + Sync {
         &self,
         req: SendLocalMessageRequest,
     ) -> BoxFuture<'_, VeloxResult<LocalMessageReceipt>>;
+
+    /// Current session leader/vassal hierarchy and direct-message traffic snapshot.
+    fn session_graph(&self) -> crate::team::graph::SessionGraphSnapshot {
+        crate::team::graph::SessionGraphSnapshot::empty()
+    }
+
+    /// Pins `leader_id` as the leader of `session_id` (`None` pins independent / no leader).
+    fn set_session_leader(
+        &self,
+        _session_id: &str,
+        _leader_id: Option<&str>,
+    ) -> VeloxResult<crate::team::graph::SessionGraphSnapshot> {
+        Err(crate::domain::error::VeloxError::InvalidInput(
+            "Session graph is not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Clears a pinned leader choice so the session's leader is inferred from traffic again.
+    fn reset_session_leader(
+        &self,
+        _session_id: &str,
+    ) -> VeloxResult<crate::team::graph::SessionGraphSnapshot> {
+        Err(crate::domain::error::VeloxError::InvalidInput(
+            "Session graph is not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Map of known local session IDs to their titles (includes exited sessions when backed by `TeamHub`).
+    fn local_session_titles(&self) -> std::collections::HashMap<String, String> {
+        self.all_local_sessions()
+            .into_iter()
+            .map(|s| (s.info.id, s.info.title))
+            .collect()
+    }
 }
