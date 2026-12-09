@@ -41,7 +41,17 @@ export interface SessionRecord {
   shared: boolean;
 }
 
-/** Live PTY output and scrollback travel as binary frames: see `src/lib/ptyFrame.ts`. */
+/** `pty-output` event (wire format). `veloxApi.subscribePtyOutput` hands panes a decoded `PtyChunk`. */
+export interface PtyOutputEvent {
+  sessionId: string;
+  dataB64: string;
+  /** PTY spawn generation; changes when the session is respawned. */
+  generation: number;
+  /** Byte offset just past this chunk in the PTY stream. */
+  endOffset: number;
+}
+
+/** The scrollback snapshot travels as a raw binary frame: see `src/lib/ptyFrame.ts`. */
 export type { PtyChunk } from "../lib/ptyFrame.ts";
 
 export interface SessionUpdatedEvent {

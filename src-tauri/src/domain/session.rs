@@ -84,6 +84,18 @@ impl SessionRecord {
     }
 }
 
+/// Streamed PTY output chunk emitted via Tauri event `"pty-output"`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyOutputEvent {
+    pub session_id: String,
+    pub data_b64: String,
+    /// PTY spawn generation (changes when a session is respawned).
+    pub generation: u64,
+    /// Stream offset just past this chunk.
+    pub end_offset: u64,
+}
+
 /// Session state update emitted via Tauri event `"session-updated"`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

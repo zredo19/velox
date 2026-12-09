@@ -5,7 +5,7 @@ use crate::domain::agent::{
 };
 use crate::domain::config::VeloxConfig;
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::domain::session::{SessionRecord, SessionStatus, SessionUpdatedEvent};
+use crate::domain::session::{PtyOutputEvent, SessionRecord, SessionStatus, SessionUpdatedEvent};
 use crate::pty::manager::{ExitCallback, OutputCallback, PtyManager, StreamPos};
 use crate::session::bootstrap::velox_cli_bin_dir;
 use crate::session::detector::{
@@ -19,8 +19,10 @@ use crate::session::links::{
     agent_links_dir, claude_profile_has_velox_hook, ensure_agent_hooks, read_agent_link_from,
     remove_agent_link, AgentLinkRecord,
 };
-use crate::session::output::{encode_frame, FrameSink, PtyOutputChannels};
+use crate::session::frame::encode_frame;
 use crate::session::store::{load_sessions, save_sessions};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -69,8 +71,6 @@ pub struct SessionManager {
     /// `spawn_in_background` thread can never overwrite or kill a newer wake's PTY.
     spawn_tokens: Arc<Mutex<HashMap<String, u64>>>,
     next_spawn_token: AtomicU64,
-    /// Binary IPC channels receiving live PTY output, keyed by session id.
-    output: Arc<PtyOutputChannels>,
 }
 
 impl SessionManager {
@@ -148,23 +148,7 @@ impl SessionManager {
             save_lock: Arc::new(Mutex::new(())),
             spawn_tokens: Arc::new(Mutex::new(HashMap::new())),
             next_spawn_token: AtomicU64::new(1),
-            output: Arc::new(PtyOutputChannels::new()),
         }
-    }
-
-    /// Streams live PTY output of `session_id` to `sink` until unsubscribed. The sink also keeps
-    /// receiving output across sleep/wake respawns (frames carry the new generation).
-    pub fn subscribe_output(&self, session_id: &str, webview: &str, sink: Arc<dyn FrameSink>) -> u64 {
-        self.output.subscribe(session_id, webview, sink)
-    }
-
-    pub fn unsubscribe_output(&self, session_id: &str, subscription_id: u64) -> bool {
-        self.output.unsubscribe(session_id, subscription_id)
-    }
-
-    /// Drops the output channels of a webview whose page is (re)loading.
-    pub fn drop_output_for_webview(&self, webview: &str) {
-        self.output.remove_webview(webview);
     }
 
     /// Registers the Tauri app handle so non-IPC subsystems can wake sleeping sessions.
@@ -418,12 +402,20 @@ impl SessionManager {
         let activity_slot = self.activity_slot(session_id);
         let activity_epoch = self.activity_epoch;
         let tap_out = Arc::clone(&self.tap);
-        let output_out = Arc::clone(&self.output);
         let app_out = app.clone();
 
         let on_output: OutputCallback =
             Arc::new(move |session_id: &str, data: &[u8], pos: StreamPos| {
-                output_out.send(session_id, pos, data);
+                let data_b64 = BASE64.encode(data);
+                let _ = app_out.emit(
+                    "pty-output",
+                    PtyOutputEvent {
+                        session_id: session_id.to_string(),
+                        data_b64,
+                        generation: pos.generation,
+                        end_offset: pos.end_offset,
+                    },
+                );
 
                 if let Some(tap) = tap_out
                     .read()
@@ -1229,7 +1221,6 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         let _ = self.pty.kill(session_id);
-        self.output.remove_session(session_id);
         {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             guard.retain(|s| s.id != session_id);

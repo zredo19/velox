@@ -1,6 +1,6 @@
 /**
- * Binary PTY output frames (live channel chunks and scrollback snapshots).
- * Layout, mirrored by `src-tauri/src/session/output.rs`:
+ * PTY output chunks. The scrollback snapshot arrives as a raw binary frame with this layout,
+ * mirrored by `src-tauri/src/session/frame.rs`:
  *   bytes 0..8   generation  (u64 little-endian)
  *   bytes 8..16  end_offset  (u64 little-endian)
  *   bytes 16..   raw PTY bytes

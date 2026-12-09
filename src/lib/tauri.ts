@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import type {
@@ -6,6 +6,7 @@ import type {
   CreateSessionRequest,
   LocalMessageEvent,
   McpGatewaySnapshot,
+  PtyOutputEvent,
   SessionRecord,
   SessionSpawnFailedEvent,
   SessionUpdatedEvent,
@@ -39,13 +40,58 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+/* ---- Multiplexed PTY output dispatcher --------------------------------------------------
+ * Instead of attaching one global Tauri `pty-output` listener per open TerminalPane (O(N)
+ * fan-out on every chunk), share a single IPC listener and route in O(1) by sessionId.
+ *
+ * Live output stays a base64 JSON event on purpose: on WebView2, a binary Tauri Channel sends
+ * every message of 1 KiB or more through its own fetch round trip, which measured 1.5-10x
+ * slower than this event for the 1-32 KiB chunks agents usually emit (see REPORTE-C.md).
+ */
 type PtyListener = (chunk: PtyChunk) => void;
+const ptySubscribers = new Map<string, Set<PtyListener>>();
+let sharedPtyUnlisten: UnlistenFn | null = null;
+let sharedPtyInitPromise: Promise<void> | null = null;
+
+async function ensureSharedPtyListener(): Promise<void> {
+  if (sharedPtyUnlisten) return;
+  if (!sharedPtyInitPromise) {
+    sharedPtyInitPromise = listen<PtyOutputEvent>("pty-output", (e) => {
+      const listeners = ptySubscribers.get(e.payload.sessionId);
+      if (!listeners) return;
+      const chunk: PtyChunk = {
+        generation: e.payload.generation,
+        endOffset: e.payload.endOffset,
+        data: decodeBase64ToBytes(e.payload.dataB64),
+      };
+      for (const cb of listeners) cb(chunk);
+    })
+      .then((unlisten) => {
+        if (ptySubscribers.size === 0) {
+          unlisten();
+        } else {
+          sharedPtyUnlisten = unlisten;
+        }
+      })
+      .finally(() => {
+        sharedPtyInitPromise = null;
+      });
+  }
+  await sharedPtyInitPromise;
+}
+
+function teardownSharedPtyListenerIfEmpty(): void {
+  if (ptySubscribers.size === 0 && sharedPtyUnlisten) {
+    const fn = sharedPtyUnlisten;
+    sharedPtyUnlisten = null;
+    fn();
+  }
+}
 
 /* ---- Dev-only browser preview mock (tree-shaken in production builds) ------------------- */
 function createDevMockApi() {
   const now = new Date().toISOString();
   const encoder = new TextEncoder();
-  const ptySubscribers = new Map<string, Set<PtyListener>>();
 
   const presets: AgentPreset[] = [
     {
@@ -704,24 +750,18 @@ const tauriApi = {
     invoke<UsageCommandTest>("test_usage_command", { command }),
 
   // Events
-  /**
-   * Live PTY output of one session over its own IPC channel, as raw binary frames (no base64,
-   * no JSON). Frames arrive in order; the callback is registered before the backend starts
-   * sending, so subscribing first and hydrating the scrollback afterwards loses nothing.
-   */
   subscribePtyOutput: async (sessionId: string, cb: PtyListener): Promise<UnlistenFn> => {
-    let active = true;
-    const channel = new Channel<ArrayBuffer>((frame) => {
-      if (active) cb(decodePtyFrame(frame));
-    });
-    const subscriptionId = await invoke<number>("subscribe_pty_output", {
-      sessionId,
-      onOutput: channel,
-    });
+    let set = ptySubscribers.get(sessionId);
+    if (!set) {
+      set = new Set();
+      ptySubscribers.set(sessionId, set);
+    }
+    set.add(cb);
+    await ensureSharedPtyListener();
     return () => {
-      if (!active) return;
-      active = false;
-      void invoke<boolean>("unsubscribe_pty_output", { sessionId, subscriptionId }).catch(() => {});
+      set?.delete(cb);
+      if (set?.size === 0) ptySubscribers.delete(sessionId);
+      teardownSharedPtyListenerIfEmpty();
     };
   },
   onTeamUpdated: (cb: (ev: TeamSnapshot) => void): Promise<UnlistenFn> =>
