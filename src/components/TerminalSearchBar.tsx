@@ -13,6 +13,7 @@ import {
 } from "../lib/terminalSearch";
 import { withoutSelectionCopy } from "../lib/terminalSelectionCopy";
 import { isFindInTerminalShortcut } from "../lib/shortcuts";
+import { useT } from "../i18n";
 import type { ColorMode } from "../themes/types";
 
 export interface TerminalSearchBarProps {
@@ -69,14 +70,14 @@ function readHighlightColors(term: Terminal, mode: ColorMode): SearchHighlightCo
   return buildSearchHighlightColors(accent, background, mode);
 }
 
-function counterLabel(state: SearchCounterState): string {
+function counterLabel(state: SearchCounterState, t: ReturnType<typeof useT>): string {
   switch (state.kind) {
     case "empty":
       return "";
     case "none":
-      return "No results";
+      return t("search.noResults");
     case "invalid":
-      return "Invalid regex";
+      return t("search.invalidRegex");
     case "position":
       return `${state.current}/${state.total}`;
     case "count":
@@ -95,6 +96,7 @@ const iconButtonClass =
   "h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer";
 
 export function TerminalSearchBar({ term, mode, focusRequest, onClose }: TerminalSearchBarProps) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   // Like most editors: a short one-line selection becomes the initial search text.
   const [query, setQuery] = useState(() => {
@@ -167,7 +169,7 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
   }, [query, caseSensitive, regex]);
 
   const counter = getSearchCounterState(query, invalid, results);
-  const label = counterLabel(counter);
+  const label = counterLabel(counter, t);
   const canStep = counter.kind === "position" || counter.kind === "count";
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -193,7 +195,7 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
   return (
     <div
       role="search"
-      aria-label="Find in terminal"
+      aria-label={t("search.aria")}
       className="absolute right-3 top-2.5 z-30 max-w-[calc(100%-24px)] h-8 pl-2.5 pr-1 flex items-center gap-1 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] backdrop-blur-[6px] animate-velox-pop-in"
     >
       <Search className="w-3.5 h-3.5 shrink-0 text-[var(--velox-ink-muted)]" />
@@ -203,8 +205,8 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={handleKeyDown}
-        placeholder="Find"
-        aria-label="Find in terminal"
+        placeholder={t("search.placeholder")}
+        aria-label={t("search.aria")}
         aria-invalid={invalid || undefined}
         spellCheck={false}
         autoComplete="off"
@@ -226,8 +228,8 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
         type="button"
         onClick={() => setCaseSensitive((v) => !v)}
         aria-pressed={caseSensitive}
-        aria-label="Match case"
-        title="Match case (Alt+C)"
+        aria-label={t("search.matchCase.aria")}
+        title={t("search.matchCase.tooltip")}
         className={toggleClass(caseSensitive)}
       >
         <CaseSensitive className="w-3.5 h-3.5" />
@@ -236,8 +238,8 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
         type="button"
         onClick={() => setRegex((v) => !v)}
         aria-pressed={regex}
-        aria-label="Use regular expression"
-        title="Use regular expression (Alt+R)"
+        aria-label={t("search.regex.aria")}
+        title={t("search.regex.tooltip")}
         className={toggleClass(regex)}
       >
         <Regex className="w-3.5 h-3.5" />
@@ -247,8 +249,8 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
         type="button"
         onClick={() => runSearch("previous", false)}
         disabled={!canStep}
-        aria-label="Previous match"
-        title="Previous match (Shift+Enter)"
+        aria-label={t("search.prev.aria")}
+        title={t("search.prev.tooltip")}
         className={iconButtonClass}
       >
         <ChevronUp className="w-3.5 h-3.5" />
@@ -257,8 +259,8 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
         type="button"
         onClick={() => runSearch("next", false)}
         disabled={!canStep}
-        aria-label="Next match"
-        title="Next match (Enter)"
+        aria-label={t("search.next.aria")}
+        title={t("search.next.tooltip")}
         className={iconButtonClass}
       >
         <ChevronDown className="w-3.5 h-3.5" />
@@ -266,8 +268,8 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
       <button
         type="button"
         onClick={() => onClose(true)}
-        aria-label="Close find"
-        title="Close (Esc)"
+        aria-label={t("search.close.aria")}
+        title={t("search.close.tooltip")}
         className={iconButtonClass}
       >
         <X className="w-3.5 h-3.5" />

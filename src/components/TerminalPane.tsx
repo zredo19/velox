@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useRef } from "react";
 import { Folder, Moon, Play, Sparkles } from "lucide-react";
+import { useT } from "../i18n";
 import { getFolderBasename } from "../lib/workspaces";
 import type { SessionRecord } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
@@ -38,6 +39,7 @@ export const TerminalPane = memo(function TerminalPane({
   onActivity,
   onWake,
 }: TerminalPaneProps) {
+  const t = useT();
   const sleepRootRef = useRef<HTMLDivElement | null>(null);
 
   const isAsleep = session.status === "sleeping" || session.status === "exited";
@@ -133,7 +135,7 @@ export const TerminalPane = memo(function TerminalPane({
 
           <div className={`${compact ? "mt-2.5" : "mt-3.5"} inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--velox-elevated)] border border-[var(--velox-border-subtle)] text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-secondary)]`}>
             <Sparkles className="w-3 h-3 text-[var(--velox-accent-soft)]" />
-            <span>Hibernated · 0 MB RAM</span>
+            <span>{t("terminal.hibernated")}</span>
           </div>
 
           <button
@@ -142,13 +144,13 @@ export const TerminalPane = memo(function TerminalPane({
             className={`velox-accent-btn ${compact ? "mt-4 h-9" : "mt-5 h-10"} w-full px-4 rounded-xl bg-[var(--velox-accent)]/18 hover:bg-[var(--velox-accent)]/28 active:scale-[0.985] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/35 hover:border-[var(--velox-accent)]/55 text-[13px] font-medium inline-flex items-center justify-center gap-2 transition-all duration-150 cursor-pointer shadow-[0_8px_24px_-12px_var(--velox-accent)]`}
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            <span>Wake session</span>
+            <span>{t("sidebar.menu.wake")}</span>
           </button>
 
           <p className="mt-3 text-[11.5px] text-[var(--velox-ink-muted)]">
             {session.agentSessionId
-              ? "Resumes previous conversation automatically · Press Enter"
-              : "Press Enter to launch agent in this folder"}
+              ? t("terminal.wakeHint.resume")
+              : t("terminal.wakeHint.launch")}
           </p>
         </div>
       </div>

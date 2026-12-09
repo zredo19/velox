@@ -13,6 +13,7 @@ import {
   type SplitRatio,
 } from "../lib/splitLayout";
 import { registerSessionDropTarget } from "../lib/sessionDrop";
+import { t as translate, useT } from "../i18n";
 import { TerminalPane } from "./TerminalPane";
 import { AgentIcon } from "./icons/AgentIcons";
 
@@ -75,13 +76,13 @@ function cellIndexAt(area: HTMLElement, x: number, y: number): number | null {
 function dropLabel(zone: SplitDropZone, swapping: boolean): string {
   switch (zone.kind) {
     case "right":
-      return "Open to the right";
+      return translate("split.drop.right");
     case "bottom":
-      return "Open below";
+      return translate("split.drop.bottom");
     case "add":
-      return "Add to split view";
+      return translate("split.drop.add");
     case "cell":
-      return swapping ? "Swap panes" : "Replace this pane";
+      return swapping ? translate("split.drop.swap") : translate("split.drop.replace");
   }
 }
 
@@ -94,6 +95,7 @@ const SplitPaneHeader = memo(function SplitPaneHeader({
   focused: boolean;
   onRemove: (id: string) => void;
 }) {
+  const t = useT();
   const kind = session.activeAgent ?? session.agentKind;
   const asleep = session.status === "sleeping" || session.status === "exited";
   return (
@@ -115,15 +117,15 @@ const SplitPaneHeader = memo(function SplitPaneHeader({
       </span>
       {asleep && (
         <span className="shrink-0 text-[10.5px] font-mono text-[var(--velox-ink-muted)]">
-          {session.status === "exited" ? "exited" : "sleeping"}
+          {session.status === "exited" ? t("split.status.exited") : t("split.status.sleeping")}
         </span>
       )}
       <button
         type="button"
         data-split-remove=""
         onClick={() => onRemove(session.id)}
-        aria-label={`Remove ${session.title} from split view`}
-        title="Remove from split view"
+        aria-label={t("split.remove.aria", { title: session.title })}
+        title={t("split.remove.tooltip")}
         className="ml-auto h-5 w-5 shrink-0 flex items-center justify-center rounded text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
       >
         <X className="w-3 h-3" />
@@ -156,6 +158,7 @@ export const SplitView = memo(function SplitView({
   onDropSession,
   onRatioChange,
 }: SplitViewProps) {
+  const t = useT();
   const areaRef = useRef<HTMLDivElement | null>(null);
   const dragRatioRef = useRef<SplitRatio | null>(null);
   const [preview, setPreview] = useState<DropPreview | null>(null);
@@ -388,8 +391,8 @@ export const SplitView = memo(function SplitView({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize split columns"
-          title="Drag to resize · double-click to reset"
+          aria-label={t("split.resizeColumns")}
+          title={t("split.resizeHint")}
           onPointerDown={(e) => startResize("x", e)}
           onDoubleClick={() => resetRatio("x")}
           className="group absolute z-20 w-2.5 -translate-x-1/2 cursor-col-resize touch-none"
@@ -409,8 +412,8 @@ export const SplitView = memo(function SplitView({
         <div
           role="separator"
           aria-orientation="horizontal"
-          aria-label="Resize split rows"
-          title="Drag to resize · double-click to reset"
+          aria-label={t("split.resizeRows")}
+          title={t("split.resizeHint")}
           onPointerDown={(e) => startResize("y", e)}
           onDoubleClick={() => resetRatio("y")}
           className="group absolute z-20 h-2.5 -translate-y-1/2 cursor-row-resize touch-none flex items-center"

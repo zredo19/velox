@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Terminal } from "@xterm/xterm";
+import { t } from "../i18n";
 import { encodeBytesToBase64, veloxApi } from "./tauri";
 
 const NOTICE_MS = 6000;
@@ -24,7 +25,7 @@ export function useTerminalPaste(
   runRef.current = (task) => {
     window.clearTimeout(noticeTimer.current);
     // Only worth showing when it takes a while, e.g. an upload over ssh.
-    noticeTimer.current = window.setTimeout(() => setNotice("Copying image…"), 300);
+    noticeTimer.current = window.setTimeout(() => setNotice(t("terminal.paste.copying")), 300);
     task.then(
       (text) => {
         window.clearTimeout(noticeTimer.current);
@@ -33,7 +34,7 @@ export function useTerminalPaste(
       },
       (error: unknown) => {
         window.clearTimeout(noticeTimer.current);
-        setNotice(`Paste failed: ${String(error)}`);
+        setNotice(t("terminal.paste.failed", { error: String(error) }));
         noticeTimer.current = window.setTimeout(() => setNotice(null), NOTICE_MS);
       },
     );
