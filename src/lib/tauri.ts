@@ -336,7 +336,11 @@ function createDevMockApi() {
             : s.agentKind === "opencode"
               ? "\x1b[38;2;196;181;253m"
               : "\x1b[38;2;148;163;184m";
+    // Claude Code reports its task as the window title ("✳ <summary>"); mimic it so the
+    // sidebar / title bar task labels show up in the browser preview.
+    const osc = s.agentKind === "claude" ? "\x1b]0;✳ Polish the title bar and sidebar\x07" : "";
     return (
+      osc +
       `${color}╭───────────────────────────────────────────────────────────╮\r\n` +
       `│  Velox Preview · ${s.title.padEnd(20)} (${s.agentKind})`.padEnd(60) +
       `│\r\n` +

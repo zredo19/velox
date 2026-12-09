@@ -197,6 +197,41 @@ export function App() {
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
   const activityRef = useRef<Record<string, AgentActivity | null>>({});
+  const sessionsLatestRef = useRef(sessions);
+  sessionsLatestRef.current = sessions;
+  const closeArmedRef = useRef<{ id: string; at: number } | null>(null);
+
+  // Closing kills the agent process. The sidebar's close button sits right next to "sleep",
+  // so a busy agent (working, or waiting on the user) needs a second confirmation: the same
+  // close again within a few seconds (e.g. Ctrl+W twice), or the toast's button.
+  const guardedCloseSession = useCallback(
+    (id: string) => {
+      const state = activityRef.current[id];
+      const busy = state === "working" || state === "blocked";
+      const armed = closeArmedRef.current;
+      if (!busy || (armed && armed.id === id && Date.now() - armed.at < RESTART_TOAST_MS)) {
+        closeArmedRef.current = null;
+        void closeSession(id);
+        return;
+      }
+      closeArmedRef.current = { id, at: Date.now() };
+      const title = sessionsLatestRef.current.find((s) => s.id === id)?.title ?? "This session";
+      showToast(
+        state === "blocked"
+          ? `${title} is waiting for you · closing stops the agent`
+          : `${title} is still working · closing stops the agent`,
+        RESTART_TOAST_MS,
+        {
+          label: "Close anyway",
+          run: () => {
+            closeArmedRef.current = null;
+            void closeSession(id);
+          },
+        },
+      );
+    },
+    [closeSession, showToast],
+  );
   const workingSinceRef = useRef<Record<string, number>>({});
   const completionSoundEnabledRef = useRef(true);
   completionSoundEnabledRef.current = config?.completionSound ?? true;
@@ -782,7 +817,7 @@ export function App() {
       else if (key === "0") run(handleZoomReset);
       // Ctrl+W deletes a word inside the terminal, so it only closes from outside it.
       else if (key === "w" && activeSessionId && !selectedRemote && !inTerminal) {
-        run(() => void closeSession(activeSessionId));
+        run(() => guardedCloseSession(activeSessionId));
       } else if (/^[1-9]$/.test(key)) {
         const target = visibleSessions[Number(key) - 1];
         if (target) {
@@ -802,7 +837,7 @@ export function App() {
     selectedRemote,
     visibleSessions,
     selectSession,
-    closeSession,
+    guardedCloseSession,
     handleSleepActive,
     handleToggleColorMode,
     handleZoomIn,
@@ -887,7 +922,7 @@ export function App() {
             onToggleShare={setShared}
             onWakeSession={handleWakeLocalSession}
             onSleepSession={sleepSession}
-            onCloseSession={closeSession}
+            onCloseSession={guardedCloseSession}
             onRenameSession={renameSession}
             onMoveSessionToWorkspace={handleMoveSessionToWorkspace}
             onMoveSessionToOther={handleMoveSessionToOther}
