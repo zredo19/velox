@@ -77,6 +77,8 @@ export const en = {
   "usage.meters.aria": "Customize usage meters",
   "usage.saved": "Usage meters saved",
 
+  // == Lane B keys (sidebar, palette, shortcuts, terminal panes, app toasts) go below ==
+
   // Agent launcher
   "launcher.title": "Launch agent",
   "launcher.subtitle": "Pick an agent and project folder — press 1–{max} or Enter",
@@ -170,6 +172,8 @@ export const en = {
   "titlebar.window.maximize": "Maximize window",
   "titlebar.window.restore": "Restore window",
   "titlebar.window.close": "Close window",
+
+  // == Lane C keys (settings, MCP drawer, team, notifications, theme names) go below ==
 
   // Themes
   "themes.title": "Themes & wallpapers",

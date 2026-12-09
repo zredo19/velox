@@ -75,6 +75,8 @@ export const es: Record<MessageKey, string> = {
   "usage.meters.aria": "Personalizar medidores de uso",
   "usage.saved": "Medidores de uso guardados",
 
+  // == Lane B keys (sidebar, palette, shortcuts, terminal panes, app toasts) go below ==
+
   // Agent launcher
   "launcher.title": "Lanzar agente",
   "launcher.subtitle": "Elige un agente y la carpeta del proyecto: pulsa 1–{max} o Enter",
@@ -168,6 +170,8 @@ export const es: Record<MessageKey, string> = {
   "titlebar.window.maximize": "Maximizar ventana",
   "titlebar.window.restore": "Restaurar ventana",
   "titlebar.window.close": "Cerrar ventana",
+
+  // == Lane C keys (settings, MCP drawer, team, notifications, theme names) go below ==
 
   // Themes
   "themes.title": "Temas y fondos",
