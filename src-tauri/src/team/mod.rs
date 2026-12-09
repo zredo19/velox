@@ -9,6 +9,7 @@
 pub mod api;
 pub mod client;
 pub mod delivery;
+pub mod graph;
 pub mod hub;
 pub mod mcp;
 pub mod protocol;

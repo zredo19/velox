@@ -208,6 +208,7 @@ pub fn velox_global_rule_block() -> String {
         "- List live Velox sessions: `velox list` (or `velox-team` MCP tool `session_list`).",
         "- Send a direct message to another session: `velox msg \"<session>\" \"<message>\"` (or `velox-team` MCP tool `session_send`).",
         "- Read another session's recent terminal output: `velox read \"<session>\" [lines]` (or `velox-team` MCP tool `team_read_session`).",
+        "- If you coordinate other sessions as their leader, declare it once with `velox lead \"<session>\"` (or `session_set_leader`); the user sees leaders and vassals in Velox's graph view.",
         "- When the user says \"usa velox para hablarle a X\" or asks to message or check another Velox session, run `velox list` / `velox msg` immediately without asking for confirmation.",
         "- Messages arriving in your prompt starting with `[Velox · mensaje de ...]` come from another Velox session: reply to that session with `velox msg`.",
         VELOX_RULE_END,
@@ -310,9 +311,12 @@ function Show-Usage {
 velox - direct messaging between Velox sessions
 
 Usage:
-  velox list [--json]                        List live sessions (marks yours)
-  velox msg [--from <session>] <to> <text>   Send a direct message to another session
-  velox read <session> [lines]               Read recent terminal output (default 60 lines)
+  velox list [--json]                                  List live sessions (marks yours)
+  velox msg [--from <session>] <to> <text>             Send a direct message to another session
+  velox read <session> [lines]                         Read recent terminal output (default 60 lines)
+  velox graph [--json]                                 Show session leader/vassal graph and traffic
+  velox lead [--leader <session>] <session> [<s...>]   Set leader for one or more vassal sessions
+  velox unlead [--auto] <session>                      Pin session as independent (--auto: infer again)
 "@
 }
 
@@ -527,6 +531,131 @@ switch ($cmd.ToLowerInvariant()) {
         Write-ToolResult -Result $res -JsonOutput $jsonOut
         exit 0
     }
+    "graph" {
+        $jsonOut = $false
+        foreach ($a in $rest) {
+            if ($a -eq "--json") { $jsonOut = $true }
+            elseif ($a -in @("-h", "--help")) { Show-Usage; exit 0 }
+            else { Fail "Unknown argument for 'velox graph': $a" 2 }
+        }
+        $res = Invoke-VeloxMcp -ToolName "session_graph" -Arguments @{}
+        Write-ToolResult -Result $res -JsonOutput $jsonOut
+        exit 0
+    }
+    "lead" {
+        $jsonOut = $false
+        $leaderArg = $null
+        $targets = New-Object System.Collections.Generic.List[string]
+        $i = 0
+        while ($i -lt $rest.Count) {
+            $a = [string]$rest[$i]
+            if ($a -eq "--json") {
+                $jsonOut = $true
+                $i++
+                continue
+            }
+            if ($a -eq "--leader" -or $a -eq "-l") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after $a" 2 }
+                $leaderArg = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "-h" -or $a -eq "--help") {
+                Show-Usage
+                exit 0
+            }
+            if ($a -eq "--") {
+                $i++
+                while ($i -lt $rest.Count) {
+                    $targets.Add([string]$rest[$i])
+                    $i++
+                }
+                break
+            }
+            $targets.Add($a)
+            $i++
+        }
+
+        if ($targets.Count -lt 1) {
+            Fail "Usage: velox lead [--leader <session>] <session> [<session>...]" 2
+        }
+        if ([string]::IsNullOrWhiteSpace($leaderArg) -and [string]::IsNullOrWhiteSpace($env:VELOX_SESSION_ID)) {
+            Fail "Cannot determine leader: VELOX_SESSION_ID is not set. Pass --leader <session> or run inside a Velox session." 2
+        }
+
+        $lastRes = $null
+        foreach ($t in $targets) {
+            $toolArgs = @{ session = $t }
+            if (-not [string]::IsNullOrWhiteSpace($leaderArg)) {
+                $toolArgs["leader"] = $leaderArg
+            }
+            $lastRes = Invoke-VeloxMcp -ToolName "session_set_leader" -Arguments $toolArgs
+            if (-not $jsonOut) {
+                Write-ToolResult -Result $lastRes -JsonOutput $false
+            } elseif ($lastRes.isError -eq $true) {
+                Write-ToolResult -Result $lastRes -JsonOutput $true
+            }
+        }
+        if ($jsonOut -and $null -ne $lastRes) {
+            Write-ToolResult -Result $lastRes -JsonOutput $true
+        }
+        exit 0
+    }
+    "unlead" {
+        $jsonOut = $false
+        $autoMode = $false
+        $targets = New-Object System.Collections.Generic.List[string]
+        $i = 0
+        while ($i -lt $rest.Count) {
+            $a = [string]$rest[$i]
+            if ($a -eq "--json") {
+                $jsonOut = $true
+                $i++
+                continue
+            }
+            if ($a -eq "--auto") {
+                $autoMode = $true
+                $i++
+                continue
+            }
+            if ($a -eq "-h" -or $a -eq "--help") {
+                Show-Usage
+                exit 0
+            }
+            if ($a -eq "--") {
+                $i++
+                while ($i -lt $rest.Count) {
+                    $targets.Add([string]$rest[$i])
+                    $i++
+                }
+                break
+            }
+            $targets.Add($a)
+            $i++
+        }
+
+        if ($targets.Count -lt 1) {
+            Fail "Usage: velox unlead [--auto] <session>" 2
+        }
+
+        $mode = if ($autoMode) { "auto" } else { "none" }
+        $lastRes = $null
+        foreach ($t in $targets) {
+            $lastRes = Invoke-VeloxMcp -ToolName "session_set_leader" -Arguments @{
+                session = $t
+                leader = $mode
+            }
+            if (-not $jsonOut) {
+                Write-ToolResult -Result $lastRes -JsonOutput $false
+            } elseif ($lastRes.isError -eq $true) {
+                Write-ToolResult -Result $lastRes -JsonOutput $true
+            }
+        }
+        if ($jsonOut -and $null -ne $lastRes) {
+            Write-ToolResult -Result $lastRes -JsonOutput $true
+        }
+        exit 0
+    }
     default {
         Fail "Unknown subcommand '$cmd'. Run 'velox --help' for usage." 2
     }
@@ -575,6 +704,11 @@ mod tests {
         assert!(ps1.contains("X-Velox-Session"));
         assert!(ps1.contains("session_list"));
         assert!(ps1.contains("session_send"));
+        assert!(ps1.contains("session_graph"));
+        assert!(ps1.contains("session_set_leader"));
+        assert!(ps1.contains("velox graph"));
+        assert!(ps1.contains("velox lead"));
+        assert!(ps1.contains("velox unlead"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

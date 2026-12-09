@@ -102,6 +102,10 @@ pub fn run() {
             commands::team::list_team_tasks,
             commands::team::respond_team_task,
             commands::team::generate_team_token,
+            commands::graph::get_session_graph,
+            commands::graph::set_session_leader,
+            commands::graph::reset_session_leader,
+            commands::graph::clear_session_graph_history,
             commands::usage::get_usage,
             commands::usage::test_usage_command,
         ])

@@ -13,11 +13,12 @@ use crate::session::manager::{SessionManager, SessionTap};
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageEvent, LocalMessageReceipt,
     LocalMessageStatus, LocalSessionInfo, PeerStatus, SendLocalMessageRequest, SendTaskRequest,
-    SessionTarget, TaskDirection, TaskTicket, TeamApi, TeamSnapshot, EVT_TEAM_LOCAL_MESSAGE,
-    EVT_TEAM_TASKS_UPDATED, EVT_TEAM_UPDATED,
+    SessionTarget, TaskDirection, TaskTicket, TeamApi, TeamSnapshot, EVT_SESSION_GRAPH_UPDATED,
+    EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_TASKS_UPDATED, EVT_TEAM_UPDATED,
 };
 use crate::team::client::PeerClient;
 use crate::team::delivery::{build_task_input, CHUNK_DELAY_MS};
+use crate::team::graph::{GraphMessageStatus, SessionGraphSnapshot, SessionGraphStore};
 use crate::team::protocol::{
     RemoteSessionInfo, ServerMsg, TaskState, MAX_READ_LINES, MAX_SNAPSHOT_BYTES,
     MAX_TASK_TEXT_BYTES, MAX_TERMINAL_INPUT_BYTES,
@@ -355,6 +356,7 @@ pub struct TeamHub {
     /// Per-session async mutex serializing multi-chunk `write_prompt_to_pty` writes across the
     /// 150 ms paste-then-Enter delay so concurrent messages never interleave.
     pty_prompt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    graph: SessionGraphStore,
     tick_notify: Notify,
     shutting_down: AtomicBool,
     lifecycle: tokio::sync::Mutex<LifecycleHandles>,
@@ -362,13 +364,27 @@ pub struct TeamHub {
 
 impl TeamHub {
     pub fn new(sessions: Arc<SessionManager>, config: TeamConfig) -> Arc<Self> {
-        Self::new_with_backends(sessions, None, config)
+        Self::new_with_backends_and_graph(sessions, None, config, SessionGraphStore::open_default())
     }
 
     pub fn new_with_backends(
         sessions: Arc<dyn LocalSessions>,
         event_sink: Option<Arc<dyn EventSink>>,
         config: TeamConfig,
+    ) -> Arc<Self> {
+        Self::new_with_backends_and_graph(
+            sessions,
+            event_sink,
+            config,
+            SessionGraphStore::in_memory(),
+        )
+    }
+
+    pub fn new_with_backends_and_graph(
+        sessions: Arc<dyn LocalSessions>,
+        event_sink: Option<Arc<dyn EventSink>>,
+        config: TeamConfig,
+        graph: SessionGraphStore,
     ) -> Arc<Self> {
         Arc::new_cyclic(|self_weak| Self {
             self_weak: self_weak.clone(),
@@ -389,6 +405,7 @@ impl TeamHub {
             local_queues: Mutex::new(HashMap::new()),
             remote_input_queues: Mutex::new(HashMap::new()),
             pty_prompt_locks: Mutex::new(HashMap::new()),
+            graph,
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
@@ -585,6 +602,44 @@ impl TeamHub {
     pub fn list_tasks(&self) -> Vec<TaskTicket> {
         let guard = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
         Self::recent_tickets_from(&guard)
+    }
+
+    fn all_known_session_ids(&self) -> Vec<String> {
+        self.sessions
+            .list_sessions()
+            .into_iter()
+            .map(|s| s.id)
+            .collect()
+    }
+
+    pub fn session_graph_snapshot(&self) -> SessionGraphSnapshot {
+        let ids = self.all_known_session_ids();
+        self.graph.snapshot(&ids)
+    }
+
+    pub fn set_session_leader(
+        &self,
+        session_id: &str,
+        leader_id: Option<&str>,
+    ) -> VeloxResult<SessionGraphSnapshot> {
+        let ids = self.all_known_session_ids();
+        let snap = self.graph.set_leader(session_id, leader_id, &ids)?;
+        self.emit_event(EVT_SESSION_GRAPH_UPDATED, &snap);
+        Ok(snap)
+    }
+
+    pub fn reset_session_leader(&self, session_id: &str) -> SessionGraphSnapshot {
+        let ids = self.all_known_session_ids();
+        let snap = self.graph.reset_leader(session_id, &ids);
+        self.emit_event(EVT_SESSION_GRAPH_UPDATED, &snap);
+        snap
+    }
+
+    pub fn clear_session_graph_history(&self) -> SessionGraphSnapshot {
+        let ids = self.all_known_session_ids();
+        let snap = self.graph.clear_history(&ids);
+        self.emit_event(EVT_SESSION_GRAPH_UPDATED, &snap);
+        snap
     }
 
     /// Triggers an immediate local session refresh (called after session mutations such as `set_session_shared`).
@@ -2584,6 +2639,7 @@ impl TeamHub {
         preview: &str,
         is_remote: bool,
     ) {
+        let timestamp = Utc::now().to_rfc3339();
         self.emit_event(
             EVT_TEAM_LOCAL_MESSAGE,
             &LocalMessageEvent {
@@ -2595,10 +2651,35 @@ impl TeamHub {
                 status,
                 woke_up,
                 preview: preview.to_string(),
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: timestamp.clone(),
                 is_remote,
             },
         );
+
+        let graph_status = match status {
+            LocalMessageStatus::Delivered => Some(GraphMessageStatus::Delivered),
+            LocalMessageStatus::Failed => Some(GraphMessageStatus::Failed),
+            LocalMessageStatus::Queued => None,
+        };
+        if !is_remote {
+            if let (Some(gstatus), Some(from_id)) = (graph_status, from_session_id) {
+                if !from_id.is_empty() && from_id != to_session_id {
+                    let existing_ids = self.all_known_session_ids();
+                    if self.graph.record_message(
+                        id.to_string(),
+                        from_id.to_string(),
+                        to_session_id.to_string(),
+                        gstatus,
+                        preview.to_string(),
+                        timestamp,
+                        Some(&existing_ids),
+                    ) {
+                        let snap = self.graph.snapshot(&existing_ids);
+                        self.emit_event(EVT_SESSION_GRAPH_UPDATED, &snap);
+                    }
+                }
+            }
+        }
     }
 
     fn resolve_local_sender(
@@ -3485,6 +3566,30 @@ impl TeamApi for TeamHub {
     ) -> BoxFuture<'_, VeloxResult<LocalMessageReceipt>> {
         Box::pin(async move { self.send_local_message_inner(req).await })
     }
+
+    fn session_graph(&self) -> SessionGraphSnapshot {
+        self.session_graph_snapshot()
+    }
+
+    fn set_session_leader(
+        &self,
+        session_id: &str,
+        leader_id: Option<&str>,
+    ) -> VeloxResult<SessionGraphSnapshot> {
+        TeamHub::set_session_leader(self, session_id, leader_id)
+    }
+
+    fn reset_session_leader(&self, session_id: &str) -> VeloxResult<SessionGraphSnapshot> {
+        Ok(TeamHub::reset_session_leader(self, session_id))
+    }
+
+    fn local_session_titles(&self) -> HashMap<String, String> {
+        self.sessions
+            .list_sessions()
+            .into_iter()
+            .map(|s| (s.id, s.title))
+            .collect()
+    }
 }
 
 fn short_session_id(id: &str) -> String {
@@ -4206,5 +4311,127 @@ mod render_tests {
             );
         }
         hub.unregister_connection(conn_id);
+    }
+
+    #[test]
+    fn session_graph_records_local_deliveries_ignores_queued_and_remote_and_emits_events() {
+        struct StaticSessions(Vec<SessionRecord>);
+        impl LocalSessions for StaticSessions {
+            fn list_sessions(&self) -> Vec<SessionRecord> {
+                self.0.clone()
+            }
+            fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
+                Some((100, 30))
+            }
+            fn get_scrollback_with_pos(&self, _: &str) -> (Vec<u8>, StreamPos) {
+                (Vec::new(), StreamPos { generation: 1, end_offset: 0 })
+            }
+            fn write_pty_bytes(&self, _: &str, _: &[u8]) -> VeloxResult<()> {
+                Ok(())
+            }
+            fn is_pty_alive(&self, _: &str) -> bool {
+                true
+            }
+            fn wake_session(&self, id: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+                Err(VeloxError::SessionNotFound(id.to_string()))
+            }
+        }
+
+        struct Sink(Mutex<Vec<(String, Value)>>);
+        impl EventSink for Sink {
+            fn emit_json(&self, event: &str, payload: Value) {
+                self.0.lock().unwrap().push((event.to_string(), payload));
+            }
+        }
+
+        let mk = |id: &str, title: &str| SessionRecord {
+            id: id.to_string(),
+            title: title.to_string(),
+            agent_kind: AgentKind::Claude,
+            active_agent: None,
+            preset_id: "claude".to_string(),
+            profile: None,
+            cwd: ".".to_string(),
+            status: SessionStatus::Idle,
+            agent_session_id: None,
+            previous_agent_session_ids: Vec::new(),
+            wake_as_shell: false,
+            pid: None,
+            memory_mb: 0.0,
+            created_at: Utc::now().to_rfc3339(),
+            last_active_at: Utc::now().to_rfc3339(),
+            exit_code: None,
+            shared: false,
+        };
+
+        let sessions = Arc::new(StaticSessions(vec![
+            mk("s-lead", "Leader"),
+            mk("s-v1", "Vassal 1"),
+        ]));
+        let sink = Arc::new(Sink(Mutex::new(Vec::new())));
+        let hub = TeamHub::new_with_backends(sessions, Some(sink.clone()), TeamConfig::default());
+
+        // Queued must NOT be recorded in graph
+        hub.emit_local_message(
+            "m-q",
+            Some("s-lead"),
+            "Leader",
+            "s-v1",
+            "Vassal 1",
+            LocalMessageStatus::Queued,
+            false,
+            "queued",
+            false,
+        );
+        assert!(hub.session_graph_snapshot().links.is_empty());
+
+        // Remote must NOT be recorded in graph
+        hub.emit_local_message(
+            "m-rem",
+            Some("s-lead"),
+            "Leader",
+            "s-v1",
+            "Vassal 1",
+            LocalMessageStatus::Delivered,
+            false,
+            "remote",
+            true,
+        );
+        assert!(hub.session_graph_snapshot().links.is_empty());
+
+        // Local Delivered IS recorded and emits session-graph-updated
+        hub.emit_local_message(
+            "m-ok",
+            Some("s-lead"),
+            "Leader",
+            "s-v1",
+            "Vassal 1",
+            LocalMessageStatus::Delivered,
+            false,
+            "go",
+            false,
+        );
+        let snap = hub.session_graph_snapshot();
+        assert_eq!(snap.links.len(), 1);
+        assert_eq!(snap.links[0].delivered, 1);
+        assert_eq!(snap.nodes[1].leader_id.as_deref(), Some("s-lead"));
+
+        // Pin independent, reset, clear -> each emits session-graph-updated
+        let pinned = hub.set_session_leader("s-v1", None).unwrap();
+        assert!(pinned.nodes[1].independent);
+        let reset = hub.reset_session_leader("s-v1");
+        assert!(!reset.nodes[1].independent);
+        let cleared = hub.clear_session_graph_history();
+        assert!(cleared.links.is_empty());
+
+        let graph_events: Vec<_> = sink
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(ev, _)| ev == EVT_SESSION_GRAPH_UPDATED)
+            .cloned()
+            .collect();
+        assert_eq!(graph_events.len(), 4);
     }
 }
