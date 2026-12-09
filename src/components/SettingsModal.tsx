@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, FolderOpen, Moon, Palette, Settings, Sun, Volume2, VolumeX, X } from "lucide-react";
+import {
+  Bell,
+  BellOff,
+  Check,
+  FolderOpen,
+  Moon,
+  Palette,
+  Settings,
+  Sun,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { playCompletionSound } from "../lib/completionSound";
 import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
@@ -102,6 +114,7 @@ export function SettingsModal({
   );
   const [saving, setSaving] = useState(false);
   const [togglingSound, setTogglingSound] = useState(false);
+  const [togglingNotifications, setTogglingNotifications] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const initializedOpenRef = useRef(false);
@@ -255,6 +268,25 @@ export function SettingsModal({
     }
   };
 
+  const notificationsEnabled = draft.notifications ?? true;
+
+  // Applies live like the sound toggle: saved on top of the stored config, not the draft.
+  const handleToggleNotifications = async () => {
+    if (!config) return;
+    const next = !notificationsEnabled;
+    setSaveError(null);
+    setDraft((prev) => (prev ? { ...prev, notifications: next } : prev));
+    setTogglingNotifications(true);
+    try {
+      await onSave({ ...config, notifications: next });
+    } catch (err) {
+      setDraft((prev) => (prev ? { ...prev, notifications: !next } : prev));
+      setSaveError(getErrorMessage(err, "Failed to update notification setting"));
+    } finally {
+      setTogglingNotifications(false);
+    }
+  };
+
   const handlePickDefaultCwd = async () => {
     const selected = await veloxApi.pickDirectory(draft.defaultCwd);
     if (selected) {
@@ -371,6 +403,40 @@ export function SettingsModal({
                     </>
                   )}
                 </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                    notificationsEnabled
+                      ? "bg-[var(--velox-accent)]/15 border-[var(--velox-accent)]/35 text-[var(--velox-accent-soft)]"
+                      : "bg-[var(--velox-tint-subtle)] border-[var(--velox-border)] text-[var(--velox-ink-muted)]"
+                  }`}
+                >
+                  {notificationsEnabled ? (
+                    <Bell className="w-4 h-4" />
+                  ) : (
+                    <BellOff className="w-4 h-4" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[12.5px] text-[var(--velox-ink)]">
+                    Desktop notifications
+                  </div>
+                  <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
+                    {notificationsEnabled
+                      ? "Notifies and flashes the taskbar when an agent needs your input or finishes while you are elsewhere"
+                      : "Off — no Windows notifications or taskbar flashing"}
+                  </div>
+                </div>
+              </div>
+              <div className={togglingNotifications ? "opacity-50 pointer-events-none" : undefined}>
+                <ToggleSwitch
+                  checked={notificationsEnabled}
+                  onChange={() => void handleToggleNotifications()}
+                />
               </div>
             </div>
           </section>

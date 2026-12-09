@@ -63,6 +63,7 @@ pub fn run() {
     let state_for_exit = state.clone();
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::sessions::list_sessions,

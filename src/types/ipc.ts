@@ -122,6 +122,8 @@ export interface VeloxConfig {
   fontSize: number;
   animatedBackgrounds: boolean;
   completionSound: boolean;
+  /** Native notification + taskbar flash when an agent needs input or finishes (default on). */
+  notifications: boolean;
   recentDirs: string[];
   workspaces: WorkspaceConfig[];
   usage: UsageConfig;

@@ -168,6 +168,7 @@ function createDevMockApi() {
     fontSize: 13,
     animatedBackgrounds: true,
     completionSound: true,
+    notifications: true,
     recentDirs: [
       "C:\\Users\\dev\\Projects\\velox",
       "C:\\Users\\dev\\Projects\\api-gateway",
