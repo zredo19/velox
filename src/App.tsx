@@ -790,6 +790,16 @@ export function App() {
 
       if (inInput || !e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
+      // Ctrl+Tab / Ctrl+Shift+Tab: next / previous session, in sidebar order (wraps around).
+      const cycleSession = (delta: number) => {
+        const count = visibleSessions.length;
+        if (count === 0) return;
+        const index = visibleSessions.findIndex((s) => s.id === activeSessionId);
+        const target = visibleSessions[(index + delta + count) % count];
+        if (!target) return;
+        setSelectedRemote(null);
+        void selectSession(target.id);
+      };
       const run = (action: () => void) => {
         e.preventDefault();
         action();
@@ -803,12 +813,14 @@ export function App() {
         else if (key === "t") run(() => setThemesOpen((v) => !v));
         else if (key === "l") run(handleToggleColorMode);
         else if (key === "f") run(toggleFlowMusic);
+        else if (key === "tab") run(() => cycleSession(-1));
         else if (key === "h" && activeSessionId && !selectedRemote) run(handleSleepActive);
         return;
       }
 
       // Plain Ctrl+N opens launcher, Ctrl+K opens Command Palette, Ctrl+/ opens Shortcuts
-      if (key === "n") run(() => { setLauncherTarget(null); setLauncherOpen((v) => !v); });
+      if (key === "tab") run(() => cycleSession(1));
+      else if (key === "n") run(() => { setLauncherTarget(null); setLauncherOpen((v) => !v); });
       else if (key === "k") run(() => setPaletteOpen((v) => !v));
       else if (key === "/") run(() => setShortcutsOpen((v) => !v));
       else if (key === ",") run(() => setSettingsOpen((v) => !v));

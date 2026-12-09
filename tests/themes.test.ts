@@ -154,4 +154,14 @@ describe("theme registry (dark + light modes)", () => {
       false,
     );
   });
+
+  it("keeps Ctrl+Shift+F (flow music) and Ctrl+[Shift+]Tab out of the terminal", () => {
+    const ev = (key: string, shiftKey: boolean) =>
+      ({ ctrlKey: true, shiftKey, altKey: false, key }) as KeyboardEvent;
+    assert.equal(isVeloxGlobalShortcut(ev("F", true)), true);
+    assert.equal(isVeloxGlobalShortcut(ev("Tab", false)), true);
+    assert.equal(isVeloxGlobalShortcut(ev("Tab", true)), true);
+    // Plain Ctrl+F stays with the agent / shell.
+    assert.equal(isVeloxGlobalShortcut(ev("f", false)), false);
+  });
 });

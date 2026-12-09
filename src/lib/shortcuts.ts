@@ -1,5 +1,7 @@
-const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l"]);
+// "f" (flow music) must be here too: otherwise xterm also sends Ctrl+F to the agent.
+const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "tab"]);
 const VELOX_CTRL_KEYS = new Set([
+  "tab",
   "n",
   ",",
   "k",
