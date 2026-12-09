@@ -9,6 +9,7 @@ import {
 import { t, useT } from "../i18n";
 import type { McpGatewaySnapshot } from "../types/ipc";
 import { useBackdropClose } from "../lib/useBackdropClose";
+import { SharedStdioSection } from "./mcp/SharedStdioSection";
 
 export interface McpDrawerProps {
   open: boolean;
@@ -321,6 +322,7 @@ export function McpDrawer({
               );
             })
           )}
+          <SharedStdioSection />
         </div>
       </aside>
     </div>

@@ -4,6 +4,7 @@ import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
+  DetectedMcpServer,
   LocalMessageEvent,
   McpGatewaySnapshot,
   PtyOutputEvent,
@@ -333,6 +334,65 @@ function createDevMockApi() {
     ],
   };
 
+  // Stdio MCP servers as the agent configs declare them (see SharedStdioSection).
+  let stdioServers: DetectedMcpServer[] = [
+    {
+      name: "winhands",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "C:\\Users\\dev\\scoop\\persist\\uv\\tools\\winhands\\Scripts\\python.exe",
+      args: ["-m", "winhands"],
+      state: "local",
+      backend: null,
+      runningInstances: 3,
+      memoryMb: 1257,
+    },
+    {
+      name: "winhands",
+      configPath: "C:\\Users\\dev\\.claude-trabajo\\.claude.json",
+      profile: "trabajo",
+      command: "C:\\Users\\dev\\scoop\\persist\\uv\\tools\\winhands\\Scripts\\python.exe",
+      args: ["-m", "winhands"],
+      state: "local",
+      backend: null,
+      runningInstances: 3,
+      memoryMb: 1257,
+    },
+    {
+      name: "github",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      state: "local",
+      backend: null,
+      runningInstances: 1,
+      memoryMb: 110,
+    },
+    {
+      name: "sqlite",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "uvx",
+      args: ["mcp-server-sqlite", "--db-path", "C:\\data\\dev.db"],
+      state: "local",
+      backend: null,
+      runningInstances: 0,
+      memoryMb: 0,
+    },
+    {
+      name: "playwright",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "npx",
+      args: ["@playwright/mcp@latest"],
+      state: "shared",
+      backend: "playwright",
+      runningInstances: 0,
+      memoryMb: 0,
+    },
+  ];
+
   const ptyStreams = new Map<string, { gen: number; offset: number }>();
 
   const makeBanner = (s: SessionRecord) => {
@@ -500,6 +560,48 @@ function createDevMockApi() {
         })),
       };
       return mcp;
+    },
+    listStdioMcpServers: async () => {
+      await new Promise((r) => setTimeout(r, 250));
+      return stdioServers.map((s) => ({ ...s }));
+    },
+    shareStdioMcpServer: async (configPath: string, name: string) => {
+      await new Promise((r) => setTimeout(r, 400));
+      stdioServers = stdioServers.map((s) =>
+        s.configPath === configPath && s.name === name
+          ? { ...s, state: "shared", backend: name, runningInstances: 0, memoryMb: 0 }
+          : s,
+      );
+      if (!mcp.backends.some((b) => b.name === name)) {
+        mcp = {
+          ...mcp,
+          totalBackends: mcp.totalBackends + 1,
+          backends: [
+            ...mcp.backends,
+            {
+              name,
+              running: false,
+              pid: null,
+              memoryMb: 0,
+              idleMs: 120000,
+              remainingIdleMs: null,
+              inFlight: 0,
+              cachedMethods: 0,
+              lastUsedAt: null,
+            },
+          ],
+        };
+      }
+      return stdioServers.map((s) => ({ ...s }));
+    },
+    restoreStdioMcpServer: async (configPath: string, name: string) => {
+      await new Promise((r) => setTimeout(r, 400));
+      stdioServers = stdioServers.map((s) =>
+        s.configPath === configPath && s.name === name
+          ? { ...s, state: "local", backend: null, runningInstances: 0, memoryMb: 0 }
+          : s,
+      );
+      return stdioServers.map((s) => ({ ...s }));
     },
     getTelemetry: async () => getTelemetry(),
     getConfig: async () => ({ ...config }),
@@ -718,6 +820,14 @@ const tauriApi = {
   sleepMcpBackend: (name: string) =>
     invoke<McpGatewaySnapshot>("sleep_mcp_backend", { name }),
   sleepAllMcps: () => invoke<McpGatewaySnapshot>("sleep_all_mcps"),
+  /** Stdio MCP servers in the Claude Code configs, with an estimate of their RAM. */
+  listStdioMcpServers: () => invoke<DetectedMcpServer[]>("list_stdio_mcp_servers"),
+  /** Rewrites the agent config entry to the gateway (backup first); returns the fresh list. */
+  shareStdioMcpServer: (configPath: string, name: string) =>
+    invoke<DetectedMcpServer[]>("share_stdio_mcp_server", { configPath, name }),
+  /** Puts the original agent config entry back; returns the fresh list. */
+  restoreStdioMcpServer: (configPath: string, name: string) =>
+    invoke<DetectedMcpServer[]>("restore_stdio_mcp_server", { configPath, name }),
 
   // Telemetry & config
   getTelemetry: () => invoke<SystemTelemetry>("get_telemetry"),

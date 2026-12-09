@@ -5,17 +5,18 @@ use crate::mcp::config::{config_fingerprint, McpBackendConfig};
 use crate::pty::job_object::ProcessJobObject;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::task::JoinHandle;
 
 static SCHEMA_CACHE_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
 static NEXT_SCHEMA_TMP_ID: AtomicU64 = AtomicU64::new(1);
@@ -29,6 +30,13 @@ const CACHED_METHODS: &[&str] = &[
     "server/discover",
 ];
 
+/// Used for the gateway's own `initialize` when no client ever negotiated a version.
+const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// JSON-RPC "Method not found", sent back for server→client requests (roots, sampling,
+/// elicitation): one shared process cannot ask "the" client, there are several.
+const METHOD_NOT_FOUND: i64 = -32601;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct CachedBackendEntry {
     fingerprint: String,
@@ -37,13 +45,17 @@ pub(crate) struct CachedBackendEntry {
 
 pub(crate) type DiskSchemaCache = HashMap<String, CachedBackendEntry>;
 
-fn schema_cache_path() -> PathBuf {
+/// Default location of the persisted schema cache (`%APPDATA%\velox\mcp-schema-cache.json`).
+pub fn default_schema_cache_path() -> PathBuf {
     velox_config_dir().join("mcp-schema-cache.json")
 }
 
-pub(crate) fn load_schema_cache_from_disk() -> DiskSchemaCache {
-    let path = schema_cache_path();
-    let Ok(raw) = std::fs::read_to_string(&path) else {
+/// Reads the schema cache at `path`; `None` (tests, cache disabled) yields an empty cache.
+pub(crate) fn load_schema_cache_from_disk(path: Option<&Path>) -> DiskSchemaCache {
+    let Some(path) = path else {
+        return HashMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
     serde_json::from_str::<DiskSchemaCache>(&raw).unwrap_or_default()
@@ -60,17 +72,21 @@ fn cached_methods_from_store(
     }
 }
 
-fn persist_cached_methods(name: &str, fingerprint: &str, methods: &HashMap<String, Value>) {
+fn persist_cached_methods(
+    path: &Path,
+    name: &str,
+    fingerprint: &str,
+    methods: &HashMap<String, Value>,
+) {
     let _guard = SCHEMA_CACHE_LOCK
         .get_or_init(|| StdMutex::new(()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 
-    let path = schema_cache_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let mut store: DiskSchemaCache = std::fs::read_to_string(&path)
+    let mut store: DiskSchemaCache = std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
@@ -95,7 +111,7 @@ fn persist_cached_methods(name: &str, fingerprint: &str, methods: &HashMap<Strin
             file.write_all(serialized.as_bytes())?;
             file.sync_all()?;
             drop(file);
-            std::fs::rename(&tmp, &path)?;
+            std::fs::rename(&tmp, path)?;
             Ok(())
         })();
         if write_ok.is_err() {
@@ -104,43 +120,284 @@ fn persist_cached_methods(name: &str, fingerprint: &str, methods: &HashMap<Strin
     }
 }
 
-struct ActiveProcess {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    job: Option<Arc<ProcessJobObject>>,
-    cancel: Arc<Notify>,
-    pid: Option<u32>,
-    generation: u64,
-    initialized: bool,
+/* ---- Transport -------------------------------------------------------------------------- */
+
+pub(crate) type BoxedWriter = Box<dyn AsyncWrite + Send + Unpin>;
+pub(crate) type BoxedReader = Box<dyn AsyncRead + Send + Unpin>;
+
+/// A freshly started backend: its stdio pipes plus the OS handles needed to stop it.
+/// Tests build one from in-memory `tokio::io::duplex` pipes with no process at all.
+pub(crate) struct SpawnedTransport {
+    pub writer: BoxedWriter,
+    pub reader: BoxedReader,
+    pub child: Option<Child>,
+    pub job: Option<Arc<ProcessJobObject>>,
+    pub pid: Option<u32>,
 }
 
-impl ActiveProcess {
-    fn has_exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)) | Err(_))
+pub(crate) type SpawnFn = Arc<dyn Fn() -> VeloxResult<SpawnedTransport> + Send + Sync>;
+
+type PendingMap = HashMap<u64, oneshot::Sender<Value>>;
+type NotificationHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+enum RequestError {
+    /// No answer in time. The shared process stays alive: other clients may be using it.
+    Timeout,
+    /// The pipe broke or the process stopped: the connection is unusable.
+    Closed(String),
+}
+
+impl From<RequestError> for VeloxError {
+    fn from(err: RequestError) -> Self {
+        match err {
+            RequestError::Timeout => VeloxError::Mcp("MCP backend request timed out".to_string()),
+            RequestError::Closed(msg) => VeloxError::Mcp(msg),
+        }
+    }
+}
+
+/// One running backend process shared by every client of the gateway.
+///
+/// A single reader task owns stdout and routes each response to the `oneshot` registered under
+/// its wire id, so requests from different clients run concurrently. Writes are serialized by
+/// the `writer` lock (one JSON line at a time); nothing else is held while a request waits.
+struct Connection {
+    pid: Option<u32>,
+    writer: Arc<AsyncMutex<BoxedWriter>>,
+    pending: Arc<StdMutex<PendingMap>>,
+    closed: Arc<AtomicBool>,
+    child: StdMutex<Option<Child>>,
+    job: Option<Arc<ProcessJobObject>>,
+    reader_task: StdMutex<Option<JoinHandle<()>>>,
+    /// The backend's answer to the one `initialize` this process receives.
+    init_response: OnceLock<Value>,
+}
+
+impl Connection {
+    fn start(transport: SpawnedTransport, on_notification: NotificationHook) -> Arc<Self> {
+        let writer = Arc::new(AsyncMutex::new(transport.writer));
+        let pending: Arc<StdMutex<PendingMap>> = Arc::new(StdMutex::new(HashMap::new()));
+        let closed = Arc::new(AtomicBool::new(false));
+
+        let reader_task = tokio::spawn(read_loop(
+            transport.reader,
+            Arc::clone(&writer),
+            Arc::clone(&pending),
+            Arc::clone(&closed),
+            on_notification,
+        ));
+
+        Arc::new(Self {
+            pid: transport.pid,
+            writer,
+            pending,
+            closed,
+            child: StdMutex::new(transport.child),
+            job: transport.job,
+            reader_task: StdMutex::new(Some(reader_task)),
+            init_response: OnceLock::new(),
+        })
     }
 
-    async fn kill_cleanly(mut self) {
-        self.cancel.notify_waiters();
-        if let Some(job) = self.job.take() {
+    fn is_alive(&self) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        match child.as_mut() {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => true,
+        }
+    }
+
+    fn is_initialized(&self) -> bool {
+        self.init_response.get().is_some()
+    }
+
+    /// Stops the process tree and fails every pending request. Never blocks.
+    fn shutdown(&self) {
+        self.closed.store(true, Ordering::Release);
+        if let Some(task) = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.abort();
+        }
+        // Dropping the senders wakes every waiter with an error.
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        if let Some(job) = &self.job {
             let _ = job.terminate();
         }
-        let _ = self.child.kill().await;
+        if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = child.start_kill();
+        }
+    }
+
+    async fn write(&self, payload: &Value) -> Result<(), RequestError> {
+        let res = write_json_line(&self.writer, payload).await;
+        if let Err(err) = &res {
+            self.closed.store(true, Ordering::Release);
+            return Err(RequestError::Closed(err.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Sends `payload` (its `id` already set to `wire_id`) and waits for the matching response.
+    async fn request(
+        &self,
+        payload: &Value,
+        wire_id: u64,
+        timeout: Duration,
+    ) -> Result<Value, RequestError> {
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(wire_id, tx);
+
+        if let Err(err) = self.write(payload).await {
+            self.forget(wire_id);
+            return Err(err);
+        }
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(_)) => Err(RequestError::Closed(
+                "MCP backend stopped before responding".to_string(),
+            )),
+            Err(_) => {
+                self.forget(wire_id);
+                // Best effort: let the server drop the work. The process itself stays up.
+                let cancel = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": { "requestId": wire_id, "reason": "Velox gateway timeout" }
+                });
+                let _ = self.write(&cancel).await;
+                Err(RequestError::Timeout)
+            }
+        }
+    }
+
+    fn forget(&self, wire_id: u64) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&wire_id);
     }
 }
+
+async fn write_json_line(writer: &AsyncMutex<BoxedWriter>, payload: &Value) -> VeloxResult<()> {
+    let mut line = serde_json::to_string(payload)?;
+    line.push('\n');
+    let mut w = writer.lock().await;
+    w.write_all(line.as_bytes())
+        .await
+        .map_err(|e| VeloxError::Mcp(format!("MCP stdin write failed: {e}")))?;
+    w.flush()
+        .await
+        .map_err(|e| VeloxError::Mcp(format!("MCP stdin flush failed: {e}")))?;
+    Ok(())
+}
+
+/// Owns the backend's stdout for the lifetime of the process.
+async fn read_loop(
+    reader: BoxedReader,
+    writer: Arc<AsyncMutex<BoxedWriter>>,
+    pending: Arc<StdMutex<PendingMap>>,
+    closed: Arc<AtomicBool>,
+    on_notification: NotificationHook,
+) {
+    let mut lines = BufReader::new(reader);
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        buf.clear();
+        match lines.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // Servers sometimes print logs to stdout: anything that is not JSON is skipped.
+        let Ok(message) = serde_json::from_slice::<Value>(&buf) else {
+            continue;
+        };
+        match message {
+            Value::Array(batch) => {
+                for item in batch {
+                    route_incoming(item, &writer, &pending, &on_notification);
+                }
+            }
+            other => route_incoming(other, &writer, &pending, &on_notification),
+        }
+    }
+    closed.store(true, Ordering::Release);
+    pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn route_incoming(
+    message: Value,
+    writer: &Arc<AsyncMutex<BoxedWriter>>,
+    pending: &StdMutex<PendingMap>,
+    on_notification: &NotificationHook,
+) {
+    let method = message.get("method").and_then(Value::as_str);
+    let id = message.get("id").filter(|id| !id.is_null());
+    match (method, id) {
+        // Server → client request. Answer it so the server never hangs waiting for a client.
+        (Some(method), Some(id)) => {
+            let reply = if method == "ping" {
+                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": METHOD_NOT_FOUND,
+                        "message": format!(
+                            "{method} is not supported: this server is shared by several clients through the Velox gateway"
+                        )
+                    }
+                })
+            };
+            // Written from a separate task so a full stdin pipe can never stall stdout reading.
+            let writer = Arc::clone(writer);
+            tokio::spawn(async move {
+                let _ = write_json_line(&writer, &reply).await;
+            });
+        }
+        (Some(method), None) => on_notification(method),
+        (None, Some(id)) => {
+            if let Some(wire_id) = id.as_u64() {
+                let tx = pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&wire_id);
+                if let Some(tx) = tx {
+                    let _ = tx.send(message);
+                }
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+/* ---- Backend ---------------------------------------------------------------------------- */
 
 /// Fast-path state protected by a synchronous mutex and NEVER held across `.await`.
 struct BackendMeta {
-    running: bool,
-    pid: Option<u32>,
+    conn: Option<Arc<Connection>>,
     in_flight: usize,
     last_used_instant: Option<Instant>,
     last_used_at: Option<DateTime<Utc>>,
     schema_cache: HashMap<String, Value>,
+    /// Bumped by every `list_changed` invalidation, so a list response that was in flight
+    /// while the server announced a change is not cached as current.
+    cache_epoch: u64,
     next_internal_id: u64,
-    generation: u64,
-    active_job: Option<Arc<ProcessJobObject>>,
-    cancel_notify: Option<Arc<Notify>>,
 }
 
 struct InFlightGuard<'a> {
@@ -156,25 +413,50 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
-/// On-demand stdio MCP backend with persistent schema caching and idle scale-to-zero.
+/// On-demand stdio MCP backend shared by every gateway client, with persistent schema caching
+/// and idle scale-to-zero.
+///
+/// - One process and one `initialize` per process; later client `initialize` calls are answered
+///   from the stored response.
+/// - Requests from different clients run concurrently (responses routed by wire id).
+/// - Server→client requests get `-32601`; a timeout fails only that request.
 pub struct StdioMcpBackend {
     name: String,
     config: McpBackendConfig,
     fingerprint: String,
-    meta: StdMutex<BackendMeta>,
-    io: AsyncMutex<Option<ActiveProcess>>,
+    cache_path: Option<PathBuf>,
+    meta: Arc<StdMutex<BackendMeta>>,
+    /// Serializes spawning and the `initialize` handshake. Never held while a request waits.
+    start_lock: AsyncMutex<()>,
+    spawner: SpawnFn,
 }
 
 impl StdioMcpBackend {
     pub fn new(name: String, config: McpBackendConfig) -> Self {
-        let disk_cache = load_schema_cache_from_disk();
-        Self::new_with_schema_cache(name, config, &disk_cache)
+        let cache_path = Some(default_schema_cache_path());
+        let disk_cache = load_schema_cache_from_disk(cache_path.as_deref());
+        Self::new_with_schema_cache(name, config, &disk_cache, cache_path)
     }
 
+    /// `cache_path: None` keeps the schema cache in memory only.
     pub(crate) fn new_with_schema_cache(
         name: String,
         config: McpBackendConfig,
         disk_cache: &DiskSchemaCache,
+        cache_path: Option<PathBuf>,
+    ) -> Self {
+        let spawn_name = name.clone();
+        let spawn_config = config.clone();
+        let spawner: SpawnFn = Arc::new(move || spawn_stdio_process(&spawn_name, &spawn_config));
+        Self::with_spawner(name, config, disk_cache, cache_path, spawner)
+    }
+
+    pub(crate) fn with_spawner(
+        name: String,
+        config: McpBackendConfig,
+        disk_cache: &DiskSchemaCache,
+        cache_path: Option<PathBuf>,
+        spawner: SpawnFn,
     ) -> Self {
         let fingerprint = config_fingerprint(&config);
         let schema_cache = cached_methods_from_store(disk_cache, &name, &fingerprint);
@@ -182,66 +464,89 @@ impl StdioMcpBackend {
             name,
             config,
             fingerprint,
-            meta: StdMutex::new(BackendMeta {
-                running: false,
-                pid: None,
+            cache_path,
+            meta: Arc::new(StdMutex::new(BackendMeta {
+                conn: None,
                 in_flight: 0,
                 last_used_instant: None,
                 last_used_at: None,
                 schema_cache,
+                cache_epoch: 0,
                 next_internal_id: 1,
-                generation: 0,
-                active_job: None,
-                cancel_notify: None,
-            }),
-            io: AsyncMutex::new(None),
+            })),
+            start_lock: AsyncMutex::new(()),
+            spawner,
         }
     }
 
-    fn clear_meta_if_generation(&self, generation: u64) {
-        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-        if meta.generation == generation {
-            meta.running = false;
-            meta.pid = None;
-            meta.active_job = None;
-            meta.cancel_notify = None;
-        }
+    pub fn config(&self) -> &McpBackendConfig {
+        &self.config
     }
 
-    /// Reaps a crashed idle child without blocking if a JSON-RPC request is currently in flight.
-    fn prune_crashed_idle_nonblocking(&self) {
-        let Ok(mut io_guard) = self.io.try_lock() else {
-            return;
+    /// Drops the connection if its process died while idle (cheap, never blocks).
+    fn prune_dead(&self) {
+        let dead = {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            match meta.conn.as_ref() {
+                Some(conn) if !conn.is_alive() => meta.conn.take(),
+                _ => None,
+            }
         };
-        if let Some(proc_ref) = io_guard.as_mut() {
-            if proc_ref.has_exited() {
-                if let Some(dead) = io_guard.take() {
-                    tracing::info!(
-                        backend = %self.name,
-                        pid = ?dead.pid,
-                        "Detected crashed idle MCP backend; clearing stale process state"
-                    );
-                    self.clear_meta_if_generation(dead.generation);
-                }
+        if let Some(dead) = dead {
+            tracing::info!(
+                backend = %self.name,
+                pid = ?dead.pid,
+                "Detected crashed MCP backend; clearing stale process state"
+            );
+            dead.shutdown();
+        }
+    }
+
+    /// The live connection, if any (initialized or not).
+    fn live_connection(&self) -> Option<Arc<Connection>> {
+        self.prune_dead();
+        self.meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .conn
+            .clone()
+    }
+
+    /// Removes `conn` if it is still the current connection, then stops it.
+    fn discard_connection(&self, conn: &Arc<Connection>) {
+        {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            if meta
+                .conn
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, conn))
+            {
+                meta.conn = None;
             }
         }
+        conn.shutdown();
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.prune_crashed_idle_nonblocking();
-        self.meta.lock().unwrap_or_else(|e| e.into_inner()).pid
+        self.prune_dead();
+        self.meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .conn
+            .as_ref()
+            .and_then(|c| c.pid)
     }
 
     pub fn status(&self, memory_mb: f64) -> McpBackendStatus {
-        self.prune_crashed_idle_nonblocking();
+        self.prune_dead();
         self.status_snapshot(memory_mb)
     }
 
-    /// Reads status from `meta` without re-checking `try_lock` on `io` (for callers that already pruned).
+    /// Reads status from `meta` without re-checking the process (for callers that already pruned).
     pub(crate) fn status_snapshot(&self, memory_mb: f64) -> McpBackendStatus {
         let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-        let running = meta.running;
-        let pid = meta.pid;
+        let running = meta.conn.is_some();
+        let pid = meta.conn.as_ref().and_then(|c| c.pid);
         let remaining_idle_ms = if running && self.config.idle_ms > 0 {
             let elapsed = meta
                 .last_used_instant
@@ -265,124 +570,80 @@ impl StdioMcpBackend {
         }
     }
 
-    /// Terminate the active child process tree cleanly, returning backend to 0 MB sleeping state.
-    /// Never stalls waiting for a 120 s hung JSON-RPC call: cancels and kills via Job Object first.
+    /// Terminate the active child process tree, returning the backend to its 0 MB sleeping state.
+    /// Requests still waiting on it fail right away instead of hanging until their timeout.
     pub async fn sleep(&self) {
-        let (target_gen, prev_pid, job, cancel) = {
-            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-            let prev_pid = meta.pid;
-            meta.running = false;
-            meta.pid = None;
-            meta.generation = meta.generation.wrapping_add(1);
-            (
-                meta.generation,
-                prev_pid,
-                meta.active_job.take(),
-                meta.cancel_notify.take(),
-            )
-        };
-
-        if let Some(notify) = cancel {
-            notify.notify_waiters();
-        }
-        if let Some(job_obj) = job {
-            tracing::info!(backend = %self.name, pid = ?prev_pid, "Scaling MCP backend to zero");
-            let _ = job_obj.terminate();
-        }
-
-        // Wait briefly for any interrupted I/O task to release `io`, then kill any remaining handle.
-        if let Ok(mut io_guard) = tokio::time::timeout(Duration::from_secs(2), self.io.lock()).await
-        {
-            if io_guard
-                .as_ref()
-                .is_some_and(|p| p.generation < target_gen)
-            {
-                if let Some(proc_handle) = io_guard.take() {
-                    drop(io_guard);
-                    proc_handle.kill_cleanly().await;
-                }
-            }
+        let victim = self
+            .meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .conn
+            .take();
+        if let Some(conn) = victim {
+            tracing::info!(backend = %self.name, pid = ?conn.pid, "Scaling MCP backend to zero");
+            conn.shutdown();
         }
     }
 
-    /// Reap this backend if `idle_ms > 0`, `in_flight == 0`, and idle duration has elapsed.
-    /// Uses `try_lock` on `io` so busy backends never stall reaping and there is zero TOCTOU.
+    /// Reap this backend if `idle_ms > 0`, nothing is in flight and the idle time has elapsed.
+    /// The check and the removal happen under one lock, so a request that is starting either
+    /// keeps the process alive (`in_flight > 0`) or spawns a fresh one.
     pub async fn reap_if_idle(&self) -> bool {
         if self.config.idle_ms == 0 {
             return false;
         }
-        let Ok(mut io_guard) = self.io.try_lock() else {
-            return false;
-        };
-
-        if let Some(proc_ref) = io_guard.as_mut() {
-            if proc_ref.has_exited() {
-                if let Some(dead) = io_guard.take() {
-                    self.clear_meta_if_generation(dead.generation);
-                }
-                return true;
-            }
-        }
-
-        let should_sleep = {
-            let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-            io_guard.is_some()
-                && meta.in_flight == 0
+        let victim = {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conn) = meta.conn.as_ref() else {
+                return false;
+            };
+            let idle = meta.in_flight == 0
                 && meta
                     .last_used_instant
-                    .is_some_and(|t| t.elapsed().as_millis() as u64 >= self.config.idle_ms)
+                    .is_some_and(|t| t.elapsed().as_millis() as u64 >= self.config.idle_ms);
+            if conn.is_alive() && !idle {
+                return false;
+            }
+            meta.conn.take()
         };
-        if !should_sleep {
-            return false;
+        if let Some(conn) = victim {
+            tracing::info!(backend = %self.name, pid = ?conn.pid, "Scaling idle MCP backend to zero");
+            conn.shutdown();
         }
-
-        let proc_handle = io_guard.take();
-        if let Some(ref p) = proc_handle {
-            self.clear_meta_if_generation(p.generation);
-        }
-        drop(io_guard);
-
-        if let Some(proc_handle) = proc_handle {
-            tracing::info!(
-                backend = %self.name,
-                pid = ?proc_handle.pid,
-                "Scaling idle MCP backend to zero"
-            );
-            proc_handle.kill_cleanly().await;
-            true
-        } else {
-            false
-        }
+        true
     }
 
-    /// Handle a single JSON-RPC 2.0 request using schema cache when sleeping, or waking on demand.
+    /// Handle a single JSON-RPC 2.0 message from one gateway client.
     pub async fn handle_jsonrpc(&self, body: Value) -> VeloxResult<Option<Value>> {
-        let req_id = body.get("id").cloned();
+        let req_id = body.get("id").filter(|id| !id.is_null()).cloned();
         let method = body
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
 
-        // Notifications must not wake a sleeping backend
-        if req_id.is_none() || method == "notifications/initialized" {
+        // Client notifications (initialized, cancelled, roots changed) are not forwarded: the
+        // process has a single gateway-owned session and must not wake up for them. A message
+        // with an id but no method would be a client's answer to a server request, which the
+        // gateway never forwards either.
+        let Some(req_id) = req_id else {
+            return Ok(None);
+        };
+        if method.is_empty() {
             return Ok(None);
         }
 
-        let is_cacheable = CACHED_METHODS.contains(&method.as_str());
+        // Liveness check of the gateway itself: never wakes the backend.
+        if method == "ping" {
+            return Ok(Some(
+                json!({ "jsonrpc": "2.0", "id": req_id, "result": {} }),
+            ));
+        }
 
-        if is_cacheable {
-            let cached = {
-                let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-                meta.schema_cache.get(&method).cloned()
-            };
-            if let Some(mut resp) = cached {
-                if let Some(obj) = resp.as_object_mut() {
-                    if let Some(id_val) = req_id {
-                        obj.insert("id".to_string(), id_val);
-                    }
-                }
-                return Ok(Some(resp));
+        let cacheable = is_cacheable_request(&method, &body);
+        if cacheable {
+            if let Some(cached) = self.cached_response(&method, &req_id) {
+                return Ok(Some(cached));
             }
         }
 
@@ -392,238 +653,910 @@ impl StdioMcpBackend {
         }
         let _in_flight_guard = InFlightGuard { meta: &self.meta };
 
-        let mut io_guard = self.io.lock().await;
-        let result = self
-            .forward_live_request(&mut io_guard, &method, body, req_id, is_cacheable)
-            .await;
+        let client_init = (method == "initialize").then(|| body.get("params").cloned());
+        let conn = self.ensure_ready(client_init.flatten().as_ref()).await?;
 
-        if result.is_err() {
-            // Reset broken stdio process so next request respawns cleanly
-            if let Some(broken) = io_guard.take() {
-                self.clear_meta_if_generation(broken.generation);
-                broken.kill_cleanly().await;
-            }
+        if method == "initialize" {
+            let mut response = conn.init_response.get().cloned().ok_or_else(|| {
+                VeloxError::Mcp(format!("MCP backend {} is not initialized", self.name))
+            })?;
+            set_id(&mut response, req_id);
+            return Ok(Some(response));
         }
 
-        result
-    }
+        let (wire_id, epoch) = self.next_wire_id_and_epoch();
+        let mut forwarded = body;
+        set_id(&mut forwarded, Value::from(wire_id));
 
-    fn next_wire_id(&self) -> u64 {
-        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-        let id = meta.next_internal_id;
-        meta.next_internal_id = meta.next_internal_id.wrapping_add(1);
-        id
-    }
-
-    async fn forward_live_request(
-        &self,
-        io_guard: &mut Option<ActiveProcess>,
-        method: &str,
-        mut body: Value,
-        orig_id: Option<Value>,
-        is_cacheable: bool,
-    ) -> VeloxResult<Option<Value>> {
-        // Detect children that crashed while idle and transparently respawn them.
-        if let Some(existing) = io_guard.as_mut() {
-            if existing.has_exited() {
-                if let Some(dead) = io_guard.take() {
-                    tracing::warn!(
-                        backend = %self.name,
-                        pid = ?dead.pid,
-                        "MCP backend exited while idle; respawning before forwarding request"
-                    );
-                    self.clear_meta_if_generation(dead.generation);
+        match conn.request(&forwarded, wire_id, self.timeout()).await {
+            Ok(mut response) => {
+                set_id(&mut response, req_id);
+                if cacheable && response.get("error").is_none() {
+                    self.store_in_cache_if_fresh(&method, &response, epoch);
                 }
+                Ok(Some(response))
+            }
+            Err(RequestError::Timeout) => Err(RequestError::Timeout.into()),
+            Err(closed) => {
+                // Broken pipe or dead process: the next request respawns cleanly.
+                self.discard_connection(&conn);
+                Err(closed.into())
+            }
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_millis(self.config.timeout_ms.max(1_000))
+    }
+
+    fn cached_response(&self, method: &str, req_id: &Value) -> Option<Value> {
+        let mut cached = self
+            .meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .schema_cache
+            .get(method)
+            .cloned()?;
+        set_id(&mut cached, req_id.clone());
+        Some(cached)
+    }
+
+    /// Returns an initialized connection, spawning the process and running the single
+    /// `initialize` handshake if needed. Concurrent callers wait for the same handshake.
+    async fn ensure_ready(&self, client_init: Option<&Value>) -> VeloxResult<Arc<Connection>> {
+        if let Some(conn) = self.live_connection() {
+            if conn.is_initialized() {
+                return Ok(conn);
             }
         }
 
-        if io_guard.is_none() {
-            let spawned = self.spawn_process()?;
-            *io_guard = Some(spawned);
-        }
-
-        let timeout_dur = Duration::from_millis(self.config.timeout_ms.max(1_000));
-
-        // Perform MCP initialize handshake first when waking for a non-initialize tool call
-        if let Some(ref mut active) = io_guard {
-            if !active.initialized && method != "initialize" {
-                let init_id = self.next_wire_id();
-                let init_req = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": init_id,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {},
-                        "clientInfo": { "name": "velox-lazy-mcp", "version": "0.1.0" }
-                    }
-                });
-                let _ = send_and_await_jsonrpc(active, &init_req, init_id, timeout_dur).await?;
-                let notif = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/initialized"
-                });
-                write_json_line(&mut active.stdin, &notif).await?;
-                active.initialized = true;
+        let _start = self.start_lock.lock().await;
+        let conn = match self.live_connection() {
+            Some(conn) => conn,
+            None => {
+                let transport = (self.spawner)()?;
+                let conn = Connection::start(transport, self.notification_hook());
+                tracing::info!(backend = %self.name, pid = ?conn.pid, "Woke on-demand stdio MCP backend");
+                self.meta.lock().unwrap_or_else(|e| e.into_inner()).conn = Some(Arc::clone(&conn));
+                conn
             }
+        };
+        if conn.is_initialized() {
+            return Ok(conn);
         }
 
         let wire_id = self.next_wire_id();
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("id".to_string(), Value::from(wire_id));
-        }
-
-        let active = io_guard
-            .as_mut()
-            .ok_or_else(|| VeloxError::Mcp(format!("Backend {} not running", self.name)))?;
-
-        let mut response = send_and_await_jsonrpc(active, &body, wire_id, timeout_dur).await?;
-        if method == "initialize" {
-            active.initialized = true;
-            let notif = serde_json::json!({
-                "jsonrpc": "2.0",
-                "method": "notifications/initialized"
-            });
-            let _ = write_json_line(&mut active.stdin, &notif).await;
-        }
-
-        if let Some(obj) = response.as_object_mut() {
-            if let Some(id_val) = orig_id {
-                obj.insert("id".to_string(), id_val);
+        let init_request = json!({
+            "jsonrpc": "2.0",
+            "id": wire_id,
+            "method": "initialize",
+            "params": self.initialize_params(client_init),
+        });
+        let response = match conn.request(&init_request, wire_id, self.timeout()).await {
+            Ok(response) => response,
+            Err(err) => {
+                // A process that cannot finish its handshake is useless to every client.
+                self.discard_connection(&conn);
+                return Err(err.into());
             }
+        };
+        if let Some(error) = response.get("error") {
+            self.discard_connection(&conn);
+            return Err(VeloxError::Mcp(format!(
+                "MCP backend {} rejected initialize: {error}",
+                self.name
+            )));
         }
-
-        if is_cacheable && response.get("error").is_none() {
-            let snapshot_to_persist = {
-                let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-                meta.schema_cache
-                    .insert(method.to_string(), response.clone());
-                meta.schema_cache.clone()
-            };
-            let name = self.name.clone();
-            let fingerprint = self.fingerprint.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                persist_cached_methods(&name, &fingerprint, &snapshot_to_persist);
-            })
-            .await;
+        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        if let Err(err) = conn.write(&initialized).await {
+            self.discard_connection(&conn);
+            return Err(err.into());
         }
-
-        Ok(Some(response))
+        self.store_in_cache("initialize", &response);
+        let _ = conn.init_response.set(response);
+        Ok(conn)
     }
 
-    fn spawn_process(&self) -> VeloxResult<ActiveProcess> {
-        let mut cmd = Command::new(&self.config.command);
-        cmd.args(&self.config.args);
-        if let Some(ref cwd) = self.config.cwd {
-            cmd.current_dir(cwd);
+    /// Params for the one `initialize` the process receives. Client capabilities are emptied:
+    /// the gateway answers server→client requests (roots, sampling, elicitation) with -32601,
+    /// so it must not advertise them.
+    fn initialize_params(&self, client_params: Option<&Value>) -> Value {
+        let mut params = client_params
+            .filter(|p| p.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let cached_version = self
+            .meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .schema_cache
+            .get("initialize")
+            .and_then(|r| r.pointer("/result/protocolVersion"))
+            .cloned();
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert("capabilities".to_string(), json!({}));
+            if !obj.get("protocolVersion").is_some_and(Value::is_string) {
+                obj.insert(
+                    "protocolVersion".to_string(),
+                    cached_version.unwrap_or_else(|| Value::from(FALLBACK_PROTOCOL_VERSION)),
+                );
+            }
+            if !obj.contains_key("clientInfo") {
+                obj.insert(
+                    "clientInfo".to_string(),
+                    json!({ "name": "velox-gateway", "version": env!("CARGO_PKG_VERSION") }),
+                );
+            }
         }
-        for (k, v) in &self.config.env {
-            cmd.env(k, v);
-        }
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        params
+    }
 
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    fn next_wire_id(&self) -> u64 {
+        self.next_wire_id_and_epoch().0
+    }
 
-        let mut child = cmd.spawn().map_err(|e| {
-            VeloxError::Mcp(format!("Failed to spawn MCP backend '{}': {e}", self.name))
-        })?;
+    fn next_wire_id_and_epoch(&self) -> (u64, u64) {
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let id = meta.next_internal_id;
+        meta.next_internal_id = meta.next_internal_id.wrapping_add(1);
+        (id, meta.cache_epoch)
+    }
 
-        let pid = child.id();
-        let job = ProcessJobObject::new().ok().map(Arc::new);
-        if let (Some(ref job_obj), Some(p)) = (&job, pid) {
-            let _ = job_obj.assign_pid(p);
-        }
+    fn store_in_cache(&self, method: &str, response: &Value) {
+        self.meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .schema_cache
+            .insert(method.to_string(), response.clone());
+        self.schedule_persist();
+    }
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| VeloxError::Mcp(format!("MCP backend '{}' missing stdin", self.name)))?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            VeloxError::Mcp(format!("MCP backend '{}' missing stdout", self.name))
-        })?;
-
-        let cancel = Arc::new(Notify::new());
-        let generation = {
+    /// Caches `response` unless a `list_changed` arrived since the request was sent.
+    fn store_in_cache_if_fresh(&self, method: &str, response: &Value, epoch: u64) {
+        {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-            meta.generation = meta.generation.wrapping_add(1);
-            meta.running = true;
-            meta.pid = pid;
-            meta.active_job = job.clone();
-            meta.cancel_notify = Some(Arc::clone(&cancel));
-            meta.generation
-        };
+            if meta.cache_epoch != epoch {
+                return;
+            }
+            meta.schema_cache
+                .insert(method.to_string(), response.clone());
+        }
+        self.schedule_persist();
+    }
 
-        tracing::info!(backend = %self.name, ?pid, "Woke on-demand stdio MCP backend");
+    /// Writes the cache off the async executor. The snapshot is taken when the write runs, so
+    /// the last write always carries the newest state.
+    fn schedule_persist(&self) {
+        schedule_persist(
+            self.cache_path.clone(),
+            Arc::clone(&self.meta),
+            self.name.clone(),
+            self.fingerprint.clone(),
+        );
+    }
 
-        Ok(ActiveProcess {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            job,
-            cancel,
-            pid,
-            generation,
-            initialized: false,
+    /// `notifications/*/list_changed` from the server invalidates the matching cached lists.
+    fn notification_hook(&self) -> NotificationHook {
+        let meta = Arc::clone(&self.meta);
+        let cache_path = self.cache_path.clone();
+        let name = self.name.clone();
+        let fingerprint = self.fingerprint.clone();
+        Arc::new(move |method: &str| {
+            let stale: &[&str] = match method {
+                "notifications/tools/list_changed" => &["tools/list"],
+                "notifications/prompts/list_changed" => &["prompts/list"],
+                "notifications/resources/list_changed" => {
+                    &["resources/list", "resources/templates/list"]
+                }
+                _ => return,
+            };
+            let removed = {
+                let mut guard = meta.lock().unwrap_or_else(|e| e.into_inner());
+                guard.cache_epoch = guard.cache_epoch.wrapping_add(1);
+                stale
+                    .iter()
+                    .filter(|m| guard.schema_cache.remove(**m).is_some())
+                    .count()
+            };
+            if removed > 0 {
+                schedule_persist(
+                    cache_path.clone(),
+                    Arc::clone(&meta),
+                    name.clone(),
+                    fingerprint.clone(),
+                );
+            }
         })
     }
 }
 
-async fn write_json_line(stdin: &mut ChildStdin, payload: &Value) -> VeloxResult<()> {
-    let mut line = serde_json::to_string(payload)?;
-    line.push('\n');
-    stdin
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|e| VeloxError::Mcp(format!("MCP stdin write failed: {e}")))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|e| VeloxError::Mcp(format!("MCP stdin flush failed: {e}")))?;
-    Ok(())
+fn schedule_persist(
+    cache_path: Option<PathBuf>,
+    meta: Arc<StdMutex<BackendMeta>>,
+    name: String,
+    fingerprint: String,
+) {
+    let Some(path) = cache_path else {
+        return;
+    };
+    tokio::task::spawn_blocking(move || {
+        let snapshot = meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .schema_cache
+            .clone();
+        persist_cached_methods(&path, &name, &fingerprint, &snapshot);
+    });
 }
 
-async fn send_and_await_jsonrpc(
-    active: &mut ActiveProcess,
-    payload: &Value,
-    expected_id: u64,
-    timeout_dur: Duration,
-) -> VeloxResult<Value> {
-    let cancel = Arc::clone(&active.cancel);
-    write_json_line(&mut active.stdin, payload).await?;
+fn set_id(message: &mut Value, id: Value) {
+    if let Some(obj) = message.as_object_mut() {
+        obj.insert("id".to_string(), id);
+    }
+}
 
-    let read_fut = async {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = active
-                .stdout
-                .read_line(&mut line)
-                .await
-                .map_err(|e| VeloxError::Mcp(format!("MCP stdout read failed: {e}")))?;
-            if n == 0 {
-                return Err(VeloxError::Mcp(
-                    "MCP backend closed stdout before responding".to_string(),
-                ));
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                if val.get("id").and_then(Value::as_u64) == Some(expected_id) {
-                    return Ok(val);
-                }
-            }
+/// Paginated list calls (`params.cursor`) are never served from or stored in the cache: the
+/// cache keeps only the first page of each list.
+fn is_cacheable_request(method: &str, body: &Value) -> bool {
+    CACHED_METHODS.contains(&method) && body.pointer("/params/cursor").is_none_or(Value::is_null)
+}
+
+/* ---- Process spawning ------------------------------------------------------------------- */
+
+/// Expands `${VAR}` and `${VAR:-default}` like Claude Code does in `mcpServers` entries, so a
+/// shared entry behaves as it did in the agent config. Unknown variables without a default are
+/// left as written.
+pub(crate) fn expand_env_refs(input: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &after[..end];
+        let (var, default) = match inner.split_once(":-") {
+            Some((var, default)) => (var, Some(default)),
+            None => (inner, None),
+        };
+        // `${VAR:-default}` also applies the default when VAR is set but empty (shell semantics).
+        let value = lookup(var).filter(|v| !(v.is_empty() && default.is_some()));
+        match (value, default) {
+            (Some(value), _) => out.push_str(&value),
+            (None, Some(default)) => out.push_str(default),
+            (None, None) => out.push_str(&rest[start..start + 2 + end + 1]),
         }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Resolves a bare command name (`npx`, `uvx`) through `PATH` the way a shell would, including
+/// `.cmd`/`.bat` shims, which `CreateProcess` alone does not find.
+pub(crate) fn resolve_program(command: &str, path_var: Option<&std::ffi::OsStr>) -> PathBuf {
+    let as_path = Path::new(command);
+    if cfg!(not(windows)) || as_path.extension().is_some() || as_path.components().count() > 1 {
+        return as_path.to_path_buf();
+    }
+    let Some(path_var) = path_var else {
+        return as_path.to_path_buf();
     };
-
-    tokio::select! {
-        _ = cancel.notified() => Err(VeloxError::Mcp("MCP backend put to sleep while request was in flight".to_string())),
-        res = tokio::time::timeout(timeout_dur, read_fut) => {
-            res.map_err(|_| VeloxError::Mcp("MCP backend request timed out".to_string()))?
+    for dir in std::env::split_paths(path_var) {
+        for ext in ["exe", "cmd", "bat", "com"] {
+            let candidate = dir.join(format!("{command}.{ext}"));
+            if candidate.is_file() {
+                return candidate;
+            }
         }
+    }
+    as_path.to_path_buf()
+}
+
+fn spawn_stdio_process(name: &str, config: &McpBackendConfig) -> VeloxResult<SpawnedTransport> {
+    let lookup = |var: &str| std::env::var(var).ok();
+    let env: Vec<(String, String)> = config
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), expand_env_refs(v, &lookup)))
+        .collect();
+    let path_var = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| std::env::var_os("PATH"));
+    let program = resolve_program(
+        &expand_env_refs(&config.command, &lookup),
+        path_var.as_deref(),
+    );
+
+    let mut cmd = Command::new(&program);
+    cmd.args(config.args.iter().map(|a| expand_env_refs(a, &lookup)));
+    if let Some(ref cwd) = config.cwd {
+        cmd.current_dir(cwd);
+    }
+    for (k, v) in &env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| VeloxError::Mcp(format!("Failed to spawn MCP backend '{name}': {e}")))?;
+
+    let pid = child.id();
+    let job = ProcessJobObject::new().ok().map(Arc::new);
+    if let (Some(ref job_obj), Some(p)) = (&job, pid) {
+        let _ = job_obj.assign_pid(p);
+    }
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| VeloxError::Mcp(format!("MCP backend '{name}' missing stdin")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| VeloxError::Mcp(format!("MCP backend '{name}' missing stdout")))?;
+
+    Ok(SpawnedTransport {
+        writer: Box::new(stdin),
+        reader: Box::new(stdout),
+        child: Some(child),
+        job,
+        pid,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// What the fake server saw, shared with the test.
+    #[derive(Default)]
+    struct FakeLog {
+        spawns: AtomicUsize,
+        initializes: AtomicUsize,
+        initialized_notifications: AtomicUsize,
+        init_params: StdMutex<Vec<Value>>,
+        cancelled: StdMutex<Vec<Value>>,
+        tools_list_calls: AtomicUsize,
+    }
+
+    /// In-memory MCP server. Tool calls by name:
+    /// - `echo`: returns its arguments right away;
+    /// - `slow`: answers after 400 ms;
+    /// - `hang`: never answers;
+    /// - `ask_roots`: sends a `roots/list` request to the client first and returns the error
+    ///   code it got back;
+    /// - `crash`: closes stdout (the process "dies").
+    ///
+    /// After `tools/list`, it sends `notifications/tools/list_changed` when `list_changed` is set.
+    async fn fake_server(
+        reader: tokio::io::DuplexStream,
+        writer: tokio::io::DuplexStream,
+        log: Arc<FakeLog>,
+        list_changed: bool,
+    ) {
+        let writer = Arc::new(AsyncMutex::new(writer));
+        let mut lines = BufReader::new(reader).lines();
+        let (roots_tx, roots_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let roots_rx = Arc::new(AsyncMutex::new(roots_rx));
+
+        async fn send(writer: &AsyncMutex<tokio::io::DuplexStream>, v: Value) {
+            let mut line = v.to_string();
+            line.push('\n');
+            let _ = writer.lock().await.write_all(line.as_bytes()).await;
+        }
+
+        while let Ok(Some(line)) = lines.next_line().await {
+            let msg: Value = serde_json::from_str(&line).expect("gateway sends JSON lines");
+            let id = msg.get("id").cloned();
+            let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+            match (method, id) {
+                ("", Some(_)) => {
+                    // Client's answer to our roots/list request.
+                    let _ = roots_tx.send(msg.clone());
+                }
+                ("initialize", Some(id)) => {
+                    log.initializes.fetch_add(1, Ordering::SeqCst);
+                    log.init_params.lock().unwrap().push(msg["params"].clone());
+                    let version = msg["params"]["protocolVersion"].clone();
+                    send(
+                        &writer,
+                        json!({"jsonrpc":"2.0","id":id,"result":{
+                            "protocolVersion": version,
+                            "capabilities": {"tools": {"listChanged": true}},
+                            "serverInfo": {"name": "fake", "version": "1"}
+                        }}),
+                    )
+                    .await;
+                }
+                ("notifications/initialized", None) => {
+                    log.initialized_notifications.fetch_add(1, Ordering::SeqCst);
+                }
+                ("notifications/cancelled", None) => {
+                    log.cancelled.lock().unwrap().push(msg["params"].clone());
+                }
+                ("tools/list", Some(id)) => {
+                    let n = log.tools_list_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    send(
+                        &writer,
+                        json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name": format!("v{n}")}]}}),
+                    )
+                    .await;
+                    if list_changed {
+                        send(
+                            &writer,
+                            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+                        )
+                        .await;
+                    }
+                }
+                ("tools/call", Some(id)) => {
+                    let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
+                    let args = msg["params"]["arguments"].clone();
+                    let writer = Arc::clone(&writer);
+                    let roots_rx = Arc::clone(&roots_rx);
+                    match tool.as_str() {
+                        "crash" => return,
+                        "hang" => {}
+                        _ => {
+                            tokio::spawn(async move {
+                                let result = match tool.as_str() {
+                                    "slow" => {
+                                        tokio::time::sleep(Duration::from_millis(400)).await;
+                                        json!({"tool": "slow"})
+                                    }
+                                    "ask_roots" => {
+                                        send(
+                                            &writer,
+                                            json!({"jsonrpc":"2.0","id":"srv-1","method":"roots/list"}),
+                                        )
+                                        .await;
+                                        let reply = roots_rx.lock().await.recv().await.unwrap();
+                                        json!({"rootsReply": reply})
+                                    }
+                                    _ => json!({"echo": args}),
+                                };
+                                send(&writer, json!({"jsonrpc":"2.0","id":id,"result":result}))
+                                    .await;
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn fake_backend_with(
+        timeout_ms: u64,
+        idle_ms: u64,
+        list_changed: bool,
+        disk_cache: &DiskSchemaCache,
+        cache_path: Option<PathBuf>,
+    ) -> (StdioMcpBackend, Arc<FakeLog>) {
+        let log = Arc::new(FakeLog::default());
+        let spawn_log = Arc::clone(&log);
+        let spawner: SpawnFn = Arc::new(move || {
+            spawn_log.spawns.fetch_add(1, Ordering::SeqCst);
+            let (client_w, server_r) = tokio::io::duplex(64 * 1024);
+            let (server_w, client_r) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(fake_server(
+                server_r,
+                server_w,
+                Arc::clone(&spawn_log),
+                list_changed,
+            ));
+            Ok(SpawnedTransport {
+                writer: Box::new(client_w),
+                reader: Box::new(client_r),
+                child: None,
+                job: None,
+                pid: Some(4242),
+            })
+        });
+        let config = McpBackendConfig {
+            command: "fake".to_string(),
+            args: vec![],
+            cwd: None,
+            env: HashMap::new(),
+            idle_ms,
+            timeout_ms,
+        };
+        let backend = StdioMcpBackend::with_spawner(
+            "fake".to_string(),
+            config,
+            disk_cache,
+            cache_path,
+            spawner,
+        );
+        (backend, log)
+    }
+
+    fn fake_backend() -> (StdioMcpBackend, Arc<FakeLog>) {
+        fake_backend_with(5_000, 60_000, false, &HashMap::new(), None)
+    }
+
+    fn call(id: Value, tool: &str) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":{"n":1}}})
+    }
+
+    fn client_initialize(id: i64) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18",
+            "capabilities":{"roots":{"listChanged":true},"sampling":{}},
+            "clientInfo":{"name":"claude-code","version":"2"}
+        }})
+    }
+
+    #[tokio::test]
+    async fn concurrent_clients_share_one_process_and_one_initialize() {
+        let (backend, log) = fake_backend();
+        let backend = Arc::new(backend);
+
+        // Eight "tabs" all use id 1, as independent MCP clients do.
+        let calls = (0..8).map(|_| {
+            let b = Arc::clone(&backend);
+            tokio::spawn(async move { b.handle_jsonrpc(call(json!(1), "echo")).await })
+        });
+        for joined in futures_util::future::join_all(calls).await {
+            let response = joined.unwrap().unwrap().unwrap();
+            assert_eq!(response["id"], json!(1));
+            assert_eq!(response["result"]["echo"]["n"], json!(1));
+        }
+
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(log.initializes.load(Ordering::SeqCst), 1);
+        assert_eq!(log.initialized_notifications.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn slow_call_from_one_client_does_not_block_another() {
+        let (backend, _log) = fake_backend();
+        let backend = Arc::new(backend);
+        // Warm up so the handshake is not part of the measurement.
+        backend
+            .handle_jsonrpc(call(json!(0), "echo"))
+            .await
+            .unwrap();
+
+        let slow_backend = Arc::clone(&backend);
+        let slow = tokio::spawn(async move {
+            slow_backend
+                .handle_jsonrpc(call(json!("slow-id"), "slow"))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let started = Instant::now();
+        let fast = backend
+            .handle_jsonrpc(call(json!("fast-id"), "echo"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fast["id"], json!("fast-id"));
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "fast call waited for the slow one"
+        );
+        assert!(!slow.is_finished(), "slow call should still be running");
+
+        let slow = slow.await.unwrap().unwrap().unwrap();
+        assert_eq!(slow["id"], json!("slow-id"));
+        assert_eq!(slow["result"]["tool"], json!("slow"));
+    }
+
+    #[tokio::test]
+    async fn client_initialize_is_forwarded_once_with_empty_capabilities() {
+        let (backend, log) = fake_backend();
+        let backend = Arc::new(backend);
+
+        let inits = (1..=3).map(|i| {
+            let b = Arc::clone(&backend);
+            tokio::spawn(async move { b.handle_jsonrpc(client_initialize(i)).await })
+        });
+        for (i, joined) in futures_util::future::join_all(inits)
+            .await
+            .into_iter()
+            .enumerate()
+        {
+            let response = joined.unwrap().unwrap().unwrap();
+            assert_eq!(response["id"], json!(i as i64 + 1));
+            assert_eq!(response["result"]["serverInfo"]["name"], json!("fake"));
+        }
+
+        assert_eq!(log.initializes.load(Ordering::SeqCst), 1);
+        let params = log.init_params.lock().unwrap()[0].clone();
+        assert_eq!(params["capabilities"], json!({}));
+        assert_eq!(params["protocolVersion"], json!("2025-06-18"));
+    }
+
+    #[tokio::test]
+    async fn synthetic_initialize_reuses_cached_protocol_version() {
+        let mut methods = HashMap::new();
+        methods.insert(
+            "initialize".to_string(),
+            json!({"jsonrpc":"2.0","id":7,"result":{"protocolVersion":"2025-03-26"}}),
+        );
+        let config_fp = config_fingerprint(&McpBackendConfig {
+            command: "fake".to_string(),
+            args: vec![],
+            cwd: None,
+            env: HashMap::new(),
+            idle_ms: 60_000,
+            timeout_ms: 5_000,
+        });
+        let mut disk = DiskSchemaCache::new();
+        disk.insert(
+            "fake".to_string(),
+            CachedBackendEntry {
+                fingerprint: config_fp,
+                methods,
+            },
+        );
+        let (backend, log) = fake_backend_with(5_000, 60_000, false, &disk, None);
+
+        // A cached initialize is answered without waking the process at all.
+        let init = backend
+            .handle_jsonrpc(client_initialize(5))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(init["id"], json!(5));
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 0);
+
+        backend
+            .handle_jsonrpc(call(json!(1), "echo"))
+            .await
+            .unwrap();
+        let params = log.init_params.lock().unwrap()[0].clone();
+        assert_eq!(params["protocolVersion"], json!("2025-03-26"));
+        assert_eq!(params["capabilities"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn server_to_client_requests_get_method_not_found() {
+        let (backend, _log) = fake_backend();
+        let response = backend
+            .handle_jsonrpc(call(json!(9), "ask_roots"))
+            .await
+            .unwrap()
+            .unwrap();
+        let reply = &response["result"]["rootsReply"];
+        assert_eq!(reply["id"], json!("srv-1"));
+        assert_eq!(reply["error"]["code"], json!(METHOD_NOT_FOUND));
+    }
+
+    #[tokio::test]
+    async fn timeout_fails_the_request_but_keeps_the_shared_process() {
+        let (backend, log) = fake_backend_with(1_000, 60_000, false, &HashMap::new(), None);
+
+        let err = backend
+            .handle_jsonrpc(call(json!(1), "hang"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+
+        // Same process, still usable by everyone.
+        let ok = backend
+            .handle_jsonrpc(call(json!(2), "echo"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok["id"], json!(2));
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 1);
+        assert!(backend.status_snapshot(0.0).running);
+
+        let cancelled = log.cancelled.lock().unwrap().clone();
+        assert_eq!(cancelled.len(), 1);
+        assert!(cancelled[0]["requestId"].is_u64());
+    }
+
+    #[tokio::test]
+    async fn crashed_process_fails_waiters_and_respawns_on_next_request() {
+        let (backend, log) = fake_backend();
+        let backend = Arc::new(backend);
+        backend
+            .handle_jsonrpc(call(json!(0), "echo"))
+            .await
+            .unwrap();
+
+        let waiting = {
+            let b = Arc::clone(&backend);
+            tokio::spawn(async move { b.handle_jsonrpc(call(json!(1), "hang")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let crash = backend.handle_jsonrpc(call(json!(2), "crash")).await;
+        assert!(crash.is_err());
+        let waiting = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("waiter must not hang until its timeout")
+            .unwrap();
+        assert!(waiting.is_err());
+
+        let ok = backend
+            .handle_jsonrpc(call(json!(3), "echo"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok["id"], json!(3));
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 2);
+        assert_eq!(log.initializes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn sleep_fails_in_flight_requests_and_next_request_respawns() {
+        let (backend, log) = fake_backend();
+        let backend = Arc::new(backend);
+        backend
+            .handle_jsonrpc(call(json!(0), "echo"))
+            .await
+            .unwrap();
+
+        let waiting = {
+            let b = Arc::clone(&backend);
+            tokio::spawn(async move { b.handle_jsonrpc(call(json!(1), "hang")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        backend.sleep().await;
+        assert!(!backend.status_snapshot(0.0).running);
+        let waiting = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("sleep must release waiters")
+            .unwrap();
+        assert!(waiting.is_err());
+
+        backend
+            .handle_jsonrpc(call(json!(2), "echo"))
+            .await
+            .unwrap();
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn ping_and_client_notifications_never_wake_the_backend() {
+        let (backend, log) = fake_backend();
+        let pong = backend
+            .handle_jsonrpc(json!({"jsonrpc":"2.0","id":"p","method":"ping"}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pong, json!({"jsonrpc":"2.0","id":"p","result":{}}));
+        let none = backend
+            .handle_jsonrpc(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await
+            .unwrap();
+        assert!(none.is_none());
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn tools_list_is_cached_but_paginated_calls_are_not() {
+        let (backend, log) = fake_backend();
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let first = backend.handle_jsonrpc(list.clone()).await.unwrap().unwrap();
+        let second = backend.handle_jsonrpc(list).await.unwrap().unwrap();
+        assert_eq!(first["result"], second["result"]);
+        assert_eq!(log.tools_list_calls.load(Ordering::SeqCst), 1);
+
+        let page = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"p2"}});
+        backend.handle_jsonrpc(page).await.unwrap().unwrap();
+        assert_eq!(log.tools_list_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn list_changed_notification_invalidates_cached_tools_list() {
+        let (backend, log) = fake_backend_with(5_000, 60_000, true, &HashMap::new(), None);
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        backend.handle_jsonrpc(list.clone()).await.unwrap().unwrap();
+        // Let the reader task process the list_changed notification sent after the response.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let again = backend.handle_jsonrpc(list).await.unwrap().unwrap();
+        assert_eq!(again["result"]["tools"][0]["name"], json!("v2"));
+        assert_eq!(log.tools_list_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn schema_cache_is_written_only_to_the_configured_path() {
+        let dir = std::env::temp_dir().join(format!("velox-mcp-cache-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("cache.json");
+        let (backend, _log) =
+            fake_backend_with(5_000, 60_000, false, &HashMap::new(), Some(path.clone()));
+        backend
+            .handle_jsonrpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .await
+            .unwrap();
+
+        let mut stored = DiskSchemaCache::new();
+        for _ in 0..50 {
+            stored = load_schema_cache_from_disk(Some(&path));
+            if stored
+                .get("fake")
+                .is_some_and(|e| e.methods.contains_key("tools/list"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let entry = stored.get("fake").expect("cache entry written");
+        assert!(entry.methods.contains_key("tools/list"));
+        assert!(entry.methods.contains_key("initialize"));
+    }
+
+    #[tokio::test]
+    async fn idle_reaper_stops_the_process_only_when_nothing_is_in_flight() {
+        let (backend, log) = fake_backend_with(5_000, 1, false, &HashMap::new(), None);
+        let backend = Arc::new(backend);
+        backend
+            .handle_jsonrpc(call(json!(0), "echo"))
+            .await
+            .unwrap();
+
+        let busy = {
+            let b = Arc::clone(&backend);
+            tokio::spawn(async move { b.handle_jsonrpc(call(json!(1), "slow")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            !backend.reap_if_idle().await,
+            "busy backend must not be reaped"
+        );
+        busy.await.unwrap().unwrap();
+
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(backend.reap_if_idle().await);
+        assert!(!backend.status_snapshot(0.0).running);
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn expand_env_refs_matches_claude_code_syntax() {
+        let lookup = |var: &str| match var {
+            "HOME_DIR" => Some("C:\\Users\\dev".to_string()),
+            "EMPTY" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(
+            expand_env_refs("${HOME_DIR}\\x", &lookup),
+            "C:\\Users\\dev\\x"
+        );
+        assert_eq!(expand_env_refs("${MISSING:-fallback}", &lookup), "fallback");
+        assert_eq!(expand_env_refs("${EMPTY:-fallback}", &lookup), "fallback");
+        assert_eq!(expand_env_refs("${MISSING}", &lookup), "${MISSING}");
+        assert_eq!(
+            expand_env_refs("a ${HOME_DIR} b ${", &lookup),
+            "a C:\\Users\\dev b ${"
+        );
+        assert_eq!(expand_env_refs("plain", &lookup), "plain");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_program_finds_cmd_shims_on_path() {
+        let dir = std::env::temp_dir().join(format!("velox-mcp-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fakenpx.cmd"), "@echo off\r\n").unwrap();
+        let path_var = std::env::join_paths([dir.clone()]).unwrap();
+
+        let resolved = resolve_program("fakenpx", Some(&path_var));
+        let explicit = resolve_program("C:\\tools\\python.exe", Some(&path_var));
+        let missing = resolve_program("nothing-here", Some(&path_var));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(resolved, dir.join("fakenpx.cmd"));
+        assert_eq!(explicit, PathBuf::from("C:\\tools\\python.exe"));
+        assert_eq!(missing, PathBuf::from("nothing-here"));
     }
 }

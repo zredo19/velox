@@ -13,7 +13,7 @@ fn default_timeout_ms() -> u64 {
 }
 
 /// Configuration for a single on-demand stdio MCP backend (compatible with `lazy-mcp-gateway/backends.json`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpBackendConfig {
     pub command: String,
     #[serde(default)]
