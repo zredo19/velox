@@ -1,23 +1,27 @@
 import type { AgentActivity } from "./agentActivity";
 import { shouldMarkSessionCompleted } from "./completionSound.ts";
+import { format } from "../i18n/core.ts";
+import { en } from "../i18n/en.ts";
 import type { AgentKind } from "../types/ipc";
 
 /** Why an agent wants the user back. */
 export type AttentionKind = "blocked" | "finished";
 
-/**
- * UI strings, kept whole (no sentence fragments glued together) so the ES/EN pass can extract
- * them as-is. Placeholders: agent = "Claude", title = session title, count = number of agents.
- */
-export const ATTENTION_TEXT = {
-  blockedTitle: (agent: string, title: string) => `${agent} · ${title} needs your input`,
-  finishedTitle: (agent: string, title: string) => `${agent} · ${title} finished`,
-  blockedBody: "Waiting for your permission or answer.",
-  finishedBody: "The agent finished its turn.",
-  groupBlockedTitle: (count: number) => `${count} agents need your input`,
-  groupFinishedTitle: (count: number) => `${count} agents finished`,
-  groupMixedTitle: (count: number) => `${count} agents need your attention`,
-} as const;
+export type AttentionMessageKey =
+  | "notify.blocked.title"
+  | "notify.finished.title"
+  | "notify.blocked.body"
+  | "notify.finished.body"
+  | "notify.group.blocked"
+  | "notify.group.finished"
+  | "notify.group.mixed";
+
+export type AttentionTranslator = (
+  key: AttentionMessageKey,
+  vars?: Record<string, string | number>,
+) => string;
+
+const defaultTranslate: AttentionTranslator = (key, vars) => format(en[key], vars);
 
 export const AGENT_LABELS: Record<AgentKind, string> = {
   claude: "Claude",
@@ -73,26 +77,33 @@ export interface NotificationContent {
 }
 
 /** One notification for one or several agents that asked for attention at about the same time. */
-export function buildAttentionNotification(items: ResolvedAttentionItem[]): NotificationContent | null {
+export function buildAttentionNotification(
+  items: ResolvedAttentionItem[],
+  translate: AttentionTranslator = defaultTranslate,
+): NotificationContent | null {
   if (items.length === 0) return null;
   const line = (item: ResolvedAttentionItem) =>
-    item.kind === "blocked"
-      ? ATTENTION_TEXT.blockedTitle(item.agentLabel, item.title)
-      : ATTENTION_TEXT.finishedTitle(item.agentLabel, item.title);
+    translate(item.kind === "blocked" ? "notify.blocked.title" : "notify.finished.title", {
+      agent: item.agentLabel,
+      title: item.title,
+    });
   if (items.length === 1) {
     const [item] = items;
     return {
       title: line(item),
-      body: item.kind === "blocked" ? ATTENTION_TEXT.blockedBody : ATTENTION_TEXT.finishedBody,
+      body: translate(item.kind === "blocked" ? "notify.blocked.body" : "notify.finished.body"),
     };
   }
   const allBlocked = items.every((i) => i.kind === "blocked");
   const allFinished = items.every((i) => i.kind === "finished");
-  const title = allBlocked
-    ? ATTENTION_TEXT.groupBlockedTitle(items.length)
-    : allFinished
-      ? ATTENTION_TEXT.groupFinishedTitle(items.length)
-      : ATTENTION_TEXT.groupMixedTitle(items.length);
+  const title = translate(
+    allBlocked
+      ? "notify.group.blocked"
+      : allFinished
+        ? "notify.group.finished"
+        : "notify.group.mixed",
+    { count: items.length },
+  );
   // Sessions that need input first: they are the ones blocking work.
   const ordered = [...items].sort((a, b) => Number(b.kind === "blocked") - Number(a.kind === "blocked"));
   return { title, body: ordered.map(line).join("\n") };

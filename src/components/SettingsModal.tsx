@@ -12,6 +12,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { useT } from "../i18n";
 import { playCompletionSound } from "../lib/completionSound";
 import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
@@ -19,6 +20,7 @@ import { useBackdropClose } from "../lib/useBackdropClose";
 import { THEME_OPTIONS } from "../themes/registry";
 import type { ColorMode, ThemePreference } from "../themes/types";
 import type { TeamSnapshot, VeloxConfig } from "../types/ipc";
+import { LanguagePicker } from "./LanguagePicker";
 import {
   DEFAULT_TEAM_CONFIG,
   TeamSettingsSection,
@@ -70,15 +72,18 @@ const FONT_PRESETS = [
 function ToggleSwitch({
   checked,
   onChange,
+  ariaLabel,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
+  ariaLabel?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={ariaLabel}
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-180 cursor-pointer ${
         checked
@@ -108,6 +113,7 @@ export function SettingsModal({
   onToggleCompletionSound,
   onSave,
 }: SettingsModalProps) {
+  const t = useT();
   const [draft, setDraft] = useState<VeloxConfig | null>(config);
   const [mcpPortInput, setMcpPortInput] = useState<string>(
     config ? String(config.mcpGatewayPort) : "43111",
@@ -155,7 +161,7 @@ export function SettingsModal({
     parsedMcpPort <= 65535;
   const mcpPortError = mcpPortValid
     ? null
-    : "MCP Gateway port must be between 1024 and 65535.";
+    : t("settings.err.mcpPort");
 
   const baselineConfigJson = useMemo(
     () => (config ? JSON.stringify(config) : ""),
@@ -209,7 +215,7 @@ export function SettingsModal({
       });
       onClose();
     } catch (err) {
-      setSaveError(getErrorMessage(err, "Failed to save settings"));
+      setSaveError(getErrorMessage(err, t("settings.err.save")));
     } finally {
       setSaving(false);
     }
@@ -261,7 +267,7 @@ export function SettingsModal({
         await onToggleCompletionSound(next);
       } catch (err) {
         setDraft((prev) => (prev ? { ...prev, completionSound: !next } : prev));
-        setSaveError(getErrorMessage(err, "Failed to update sound setting"));
+        setSaveError(getErrorMessage(err, t("settings.err.sound")));
       } finally {
         setTogglingSound(false);
       }
@@ -281,7 +287,7 @@ export function SettingsModal({
       await onSave({ ...config, notifications: next });
     } catch (err) {
       setDraft((prev) => (prev ? { ...prev, notifications: !next } : prev));
-      setSaveError(getErrorMessage(err, "Failed to update notification setting"));
+      setSaveError(getErrorMessage(err, t("settings.err.notifications")));
     } finally {
       setTogglingNotifications(false);
     }
@@ -313,18 +319,18 @@ export function SettingsModal({
               id="velox-settings-title"
               className="text-[14.5px] font-medium text-[var(--velox-ink)]"
             >
-              Settings
+              {t("settings.title")}
             </h2>
             {isDirty && (
               <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--velox-accent)]/15 text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30">
-                Unsaved
+                {t("settings.unsaved")}
               </span>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close settings"
+            aria-label={t("settings.close")}
             className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -333,14 +339,21 @@ export function SettingsModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
-          {/* Quick Sound Control (applies live immediately) */}
+          {/* Language (applies live immediately) */}
           <section className="space-y-2.5">
+            <div className="px-3.5 py-2.5 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
+              <LanguagePicker />
+            </div>
+          </section>
+
+          {/* Quick Sound Control (applies live immediately) */}
+          <section className="space-y-2.5 pt-4 border-t border-[var(--velox-border-subtle)]">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
-                Sound & notifications
+                {t("settings.section.sound")}
               </h3>
               <span className="text-[11px] text-[var(--velox-ink-muted)]">
-                Applies live
+                {t("settings.appliesLive")}
               </span>
             </div>
 
@@ -361,12 +374,12 @@ export function SettingsModal({
                 </span>
                 <div className="min-w-0">
                   <div className="text-[12.5px] text-[var(--velox-ink)]">
-                    Velox completion sound
+                    {t("settings.sound.title")}
                   </div>
                   <div className="text-[11.5px] text-[var(--velox-ink-soft)] truncate">
                     {soundEnabled
-                      ? "Plays a chime when an agent session finishes working"
-                      : "Muted — silent notifications only"}
+                      ? t("settings.sound.onDesc")
+                      : t("settings.sound.offDesc")}
                   </div>
                 </div>
               </div>
@@ -374,11 +387,11 @@ export function SettingsModal({
                 <button
                   type="button"
                   onClick={() => playCompletionSound(true)}
-                  title="Preview chime sound"
+                  title={t("settings.sound.testTooltip")}
                   className="h-8 px-2.5 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[11.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
-                  <span>Test</span>
+                  <span>{t("settings.sound.test")}</span>
                 </button>
                 <button
                   type="button"
@@ -394,12 +407,12 @@ export function SettingsModal({
                   {soundEnabled ? (
                     <>
                       <VolumeX className="w-3.5 h-3.5" />
-                      <span>Mute sound</span>
+                      <span>{t("settings.sound.mute")}</span>
                     </>
                   ) : (
                     <>
                       <Volume2 className="w-3.5 h-3.5" />
-                      <span>Enable sound</span>
+                      <span>{t("settings.sound.enable")}</span>
                     </>
                   )}
                 </button>
@@ -423,18 +436,19 @@ export function SettingsModal({
                 </span>
                 <div className="min-w-0">
                   <div className="text-[12.5px] text-[var(--velox-ink)]">
-                    Desktop notifications
+                    {t("settings.notify.title")}
                   </div>
                   <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
                     {notificationsEnabled
-                      ? "Notifies and flashes the taskbar when an agent needs your input or finishes while you are elsewhere"
-                      : "Off — no Windows notifications or taskbar flashing"}
+                      ? t("settings.notify.onDesc")
+                      : t("settings.notify.offDesc")}
                   </div>
                 </div>
               </div>
               <div className={togglingNotifications ? "opacity-50 pointer-events-none" : undefined}>
                 <ToggleSwitch
                   checked={notificationsEnabled}
+                  ariaLabel={t("settings.notify.title")}
                   onChange={() => void handleToggleNotifications()}
                 />
               </div>
@@ -444,20 +458,21 @@ export function SettingsModal({
           {/* Section 1: Memory & Hibernation */}
           <section className="space-y-3.5 pt-4 border-t border-[var(--velox-border-subtle)]">
             <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
-              Memory & hibernation
+              {t("settings.section.memory")}
             </h3>
 
             <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
               <div>
                 <div className="text-[12.5px] text-[var(--velox-ink)]">
-                  Lazy restore on startup
+                  {t("settings.lazyRestore.title")}
                 </div>
                 <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
-                  Load saved sessions as sleeping (0 MB RAM) until clicked
+                  {t("settings.lazyRestore.desc")}
                 </div>
               </div>
               <ToggleSwitch
                 checked={draft.lazyRestoreOnStartup}
+                ariaLabel={t("settings.lazyRestore.title")}
                 onChange={(checked) =>
                   setDraft({ ...draft, lazyRestoreOnStartup: checked })
                 }
@@ -467,12 +482,12 @@ export function SettingsModal({
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[12px] text-[var(--velox-ink-secondary)]">
-                  Auto-hibernate idle sessions
+                  {t("settings.hibernate.title")}
                 </span>
                 <span className="text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-soft)]">
                   {draft.autoHibernateMinutes === 0
-                    ? "Off"
-                    : `${draft.autoHibernateMinutes} min`}
+                    ? t("settings.hibernate.off")
+                    : t("settings.hibernate.minutes", { n: draft.autoHibernateMinutes })}
                 </span>
               </div>
               <div className="flex gap-1.5">
@@ -489,7 +504,7 @@ export function SettingsModal({
                         : "bg-[var(--velox-canvas)]/80 border-[var(--velox-border-subtle)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:border-[var(--velox-border-strong)]"
                     }`}
                   >
-                    {mins === 0 ? "Off" : `${mins}m`}
+                    {mins === 0 ? t("settings.hibernate.off") : t("settings.hibernate.minutesShort", { n: mins })}
                   </button>
                 ))}
               </div>
@@ -498,7 +513,7 @@ export function SettingsModal({
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[12px] text-[var(--velox-ink-secondary)]">
-                  Scrollback cap per pane
+                  {t("settings.scrollback.title")}
                 </span>
                 <span className="text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-soft)]">
                   {Math.round(draft.scrollbackBytes / (1024 * 1024))} MB
@@ -528,20 +543,21 @@ export function SettingsModal({
           {/* Section 2: Lazy MCP Gateway */}
           <section className="space-y-3 pt-4 border-t border-[var(--velox-border-subtle)]">
             <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
-              Lazy MCP Gateway
+              {t("settings.section.mcp")}
             </h3>
 
             <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
               <div>
                 <div className="text-[12.5px] text-[var(--velox-ink)]">
-                  Enable embedded gateway
+                  {t("settings.mcp.enable")}
                 </div>
                 <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
-                  Scale stdio MCP backends to zero when idle
+                  {t("settings.mcp.enableDesc")}
                 </div>
               </div>
               <ToggleSwitch
                 checked={draft.mcpGatewayEnabled}
+                ariaLabel={t("settings.mcp.enable")}
                 onChange={(checked) =>
                   setDraft({ ...draft, mcpGatewayEnabled: checked })
                 }
@@ -551,7 +567,7 @@ export function SettingsModal({
             <div className="grid grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-                  Port
+                  {t("settings.mcp.port")}
                 </label>
                 <input
                   type="text"
@@ -574,7 +590,7 @@ export function SettingsModal({
               </div>
               <div className="col-span-2">
                 <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-                  backends.json path
+                  {t("settings.mcp.backendsPath")}
                 </label>
                 <input
                   type="text"
@@ -594,12 +610,12 @@ export function SettingsModal({
           {/* Section 3: Terminal & Workspace */}
           <section className="space-y-3 pt-4 border-t border-[var(--velox-border-subtle)]">
             <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
-              Terminal & workspace
+              {t("settings.section.terminal")}
             </h3>
 
             <div>
               <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-                Default working directory
+                {t("settings.defaultCwd")}
               </label>
               <div className="flex gap-2">
                 <input
@@ -616,7 +632,7 @@ export function SettingsModal({
                   className="h-9 px-3 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.97] border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-all cursor-pointer"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)]" />
-                  <span>Browse</span>
+                  <span>{t("settings.browse")}</span>
                 </button>
               </div>
             </div>
@@ -624,7 +640,7 @@ export function SettingsModal({
             <div className="grid grid-cols-3 gap-2.5">
               <div className="col-span-2">
                 <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-                  Font family
+                  {t("settings.fontFamily")}
                 </label>
                 <input
                   type="text"
@@ -637,11 +653,12 @@ export function SettingsModal({
               </div>
               <div>
                 <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-                  Font size ({draft.fontSize}px)
+                  {t("settings.fontSize", { size: draft.fontSize })}
                 </label>
                 <div className="flex items-center gap-1.5 h-9">
                   <button
                     type="button"
+                    aria-label={t("settings.fontSize.decrease")}
                     onClick={() =>
                       setDraft({
                         ...draft,
@@ -657,6 +674,7 @@ export function SettingsModal({
                   </span>
                   <button
                     type="button"
+                    aria-label={t("settings.fontSize.increase")}
                     onClick={() =>
                       setDraft({
                         ...draft,
@@ -702,14 +720,15 @@ export function SettingsModal({
             <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
               <div>
                 <div className="text-[12.5px] text-[var(--velox-ink)]">
-                  Animated backgrounds
+                  {t("settings.animatedBg.title")}
                 </div>
                 <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
-                  Live OffscreenCanvas wallpaper for agents & custom themes
+                  {t("settings.animatedBg.desc")}
                 </div>
               </div>
               <ToggleSwitch
                 checked={draft.animatedBackgrounds}
+                ariaLabel={t("settings.animatedBg.title")}
                 onChange={(checked) =>
                   setDraft({ ...draft, animatedBackgrounds: checked })
                 }
@@ -721,12 +740,12 @@ export function SettingsModal({
               <div className="flex items-center justify-between gap-2 mb-2">
                 <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--velox-ink-secondary)]">
                   <Palette className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
-                  Appearance & custom themes
+                  {t("settings.appearance")}
                 </span>
                 <div className="flex items-center gap-2">
                   <div
                     role="group"
-                    aria-label="Color mode"
+                    aria-label={t("themes.colorMode")}
                     className="h-6 p-0.5 rounded-md bg-[var(--velox-canvas)] border border-[var(--velox-border)] inline-flex items-center"
                   >
                     <button
@@ -740,7 +759,7 @@ export function SettingsModal({
                       }`}
                     >
                       <Moon className="w-2.5 h-2.5" />
-                      <span>Dark</span>
+                      <span>{t("themes.dark")}</span>
                     </button>
                     <button
                       type="button"
@@ -753,7 +772,7 @@ export function SettingsModal({
                       }`}
                     >
                       <Sun className="w-2.5 h-2.5" />
-                      <span>Light</span>
+                      <span>{t("themes.light")}</span>
                     </button>
                   </div>
                 </div>
@@ -764,7 +783,11 @@ export function SettingsModal({
                   const swatches = colorMode === "light" ? meta.lightSwatches : meta.swatches;
                   const [bg, , accent, accentSoft] = swatches;
                   const label =
-                    colorMode === "light" ? (meta.lightLabel ?? meta.label) : meta.label;
+                    meta.id === "auto"
+                      ? t("themes.label.auto")
+                      : colorMode === "light"
+                        ? (meta.lightLabel ?? meta.label)
+                        : meta.label;
                   return (
                     <button
                       key={meta.id}
@@ -828,18 +851,23 @@ export function SettingsModal({
             <div className="min-w-0 text-[11.5px] text-[var(--velox-danger-text)] truncate">
               {saveError ?? mcpPortError ?? teamValidation.summaryError}
             </div>
-          ) : (
-            <span className="text-[11px] text-[var(--velox-ink-muted)] hidden sm:inline">
-              Tip: Press <span className="velox-kbd">Ctrl+S</span> to save
-            </span>
-          )}
+          ) : (() => {
+            const [tipBefore, tipAfter = ""] = t("settings.saveTip", { shortcut: "\0" }).split("\0");
+            return (
+              <span className="text-[11px] text-[var(--velox-ink-muted)] hidden sm:inline">
+                {tipBefore}
+                <span className="velox-kbd">Ctrl+S</span>
+                {tipAfter}
+              </span>
+            );
+          })()}
           <div className="flex items-center gap-2 shrink-0 ml-auto">
             <button
               type="button"
               onClick={onClose}
               className="h-8 px-3.5 rounded-lg text-[12.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="button"
@@ -847,7 +875,7 @@ export function SettingsModal({
               onClick={() => void handleSave()}
               className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 active:scale-[0.98] text-[var(--velox-accent-fg)] text-[12.5px] font-semibold transition-all cursor-pointer disabled:opacity-50"
             >
-              {saving ? "Saving..." : "Save changes"}
+              {saving ? t("common.saving") : t("settings.saveChanges")}
             </button>
           </div>
         </div>
