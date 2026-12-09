@@ -77,6 +77,25 @@ export const en = {
   "usage.meters.aria": "Customize usage meters",
   "usage.saved": "Usage meters saved",
 
+  // Agent launcher
+  "launcher.title": "Launch agent",
+  "launcher.subtitle": "Pick an agent and project folder — press 1–{max} or Enter",
+  "launcher.close": "Close launcher",
+  "launcher.missing": "missing",
+  "launcher.folder": "Workspace folder",
+  "launcher.browse": "Browse",
+  "launcher.browseFailed": "Failed to open folder picker",
+  "launcher.label": "Session label (optional)",
+  "launcher.label.placeholder": "Defaults to folder name",
+  "launcher.launch": "Launch {agent}",
+  "launcher.launchAgent": "Launch agent",
+
+  // Empty state
+  "empty.title": "Start an agent session",
+  "empty.sleepHint": "Idle sessions sleep at 0 MB",
+  "empty.openLauncher": "Open launcher",
+  "empty.palette": "Command palette",
+
   // Flow mode & music
   "flow.title": "Flow mode",
   "flow.panel.aria": "Coding music",

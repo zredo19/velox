@@ -2,6 +2,7 @@ import { memo } from "react";
 import { Command, Folder, Plus } from "lucide-react";
 import type { AgentPreset } from "../types/ipc";
 import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
+import { useT } from "../i18n";
 
 export interface EmptyStateProps {
   presets: AgentPreset[];
@@ -23,6 +24,7 @@ export const EmptyState = memo(function EmptyState({
   onOpenLauncher,
   onOpenPalette,
 }: EmptyStateProps) {
+  const t = useT();
   const folderName = getFolderName(defaultCwd || ".");
 
   return (
@@ -43,14 +45,14 @@ export const EmptyState = memo(function EmptyState({
         </div>
 
         <h1 className="text-[21px] font-medium tracking-[-0.02em] text-[var(--velox-ink)]">
-          Start an agent session
+          {t("empty.title")}
         </h1>
 
         <div className="mt-2 flex items-center gap-1.5 text-[12.5px] text-[var(--velox-ink-soft)]">
           <Folder className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
           <span className="font-mono">{folderName}</span>
           <span className="text-[var(--velox-ink-faint)]">·</span>
-          <span>Idle sessions sleep at 0 MB</span>
+          <span>{t("empty.sleepHint")}</span>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 w-full mt-7">
@@ -108,7 +110,7 @@ export const EmptyState = memo(function EmptyState({
             className="velox-accent-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/12 hover:bg-[var(--velox-accent)]/22 active:scale-[0.98] border border-[var(--velox-accent)]/28 transition-all cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Open launcher</span>
+            <span>{t("empty.openLauncher")}</span>
             <span className="velox-kbd ml-0.5">Ctrl+N</span>
           </button>
 
@@ -119,7 +121,7 @@ export const EmptyState = memo(function EmptyState({
               className="velox-card-porcelain inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] bg-[var(--velox-surface)] hover:bg-[var(--velox-elevated)] active:scale-[0.98] border border-[var(--velox-border)] transition-all cursor-pointer"
             >
               <Command className="w-3.5 h-3.5" />
-              <span>Command palette</span>
+              <span>{t("empty.palette")}</span>
               <span className="velox-kbd ml-0.5">Ctrl+K</span>
             </button>
           )}

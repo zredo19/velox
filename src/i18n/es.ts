@@ -75,6 +75,25 @@ export const es: Record<MessageKey, string> = {
   "usage.meters.aria": "Personalizar medidores de uso",
   "usage.saved": "Medidores de uso guardados",
 
+  // Agent launcher
+  "launcher.title": "Lanzar agente",
+  "launcher.subtitle": "Elige un agente y la carpeta del proyecto: pulsa 1–{max} o Enter",
+  "launcher.close": "Cerrar el launcher",
+  "launcher.missing": "no instalado",
+  "launcher.folder": "Carpeta del proyecto",
+  "launcher.browse": "Examinar",
+  "launcher.browseFailed": "No se pudo abrir el selector de carpetas",
+  "launcher.label": "Nombre de la sesión (opcional)",
+  "launcher.label.placeholder": "Por defecto, el nombre de la carpeta",
+  "launcher.launch": "Lanzar {agent}",
+  "launcher.launchAgent": "Lanzar agente",
+
+  // Empty state
+  "empty.title": "Inicia una sesión de agente",
+  "empty.sleepHint": "Las sesiones inactivas duermen a 0 MB",
+  "empty.openLauncher": "Abrir el launcher",
+  "empty.palette": "Paleta de comandos",
+
   // Flow mode & music
   "flow.title": "Modo flow",
   "flow.panel.aria": "Música para programar",
