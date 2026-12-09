@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Keyboard, X } from "lucide-react";
+import { useT, type MessageKey } from "../i18n";
 import { useBackdropClose } from "../lib/useBackdropClose";
 
 export interface ShortcutsModalProps {
@@ -7,46 +8,59 @@ export interface ShortcutsModalProps {
   onClose: () => void;
 }
 
-const GROUPS = [
+type KeyToken = string | { key: MessageKey };
+
+interface ShortcutGroup {
+  titleKey: MessageKey;
+  items: { keys: KeyToken[]; labelKey: MessageKey }[];
+}
+
+const GROUPS: ShortcutGroup[] = [
   {
-    title: "Navigation & Palette",
+    titleKey: "shortcuts.group.navigation",
     items: [
-      { keys: ["Ctrl", "K"], label: "Command palette" },
-      { keys: ["Ctrl", "1–9"], label: "Switch to session 1–9" },
-      { keys: ["Ctrl", "Shift", "B"], label: "Toggle sidebar" },
-      { keys: ["Ctrl", "Shift", "M"], label: "Lazy MCP Gateway drawer" },
-      { keys: ["Ctrl", "Shift", "T"], label: "Themes & wallpapers gallery" },
-      { keys: ["Ctrl", "Shift", "L"], label: "Toggle light / dark mode" },
-      { keys: ["Ctrl", "Shift", "F"], label: "Play / pause flow music" },
-      { keys: ["Ctrl", ","], label: "Open settings" },
-      { keys: ["Ctrl", "/"], label: "Keyboard shortcuts" },
+      { keys: ["Ctrl", "K"], labelKey: "shortcuts.item.palette" },
+      { keys: ["Ctrl", "1–9"], labelKey: "shortcuts.item.switchSession" },
+      { keys: ["Ctrl+Tab", "Ctrl+Shift+Tab"], labelKey: "shortcuts.item.cycleSession" },
+      { keys: ["Ctrl", "Shift", "S"], labelKey: "shortcuts.item.toggleSplit" },
+      { keys: [{ key: "shortcuts.key.drag" }], labelKey: "shortcuts.item.dragSplit" },
+      { keys: ["Ctrl", "Shift", "B"], labelKey: "shortcuts.item.toggleSidebar" },
+      { keys: ["Ctrl", "Shift", "M"], labelKey: "shortcuts.item.mcpDrawer" },
+      { keys: ["Ctrl", "Shift", "T"], labelKey: "shortcuts.item.themes" },
+      { keys: ["Ctrl", "Shift", "L"], labelKey: "shortcuts.item.colorMode" },
+      { keys: ["Ctrl", "Shift", "F"], labelKey: "shortcuts.item.flowMusic" },
+      { keys: ["Ctrl", ","], labelKey: "shortcuts.item.settings" },
+      { keys: ["Ctrl", "/"], labelKey: "shortcuts.item.shortcuts" },
     ],
   },
   {
-    title: "Sessions",
+    titleKey: "shortcuts.group.sessions",
     items: [
-      { keys: ["Ctrl", "N"], label: "Launch new agent session" },
-      { keys: ["Ctrl", "Shift", "H"], label: "Hibernate active session (0 MB)" },
-      { keys: ["Ctrl", "W"], label: "Close session (outside terminal)" },
-      { keys: ["Double-click"], label: "Rename session in sidebar" },
+      { keys: ["Ctrl", "N"], labelKey: "shortcuts.item.newSession" },
+      { keys: ["Ctrl", "Shift", "H"], labelKey: "shortcuts.item.hibernate" },
+      { keys: ["Ctrl", "W"], labelKey: "shortcuts.item.closeSession" },
+      { keys: [{ key: "shortcuts.key.doubleClick" }], labelKey: "shortcuts.item.renameSession" },
     ],
   },
   {
-    title: "Terminal & Zoom",
+    titleKey: "shortcuts.group.terminal",
     items: [
-      { keys: ["Click"], label: "Move cursor inside active prompt text" },
-      { keys: ["Select", "Backspace"], label: "Delete selected prompt text in one shot" },
-      { keys: ["Select"], label: "Auto-copy text (works in Claude, Agy & TUIs)" },
-      { keys: ["Ctrl", "C"], label: "Copy selection (or interrupt if empty)" },
-      { keys: ["Ctrl", "V"], label: "Paste text or clipboard images" },
-      { keys: ["Ctrl", "="], label: "Increase terminal font size" },
-      { keys: ["Ctrl", "-"], label: "Decrease terminal font size" },
-      { keys: ["Ctrl", "0"], label: "Reset terminal font size" },
+      { keys: ["Ctrl", "Alt", "F"], labelKey: "shortcuts.item.find" },
+      { keys: ["Enter", "Shift+Enter"], labelKey: "shortcuts.item.findNav" },
+      { keys: [{ key: "shortcuts.key.click" }], labelKey: "shortcuts.item.promptClick" },
+      { keys: [{ key: "shortcuts.key.select" }, "Backspace"], labelKey: "shortcuts.item.promptDelete" },
+      { keys: [{ key: "shortcuts.key.select" }], labelKey: "shortcuts.item.autoCopy" },
+      { keys: ["Ctrl", "C"], labelKey: "shortcuts.item.copy" },
+      { keys: ["Ctrl", "V"], labelKey: "shortcuts.item.paste" },
+      { keys: ["Ctrl", "="], labelKey: "shortcuts.item.zoomIn" },
+      { keys: ["Ctrl", "-"], labelKey: "shortcuts.item.zoomOut" },
+      { keys: ["Ctrl", "0"], labelKey: "shortcuts.item.zoomReset" },
     ],
   },
 ];
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
+  const t = useT();
   const backdropClose = useBackdropClose(onClose);
 
   useEffect(() => {
@@ -80,13 +94,13 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
               id="velox-shortcuts-title"
               className="text-[14.5px] font-medium text-[var(--velox-ink)]"
             >
-              Keyboard shortcuts
+              {t("shortcuts.title")}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close keyboard shortcuts"
+            aria-label={t("shortcuts.close")}
             className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -95,25 +109,29 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
 
         <div className="p-5 space-y-5 max-h-[75vh] overflow-y-auto">
           {GROUPS.map((group) => (
-            <div key={group.title}>
+            <div key={group.titleKey}>
               <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-                {group.title}
+                {t(group.titleKey)}
               </h3>
               <div className="space-y-1.5">
                 {group.items.map((item) => (
                   <div
-                    key={item.label}
-                    className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[var(--velox-canvas)]/70 border border-[var(--velox-border-subtle)]"
+                    key={item.labelKey}
+                    className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-lg bg-[var(--velox-canvas)]/70 border border-[var(--velox-border-subtle)]"
                   >
                     <span className="text-[12.5px] text-[var(--velox-ink-secondary)]">
-                      {item.label}
+                      {t(item.labelKey)}
                     </span>
-                    <div className="flex items-center gap-1">
-                      {item.keys.map((k) => (
-                        <span key={k} className="velox-kbd">
-                          {k}
-                        </span>
-                      ))}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {item.keys.map((token) => {
+                        const text = typeof token === "string" ? token : t(token.key);
+                        const reactKey = typeof token === "string" ? token : token.key;
+                        return (
+                          <span key={reactKey} className="velox-kbd">
+                            {text}
+                          </span>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}

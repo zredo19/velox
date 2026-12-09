@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Copy,
   Cpu,
+  Folder,
   Keyboard,
   Minus,
   Moon,
@@ -21,6 +22,9 @@ import {
   useMcpSnapshot,
   useSystemTelemetrySnapshot,
 } from "../hooks/useSystemTelemetry";
+import { useSessionWindowTitle } from "../hooks/useSessionTaskTitle";
+import { useT } from "../i18n";
+import { cleanAgentTitle, stripCopySuffix } from "../lib/sessionTitles";
 import { getFolderBasename } from "../lib/workspaces";
 import type { ColorMode } from "../themes/types";
 import type {
@@ -77,11 +81,17 @@ const RamPill = memo(function RamPill({
 }: {
   onToggleMcpDrawer: () => void;
 }) {
+  const t = useT();
   const telemetry = useSystemTelemetrySnapshot();
   const totalMb = telemetry?.totalMemoryMb ?? 0;
   const ramTooltip = telemetry
-    ? `Total ${formatMb(telemetry.totalMemoryMb)} â€” App ${formatMb(telemetry.appMemoryMb)} Â· Agents ${formatMb(telemetry.sessionsMemoryMb)} Â· MCP ${formatMb(telemetry.mcpMemoryMb)} (click to inspect)`
-    : "Memory telemetry";
+    ? t("titlebar.ram.tooltip", {
+        total: formatMb(telemetry.totalMemoryMb),
+        app: formatMb(telemetry.appMemoryMb),
+        agents: formatMb(telemetry.sessionsMemoryMb),
+        mcp: formatMb(telemetry.mcpMemoryMb),
+      })
+    : t("titlebar.ram.empty");
 
   return (
     <button
@@ -104,6 +114,7 @@ const McpPill = memo(function McpPill({
   mcpDrawerOpen: boolean;
   onToggleMcpDrawer: () => void;
 }) {
+  const t = useT();
   const mcp = useMcpSnapshot();
   const activeMcps = mcp?.activeBackends ?? 0;
   const totalMcps = mcp?.totalBackends ?? 0;
@@ -112,8 +123,8 @@ const McpPill = memo(function McpPill({
     <button
       type="button"
       onClick={onToggleMcpDrawer}
-      title="Lazy MCP Gateway controls (Ctrl+Shift+M)"
-      aria-label="Toggle Lazy MCP Gateway drawer"
+      title={t("titlebar.mcp.tooltip")}
+      aria-label={t("titlebar.mcp.aria")}
       style={{ boxShadow: mcpDrawerOpen ? undefined : "var(--velox-pill-shadow)" }}
       className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-all duration-150 cursor-pointer ${
         mcpDrawerOpen
@@ -159,6 +170,7 @@ export const TitleBar = memo(function TitleBar({
   usageSnapshot = null,
   onOpenUsage,
 }: TitleBarProps) {
+  const t = useT();
   const [maximized, setMaximized] = useState(false);
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
   const teamBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -232,12 +244,22 @@ export const TitleBar = memo(function TitleBar({
   }, []);
 
   const cwdBasename = activeSession ? getFolderBasename(activeSession.cwd) : "";
+  const cwdRepeatsTitle =
+    !!activeSession &&
+    cwdBasename.toLowerCase() === stripCopySuffix(activeSession.title).toLowerCase();
+  const activeTitle = activeSession?.title;
+  const activeCwd = activeSession?.cwd;
+  const selectTaskTitle = useCallback(
+    (raw: string) => cleanAgentTitle(raw, { sessionTitle: activeTitle, cwd: activeCwd }),
+    [activeTitle, activeCwd],
+  );
+  const activeTaskTitle = useSessionWindowTitle(activeSession?.id, selectTaskTitle);
   const fullControlPeers = team?.fullControlPeers ?? [];
   const fullControlLabel =
     fullControlPeers.length === 1
-      ? `${fullControlPeers[0]} tiene control total`
+      ? t("titlebar.fullControl.one", { peer: fullControlPeers[0] })
       : fullControlPeers.length > 1
-        ? `${fullControlPeers.join(", ")} tienen control total`
+        ? t("titlebar.fullControl.many", { peers: fullControlPeers.join(", ") })
         : null;
 
   return (
@@ -247,8 +269,8 @@ export const TitleBar = memo(function TitleBar({
         <button
           type="button"
           onClick={onToggleSidebar}
-          title={sidebarOpen ? "Hide sidebar (Ctrl+Shift+B)" : "Show sidebar (Ctrl+Shift+B)"}
-          aria-label="Toggle sidebar"
+          title={sidebarOpen ? t("titlebar.sidebar.hide") : t("titlebar.sidebar.show")}
+          aria-label={t("titlebar.sidebar.aria")}
           className={`relative h-7 w-7 flex items-center justify-center rounded-md transition-all duration-150 active:scale-95 cursor-pointer ${
             sidebarOpen
               ? "text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -277,27 +299,30 @@ export const TitleBar = memo(function TitleBar({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenLauncher}
-          title="New agent session (Ctrl+N)"
-          aria-label="New agent session"
-          className="velox-accent-btn h-6 px-2 flex items-center gap-1 rounded-md text-[12px] font-medium text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 active:scale-[0.97] border border-[var(--velox-accent)]/28 transition-all duration-150 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">New</span>
-        </button>
+        {/* The sidebar has its own "+ New"; only offer this one while the sidebar is hidden. */}
+        {!sidebarOpen && (
+          <button
+            type="button"
+            onClick={onOpenLauncher}
+            title={t("titlebar.new.tooltip")}
+            aria-label={t("titlebar.new.aria")}
+            className="velox-accent-btn h-6 px-2 flex items-center gap-1 rounded-md text-[12px] font-medium text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 active:scale-[0.97] border border-[var(--velox-accent)]/28 transition-all duration-150 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{t("titlebar.new")}</span>
+          </button>
+        )}
 
         <button
           type="button"
           onClick={onOpenPalette}
-          title="Command palette (Ctrl+K)"
-          aria-label="Open command palette"
+          title={t("titlebar.palette.tooltip")}
+          aria-label={t("titlebar.palette.aria")}
           style={{ boxShadow: "var(--velox-pill-shadow)" }}
           className="hidden lg:inline-flex h-6 px-2 items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
         >
           <Search className="w-3 h-3" />
-          <span>Searchâ€¦</span>
+          <span>{t("titlebar.search")}</span>
           <span className="text-[10px] font-mono text-[var(--velox-ink-faint)] pl-1">Ctrl K</span>
         </button>
       </div>
@@ -311,7 +336,7 @@ export const TitleBar = memo(function TitleBar({
         {activeSession ? (
           <div
             data-tauri-drag-region
-            className="flex items-center gap-2 min-w-0 max-w-md"
+            className="flex items-center gap-2 min-w-0 max-w-xl"
           >
             <AgentIcon
               kind={activeSession.activeAgent ?? activeSession.agentKind}
@@ -341,13 +366,24 @@ export const TitleBar = memo(function TitleBar({
                 {activeSession.profile}
               </span>
             )}
+            {activeTaskTitle && (
+              <span
+                data-tauri-drag-region
+                title={activeTaskTitle}
+                className="min-w-0 shrink-[3] text-[12px] text-[var(--velox-ink-muted)] truncate hidden md:inline"
+              >
+                · {activeTaskTitle}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => onCopyPath?.(activeSession.cwd)}
-              title={`Copy path: ${activeSession.cwd}`}
-              className="text-[11.5px] font-mono text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] truncate hidden md:inline px-1.5 py-0.5 rounded hover:bg-[var(--velox-tint)] transition-colors cursor-pointer"
+              title={t("titlebar.copyPath", { path: activeSession.cwd })}
+              aria-label={t("titlebar.copyPath", { path: activeSession.cwd })}
+              className="shrink-0 text-[11.5px] font-mono text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] truncate hidden md:inline-flex items-center px-1.5 py-0.5 rounded hover:bg-[var(--velox-tint)] transition-colors cursor-pointer"
             >
-              {cwdBasename}
+              {/* The folder name only repeats the title for most sessions: show an icon then. */}
+              {cwdRepeatsTitle ? <Folder className="w-3 h-3" /> : cwdBasename}
             </button>
           </div>
         ) : (
@@ -355,7 +391,7 @@ export const TitleBar = memo(function TitleBar({
             data-tauri-drag-region
             className="text-[12px] text-[var(--velox-ink-muted)] pointer-events-none"
           >
-            Ready
+            {t("titlebar.ready")}
           </span>
         )}
       </div>
@@ -367,7 +403,7 @@ export const TitleBar = memo(function TitleBar({
             <button
               type="button"
               onClick={onOpenSettings}
-              title={`${fullControlLabel} â€” clic para abrir Ajustes â†’ Team y desactivar`}
+              title={t("titlebar.fullControl.tooltip", { label: fullControlLabel })}
               aria-label={fullControlLabel}
               className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-amber-500/18 hover:bg-amber-500/28 border border-amber-500/40 text-[11.5px] font-medium text-[var(--velox-warning-text-strong)] transition-colors cursor-pointer shrink-0"
             >
@@ -402,10 +438,13 @@ export const TitleBar = memo(function TitleBar({
                 onClick={() => setTeamPopoverOpen((v) => !v)}
                 title={
                   team.watchers.length > 0
-                    ? `Team tasks Â· ${team.watchers.length} watching (${team.watchers.join(", ")})`
-                    : "Team tasks"
+                    ? t("titlebar.team.tooltipWatching", {
+                        count: team.watchers.length,
+                        names: team.watchers.join(", "),
+                      })
+                    : t("titlebar.team.tooltip")
                 }
-                aria-label="Toggle team tasks popover"
+                aria-label={t("titlebar.team.aria")}
                 aria-expanded={teamPopoverOpen}
                 style={{ boxShadow: teamPopoverOpen ? undefined : "var(--velox-pill-shadow)" }}
                 className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
@@ -420,7 +459,7 @@ export const TitleBar = memo(function TitleBar({
                 </span>
                 {team.watchers.length > 0 && (
                   <span className="text-[var(--velox-ink-muted)]">
-                    Â· {team.watchers.length} watching
+                    {t("titlebar.team.watching", { count: team.watchers.length })}
                   </span>
                 )}
                 {pendingIncomingCount > 0 && (
@@ -447,8 +486,8 @@ export const TitleBar = memo(function TitleBar({
           <button
             type="button"
             onClick={onOpenThemes}
-            title="Themes & wallpapers (Ctrl+Shift+T)"
-            aria-label="Open theme picker"
+            title={t("titlebar.themes.tooltip")}
+            aria-label={t("titlebar.themes.aria")}
             className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-accent-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
             <Palette className="w-3.5 h-3.5" />
@@ -458,13 +497,9 @@ export const TitleBar = memo(function TitleBar({
             type="button"
             onClick={onToggleColorMode}
             title={
-              colorMode === "dark"
-                ? "Switch to light mode (Ctrl+Shift+L)"
-                : "Switch to dark mode (Ctrl+Shift+L)"
+              colorMode === "dark" ? t("titlebar.toLight.tooltip") : t("titlebar.toDark.tooltip")
             }
-            aria-label={
-              colorMode === "dark" ? "Switch to light mode" : "Switch to dark mode"
-            }
+            aria-label={colorMode === "dark" ? t("titlebar.toLight.aria") : t("titlebar.toDark.aria")}
             aria-pressed={colorMode === "light"}
             className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] active:scale-95 transition-all cursor-pointer"
           >
@@ -478,8 +513,8 @@ export const TitleBar = memo(function TitleBar({
           <button
             type="button"
             onClick={onOpenShortcuts}
-            title="Keyboard shortcuts (Ctrl+/)"
-            aria-label="Keyboard shortcuts"
+            title={t("titlebar.shortcuts.tooltip")}
+            aria-label={t("titlebar.shortcuts.aria")}
             className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
             <Keyboard className="w-3.5 h-3.5" />
@@ -489,8 +524,8 @@ export const TitleBar = memo(function TitleBar({
             <button
               type="button"
               onClick={onOpenSettings}
-              title="Settings (Ctrl+,)"
-              aria-label="Open settings"
+              title={t("titlebar.settings.tooltip")}
+              aria-label={t("titlebar.settings.aria")}
               className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
             >
               <Settings className="w-3.5 h-3.5" />
@@ -503,7 +538,7 @@ export const TitleBar = memo(function TitleBar({
           <button
             type="button"
             onClick={handleMinimize}
-            aria-label="Minimize window"
+            aria-label={t("titlebar.window.minimize")}
             className="h-full w-11 flex items-center justify-center text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-tint)] hover:text-[var(--velox-ink)] transition-colors"
           >
             <Minus className="w-3.5 h-3.5" />
@@ -511,7 +546,7 @@ export const TitleBar = memo(function TitleBar({
           <button
             type="button"
             onClick={handleToggleMaximize}
-            aria-label={maximized ? "Restore window" : "Maximize window"}
+            aria-label={maximized ? t("titlebar.window.restore") : t("titlebar.window.maximize")}
             className="h-full w-11 flex items-center justify-center text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-tint)] hover:text-[var(--velox-ink)] transition-colors"
           >
             {maximized ? (
@@ -523,7 +558,7 @@ export const TitleBar = memo(function TitleBar({
           <button
             type="button"
             onClick={handleClose}
-            aria-label="Close window"
+            aria-label={t("titlebar.window.close")}
             className="h-full w-11 flex items-center justify-center text-[var(--velox-ink-secondary)] hover:bg-[#E11D48] hover:text-white transition-colors"
           >
             <X className="w-3.5 h-3.5" />

@@ -63,6 +63,7 @@ pub fn run() {
     let state_for_exit = state.clone();
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::sessions::list_sessions,
@@ -86,6 +87,9 @@ pub fn run() {
             commands::mcp::get_mcp_status,
             commands::mcp::sleep_mcp_backend,
             commands::mcp::sleep_all_mcps,
+            commands::mcp::list_stdio_mcp_servers,
+            commands::mcp::share_stdio_mcp_server,
+            commands::mcp::restore_stdio_mcp_server,
             commands::system::get_telemetry,
             commands::system::get_config,
             commands::system::update_config,

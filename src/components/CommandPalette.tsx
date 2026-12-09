@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Columns2,
   Command,
   Eraser,
   Gauge,
+  Globe,
   Headphones,
   Keyboard,
   Timer,
@@ -16,6 +18,7 @@ import {
   Settings,
   Sparkles,
   Sun,
+  TextSearch,
   Volume2,
   VolumeX,
   ZoomIn,
@@ -26,7 +29,15 @@ import type { AgentPreset, SessionRecord } from "../types/ipc";
 import { THEME_OPTIONS } from "../themes/registry";
 import type { ColorMode, ThemePreference } from "../themes/types";
 import { useBackdropClose } from "../lib/useBackdropClose";
+import {
+  getLocale,
+  setLocalePreference,
+  useLocalePreference,
+  useT,
+  type MessageKey,
+} from "../i18n";
 import { AgentIcon } from "./icons/AgentIcons";
+import { FIND_IN_TERMINAL_SHORTCUT, TOGGLE_SPLIT_SHORTCUT } from "../lib/shortcuts";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -56,14 +67,28 @@ export interface CommandPaletteProps {
   onToggleAnimated: () => void;
   onToggleCompletionSound: () => void;
   onClearTerminal: () => void;
+  /** Set only while a live terminal is on screen. */
+  onFindInTerminal?: () => void;
+  /** Whether the split view is on screen. */
+  splitShown?: boolean;
+  onToggleSplit?: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
 }
 
+type PaletteSection = "sessions" | "launch" | "themes" | "actions";
+
+const SECTION_KEYS: Record<PaletteSection, MessageKey> = {
+  sessions: "palette.section.sessions",
+  launch: "palette.section.launch",
+  themes: "palette.section.themes",
+  actions: "palette.section.actions",
+};
+
 interface PaletteItem {
   id: string;
-  section: "Sessions" | "Launch Agent" | "Themes" | "Actions";
+  section: PaletteSection;
   label: string;
   subtitle?: string;
   keywords: string;
@@ -120,10 +145,16 @@ export function CommandPalette({
   onToggleAnimated,
   onToggleCompletionSound,
   onClearTerminal,
+  onFindInTerminal,
+  splitShown = false,
+  onToggleSplit,
   onZoomIn,
   onZoomOut,
   onZoomReset,
 }: CommandPaletteProps) {
+  const t = useT();
+  const locale = getLocale();
+  const localePreference = useLocalePreference();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -138,11 +169,15 @@ export function CommandPalette({
       const isSleeping = session.status === "sleeping";
       out.push({
         id: `session:${session.id}`,
-        section: "Sessions",
+        section: "sessions",
         label: session.title,
         subtitle: getFolderName(session.cwd),
         keywords: `${session.title} ${session.cwd} ${kind} ${session.profile ?? ""} ${session.status}`,
-        badge: isSleeping ? "sleeping · 0 MB" : session.status === "exited" ? "exited" : undefined,
+        badge: isSleeping
+          ? t("palette.badge.sleeping")
+          : session.status === "exited"
+            ? t("palette.badge.exited")
+            : undefined,
         icon: (
           <AgentIcon
             kind={kind}
@@ -157,10 +192,10 @@ export function CommandPalette({
     for (const preset of presets) {
       out.push({
         id: `launch:${preset.id}`,
-        section: "Launch Agent",
-        label: `New ${preset.label}`,
+        section: "launch",
+        label: t("palette.launchNew", { label: preset.label }),
         subtitle: preset.profile ? `${preset.profile} · ${preset.description}` : preset.description,
-        keywords: `new launch start ${preset.label} ${preset.kind} ${preset.profile ?? ""}`,
+        keywords: `new launch start nuevo lanzar ${preset.label} ${preset.kind} ${preset.profile ?? ""}`,
         icon: <AgentIcon kind={preset.kind} className="w-4 h-4 shrink-0" active />,
         run: () => onQuickLaunch(preset.id),
       });
@@ -168,10 +203,10 @@ export function CommandPalette({
 
     out.push({
       id: "action:launcher",
-      section: "Actions",
-      label: "Open Agent Launcher…",
-      subtitle: "Pick agent, project folder, and custom label",
-      keywords: "new session launcher folder agent",
+      section: "actions",
+      label: t("palette.action.launcher"),
+      subtitle: t("palette.action.launcher.sub"),
+      keywords: "new session launcher folder agent nueva sesion carpeta agente",
       shortcut: "Ctrl+N",
       icon: <Plus className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
       run: onOpenLauncher,
@@ -180,81 +215,109 @@ export function CommandPalette({
     if (activeSession && activeSession.status !== "sleeping") {
       out.push({
         id: "action:sleep-active",
-        section: "Actions",
-        label: `Sleep "${activeSession.title}"`,
-        subtitle: "Hibernate current session to 0 MB RAM",
-        keywords: "sleep hibernate pause ram current session",
+        section: "actions",
+        label: t("palette.action.sleepActive", { title: activeSession.title }),
+        subtitle: t("palette.action.sleepActive.sub"),
+        keywords: "sleep hibernate pause ram current session dormir hibernar",
         shortcut: "Ctrl+Shift+H",
         icon: <Moon className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onSleepActive,
       });
       out.push({
         id: "action:clear",
-        section: "Actions",
-        label: "Clear terminal scrollback",
-        subtitle: "Clear the active terminal screen",
-        keywords: "clear reset terminal screen",
+        section: "actions",
+        label: t("palette.action.clear"),
+        subtitle: t("palette.action.clear.sub"),
+        keywords: "clear reset terminal screen limpiar historial pantalla",
         icon: <Eraser className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onClearTerminal,
       });
     } else if (activeSession && activeSession.status === "sleeping") {
       out.push({
         id: "action:wake-active",
-        section: "Actions",
-        label: `Wake "${activeSession.title}"`,
-        subtitle: "Resume hibernated session",
-        keywords: "wake resume start sleeping session",
+        section: "actions",
+        label: t("palette.action.wakeActive", { title: activeSession.title }),
+        subtitle: t("palette.action.wakeActive.sub"),
+        keywords: "wake resume start sleeping session despertar retomar",
         icon: <Play className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: () => onSelectSession(activeSession.id),
+      });
+    }
+
+    if (onFindInTerminal) {
+      out.push({
+        id: "action:find",
+        section: "actions",
+        label: t("palette.action.find"),
+        subtitle: t("palette.action.find.sub"),
+        keywords: "find search buscar text output scrollback regex terminal",
+        shortcut: FIND_IN_TERMINAL_SHORTCUT,
+        icon: <TextSearch className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: onFindInTerminal,
+      });
+    }
+
+    if (onToggleSplit) {
+      out.push({
+        id: "action:split",
+        section: "actions",
+        label: splitShown ? t("palette.action.splitExit") : t("palette.action.splitEnter"),
+        subtitle: splitShown
+          ? t("palette.action.splitExit.sub")
+          : t("palette.action.splitEnter.sub"),
+        keywords: "split view panes side by side grid dividir paneles vista dividida layout",
+        shortcut: TOGGLE_SPLIT_SHORTCUT,
+        icon: <Columns2 className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: onToggleSplit,
       });
     }
 
     out.push(
       {
         id: "action:sleep-idle",
-        section: "Actions",
-        label: "Sleep all idle sessions",
-        subtitle: "Free RAM across all background tabs",
-        keywords: "sleep idle hibernate all tabs memory ram",
+        section: "actions",
+        label: t("palette.action.sleepIdle"),
+        subtitle: t("palette.action.sleepIdle.sub"),
+        keywords: "sleep idle hibernate all tabs memory ram dormir hibernar inactivas",
         icon: <Moon className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: onSleepIdle,
       },
       {
         id: "action:sidebar",
-        section: "Actions",
-        label: "Toggle sidebar",
-        subtitle: "Show or hide the sessions panel",
-        keywords: "sidebar panel toggle hide show",
+        section: "actions",
+        label: t("palette.action.sidebar"),
+        subtitle: t("palette.action.sidebar.sub"),
+        keywords: "sidebar panel toggle hide show barra lateral ocultar mostrar",
         shortcut: "Ctrl+Shift+B",
         icon: <PanelLeft className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onToggleSidebar,
       },
       {
         id: "action:mcp",
-        section: "Actions",
-        label: "Toggle Lazy MCP Gateway drawer",
-        subtitle: "Inspect active MCP backends and RAM",
-        keywords: "mcp gateway drawer backends memory",
+        section: "actions",
+        label: t("palette.action.mcp"),
+        subtitle: t("palette.action.mcp.sub"),
+        keywords: "mcp gateway drawer backends memory panel memoria",
         shortcut: "Ctrl+Shift+M",
         icon: <Server className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onToggleMcpDrawer,
       },
       {
         id: "action:themes",
-        section: "Actions",
-        label: "Open Theme Gallery…",
-        subtitle: "Browse custom themes and animated wallpapers",
-        keywords: "theme palette wallpaper color appearance custom",
+        section: "actions",
+        label: t("palette.action.themes"),
+        subtitle: t("palette.action.themes.sub"),
+        keywords: "theme palette wallpaper color appearance custom tema fondo galeria",
         shortcut: "Ctrl+Shift+T",
         icon: <Palette className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: onOpenThemes,
       },
       {
         id: "action:color-mode",
-        section: "Actions",
-        label: colorMode === "dark" ? "Switch to light mode" : "Switch to dark mode",
-        subtitle: "Toggle white daylight or dark surfaces for all themes",
-        keywords: "light dark mode theme white claro oscuro appearance",
+        section: "actions",
+        label: colorMode === "dark" ? t("titlebar.toLight.aria") : t("titlebar.toDark.aria"),
+        subtitle: t("palette.action.colorMode.sub"),
+        keywords: "light dark mode theme white claro oscuro appearance modo",
         shortcut: "Ctrl+Shift+L",
         icon:
           colorMode === "dark" ? (
@@ -266,21 +329,21 @@ export function CommandPalette({
       },
       {
         id: "action:animated",
-        section: "Actions",
+        section: "actions",
         label: animatedBackgrounds
-          ? "Disable animated backgrounds"
-          : "Enable animated backgrounds",
-        subtitle: "Toggle OffscreenCanvas agent wallpapers",
-        keywords: "theme wallpaper animation background performance",
+          ? t("palette.action.animatedDisable")
+          : t("palette.action.animatedEnable"),
+        subtitle: t("palette.action.animated.sub"),
+        keywords: "theme wallpaper animation background performance fondo animado",
         icon: <Sparkles className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: onToggleAnimated,
       },
       {
         id: "action:sound",
-        section: "Actions",
-        label: completionSound ? "Mute Velox sound" : "Enable Velox sound",
-        subtitle: "Toggle the completion chime when a session finishes working",
-        keywords: "sound audio mute chime notification silence volumen sonido",
+        section: "actions",
+        label: completionSound ? t("palette.action.soundMute") : t("palette.action.soundEnable"),
+        subtitle: t("palette.action.sound.sub"),
+        keywords: "sound audio mute chime notification silence volumen sonido silenciar",
         icon: completionSound ? (
           <VolumeX className="w-4 h-4 text-[var(--velox-ink-secondary)]" />
         ) : (
@@ -290,58 +353,78 @@ export function CommandPalette({
       },
       {
         id: "action:zoom-in",
-        section: "Actions",
-        label: "Zoom in terminal font",
-        keywords: "font size larger zoom in bigger",
+        section: "actions",
+        label: t("palette.action.zoomIn"),
+        keywords: "font size larger zoom in bigger fuente aumentar",
         shortcut: "Ctrl+=",
         icon: <ZoomIn className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onZoomIn,
       },
       {
         id: "action:zoom-out",
-        section: "Actions",
-        label: "Zoom out terminal font",
-        keywords: "font size smaller zoom out",
+        section: "actions",
+        label: t("palette.action.zoomOut"),
+        keywords: "font size smaller zoom out fuente reducir",
         shortcut: "Ctrl+-",
         icon: <ZoomOut className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onZoomOut,
       },
       {
         id: "action:zoom-reset",
-        section: "Actions",
-        label: "Reset terminal font size (13px)",
-        keywords: "font size reset default 13",
+        section: "actions",
+        label: t("palette.action.zoomReset"),
+        keywords: "font size reset default 13 fuente restablecer",
         shortcut: "Ctrl+0",
         icon: <RotateCcw className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onZoomReset,
       },
       {
         id: "action:settings",
-        section: "Actions",
-        label: "Open Settings",
-        subtitle: "Configure hibernation, scrollback, MCP & fonts",
-        keywords: "settings preferences config options",
+        section: "actions",
+        label: t("palette.action.settings"),
+        subtitle: t("palette.action.settings.sub"),
+        keywords: "settings preferences config options ajustes configuracion",
         shortcut: "Ctrl+,",
         icon: <Settings className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onOpenSettings,
       },
       {
         id: "action:shortcuts",
-        section: "Actions",
-        label: "Keyboard shortcuts",
-        subtitle: "View all Velox keyboard shortcuts",
-        keywords: "shortcuts hotkeys keys help cheat sheet",
+        section: "actions",
+        label: t("palette.action.shortcuts"),
+        subtitle: t("palette.action.shortcuts.sub"),
+        keywords: "shortcuts hotkeys keys help cheat sheet atajos teclado",
         shortcut: "Ctrl+/",
         icon: <Keyboard className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onOpenShortcuts,
+      },
+      {
+        id: "action:lang-en",
+        section: "actions",
+        label: t("palette.action.langEn"),
+        subtitle: t("palette.action.langEn.sub"),
+        keywords: "language idioma english ingles locale",
+        badge: localePreference === "en" ? t("palette.badge.active") : undefined,
+        icon: <Globe className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: () => setLocalePreference("en"),
+      },
+      {
+        id: "action:lang-es",
+        section: "actions",
+        label: t("palette.action.langEs"),
+        subtitle: t("palette.action.langEs.sub"),
+        keywords: "language idioma spanish espanol español locale",
+        badge: localePreference === "es" ? t("palette.badge.active") : undefined,
+        icon: <Globe className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: () => setLocalePreference("es"),
       },
     );
     if (onOpenUsage) {
       out.push({
         id: "action:usage",
-        section: "Actions",
-        label: "Uso de planes",
-        subtitle: "Porcentaje de uso por cuenta (Claude, Codex, Antigravity…) y medidores personalizados",
+        section: "actions",
+        label: t("usage.title"),
+        subtitle: t("palette.action.usage.sub"),
         keywords: "usage uso limite limit plan cuota quota porcentaje percent claude codex agy meters medidores",
         icon: <Gauge className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onOpenUsage,
@@ -350,9 +433,9 @@ export function CommandPalette({
     if (onToggleMusic) {
       out.push({
         id: "action:music",
-        section: "Actions",
-        label: "Música: reproducir / pausar",
-        subtitle: "Lo-fi, ambient, lluvia o radios para programar",
+        section: "actions",
+        label: t("palette.action.music"),
+        subtitle: t("palette.action.music.sub"),
         keywords: "music musica lofi lo-fi radio ambient lluvia rain play pause focus flow",
         shortcut: "Ctrl+Shift+F",
         icon: <Headphones className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
@@ -362,9 +445,9 @@ export function CommandPalette({
     if (onToggleFocus) {
       out.push({
         id: "action:flow",
-        section: "Actions",
-        label: "Modo flow: empezar / terminar",
-        subtitle: "Música + temporizador de enfoque",
+        section: "actions",
+        label: t("palette.action.flow"),
+        subtitle: t("palette.action.flow.sub"),
         keywords: "flow focus pomodoro timer temporizador concentracion musica enfoque",
         icon: <Timer className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onToggleFocus,
@@ -373,16 +456,23 @@ export function CommandPalette({
 
     for (const meta of THEME_OPTIONS) {
       const swatches = colorMode === "light" ? meta.lightSwatches : meta.swatches;
-      const label = colorMode === "light" ? (meta.lightLabel ?? meta.label) : meta.label;
+      const label =
+        meta.id === "auto"
+          ? t("themes.label.auto")
+          : colorMode === "light"
+            ? (meta.lightLabel ?? meta.label)
+            : meta.label;
       const description =
-        colorMode === "light" ? (meta.lightDescription ?? meta.description) : meta.description;
+        colorMode === "light" && meta.lightDescription
+          ? t(`themes.descLight.${meta.id}` as MessageKey)
+          : t(`themes.desc.${meta.id}` as MessageKey);
       out.push({
         id: `theme:${meta.id}`,
-        section: "Themes",
-        label: `Theme: ${label}`,
+        section: "themes",
+        label: t("palette.themeItem", { name: label }),
         subtitle: description,
-        keywords: `theme color wallpaper ${meta.label} ${meta.lightLabel ?? ""} ${meta.id} ${description}`,
-        badge: themePreference === meta.id ? "active" : undefined,
+        keywords: `theme tema color wallpaper fondo ${meta.label} ${meta.lightLabel ?? ""} ${meta.id} ${description}`,
+        badge: themePreference === meta.id ? t("palette.badge.active") : undefined,
         icon: (
           <span
             className="w-3.5 h-3.5 rounded-full border border-[var(--velox-border-strong)]"
@@ -395,6 +485,9 @@ export function CommandPalette({
 
     return out;
   }, [
+    t,
+    locale,
+    localePreference,
     sessions,
     presets,
     activeSession,
@@ -420,6 +513,9 @@ export function CommandPalette({
     onToggleAnimated,
     onToggleCompletionSound,
     onClearTerminal,
+    onFindInTerminal,
+    splitShown,
+    onToggleSplit,
     onZoomIn,
     onZoomOut,
     onZoomReset,
@@ -497,7 +593,7 @@ export function CommandPalette({
       {...backdropClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Command palette"
+      aria-label={t("empty.palette")}
     >
       <div className="w-full max-w-[540px] rounded-xl bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
         {/* Search input */}
@@ -511,7 +607,7 @@ export function CommandPalette({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Jump to session, launch agent, or run command..."
+            placeholder={t("palette.placeholder")}
             className="flex-1 bg-transparent text-[13.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] outline-none"
           />
           <span className="velox-kbd">Esc</span>
@@ -521,7 +617,7 @@ export function CommandPalette({
         <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-[12.5px] text-[var(--velox-ink-muted)]">
-              No matching sessions or commands
+              {t("palette.noMatches")}
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -533,7 +629,7 @@ export function CommandPalette({
                 <div key={item.id}>
                   {showHeader && (
                     <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-                      {item.section}
+                      {t(SECTION_KEYS[item.section])}
                     </div>
                   )}
                   <button
@@ -582,15 +678,15 @@ export function CommandPalette({
         <div className="px-3.5 py-2 border-t border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/55 flex items-center justify-between text-[11px] text-[var(--velox-ink-muted)]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
-              <span className="velox-kbd">↑↓</span> navigate
+              <span className="velox-kbd">↑↓</span> {t("palette.footer.navigate")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="velox-kbd">↵</span> run
+              <span className="velox-kbd">↵</span> {t("palette.footer.run")}
             </span>
           </div>
           <span className="inline-flex items-center gap-1 font-mono text-[10.5px]">
             <Command className="w-3 h-3" />
-            Velox Palette
+            {t("palette.footer.brand")}
           </span>
         </div>
       </div>

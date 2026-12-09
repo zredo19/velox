@@ -2,6 +2,7 @@ import { memo, useEffect, useRef } from "react";
 import { ArrowDownLeft, ArrowUpRight, Users } from "lucide-react";
 import type { TaskTicket, TeamSnapshot } from "../../types/ipc";
 import { formatTaskTime, getTaskStateBadge } from "./taskStyles";
+import { useT } from "../../i18n";
 
 export interface TeamTasksPopoverProps {
   open: boolean;
@@ -18,6 +19,7 @@ export const TeamTasksPopover = memo(function TeamTasksPopover({
   tasks,
   anchorRef,
 }: TeamTasksPopoverProps) {
+  const t = useT();
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -59,23 +61,23 @@ export const TeamTasksPopover = memo(function TeamTasksPopover({
     <div
       ref={popoverRef}
       role="dialog"
-      aria-label="Team activity and tasks"
+      aria-label={t("tasks.popover.aria")}
       className="fixed right-3 top-11 z-50 w-[396px] max-w-[calc(100vw-1.5rem)] max-h-[70vh] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in"
     >
       <div className="px-3.5 py-2.5 border-b border-[var(--velox-border-subtle)] flex items-center justify-between gap-2 bg-[var(--velox-surface)]/80">
         <div className="flex items-center gap-2 min-w-0">
           <Users className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
           <span className="text-[12.5px] font-medium text-[var(--velox-ink)] truncate">
-            Team tasks
+            {t("titlebar.team.tooltip")}
           </span>
         </div>
         <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-[var(--velox-ink-muted)] shrink-0">
           <span>
-            {onlinePeers}/{team.peers.length} online
+            {t("tasks.online", { online: onlinePeers, total: team.peers.length })}
           </span>
           {team.watchers.length > 0 && (
             <span title={team.watchers.join(", ")}>
-              · {team.watchers.length} watching
+              {t("titlebar.team.watching", { count: team.watchers.length })}
             </span>
           )}
         </div>
@@ -83,19 +85,19 @@ export const TeamTasksPopover = memo(function TeamTasksPopover({
 
       {team.watchers.length > 0 && (
         <div className="px-3.5 py-1.5 border-b border-[var(--velox-border-subtle)] bg-[var(--velox-tint-subtle)] text-[11px] text-[var(--velox-ink-secondary)] truncate">
-          Watching now: {team.watchers.join(", ")}
+          {t("tasks.watchingNow", { names: team.watchers.join(", ") })}
         </div>
       )}
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--velox-border-subtle)]">
         {recentTasks.length === 0 ? (
           <div className="py-10 px-4 text-center text-[12px] text-[var(--velox-ink-muted)]">
-            No team tasks yet
+            {t("tasks.empty")}
           </div>
         ) : (
           recentTasks.map((task) => {
             const badge = getTaskStateBadge(task.state);
-            const peerLabel = task.peer ?? "This PC";
+            const peerLabel = task.peer ?? t("tasks.thisPc");
             const sessionLabel = task.sessionTitle ?? task.sessionId;
             const time = formatTaskTime(task.updatedAt || task.createdAt);
 
@@ -108,12 +110,12 @@ export const TeamTasksPopover = memo(function TeamTasksPopover({
                   <div className="flex items-center gap-1.5 min-w-0 text-[12px]">
                     {task.direction === "incoming" ? (
                       <ArrowDownLeft
-                        aria-label="Incoming"
+                        aria-label={t("tasks.incoming")}
                         className="w-3.5 h-3.5 text-[var(--velox-warning-text)] shrink-0"
                       />
                     ) : (
                       <ArrowUpRight
-                        aria-label="Outgoing"
+                        aria-label={t("tasks.outgoing")}
                         className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0"
                       />
                     )}

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { t } from "../i18n";
 import { playCompletionSound } from "../lib/completionSound";
 import {
   DEFAULT_STATIONS,
@@ -107,7 +108,7 @@ export function sourceName(key: SourceKey): string {
   const src = sourceFromKey(key);
   if (!src) return "—";
   return src.kind === "scene"
-    ? (GENERATIVE_SCENES.find((s) => s.id === src.id)?.name ?? src.id)
+    ? t(`flow.scene.${src.id}.name`)
     : src.station.name;
 }
 
@@ -123,7 +124,7 @@ export async function playFlow(key: SourceKey = state.selected): Promise<void> {
     if (state.selected !== key || !state.loading) return;
     set({ playing: true, loading: false });
     if (source.kind === "radio") {
-      unlistenRadio = onRadioEnded(() => set({ playing: false, error: "La radio se cortó" }));
+      unlistenRadio = onRadioEnded(() => set({ playing: false, error: t("flow.error.radioCut") }));
     }
   } catch {
     if (state.selected !== key) return;
@@ -133,8 +134,8 @@ export async function playFlow(key: SourceKey = state.selected): Promise<void> {
       loading: false,
       error:
         source.kind === "radio"
-          ? `No se pudo conectar con ${source.station.name}`
-          : "No se pudo iniciar el audio",
+          ? t("flow.error.radioConnect", { name: source.station.name })
+          : t("flow.error.audio"),
     });
   }
 }
@@ -195,7 +196,7 @@ export function toggleFocus(): void {
 
 export function addStation(name: string, url: string): void {
   const id = `custom-${Date.now().toString(36)}`;
-  set({ customStations: [...state.customStations, { id, name, url, description: "Tu radio" }] });
+  set({ customStations: [...state.customStations, { id, name, url }] });
 }
 
 export function removeStation(id: string): void {

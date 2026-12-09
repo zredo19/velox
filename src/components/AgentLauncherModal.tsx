@@ -6,6 +6,7 @@ import { useBackdropClose } from "../lib/useBackdropClose";
 import { normalizeWorkspacePath } from "../lib/workspaces";
 import type { AgentKind, AgentPreset, WorkspaceConfig } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
+import { useT } from "../i18n";
 
 export interface AgentLauncherModalProps {
   open: boolean;
@@ -51,6 +52,7 @@ export function AgentLauncherModal({
   const [browseError, setBrowseError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
+  const t = useT();
   const backdropClose = useBackdropClose(onClose);
 
   const sortedPresets = useMemo(() => {
@@ -137,7 +139,7 @@ export function AgentLauncherModal({
       const selected = await veloxApi.pickDirectory(cwd || defaultCwd);
       if (selected) setCwd(selected);
     } catch (err) {
-      setBrowseError(getErrorMessage(err, "Failed to open folder picker"));
+      setBrowseError(getErrorMessage(err, t("launcher.browseFailed")));
     } finally {
       setBrowsing(false);
       cwdInputRef.current?.focus();
@@ -167,7 +169,7 @@ export function AgentLauncherModal({
                 id="velox-launcher-title"
                 className="text-[14.5px] font-medium text-[var(--velox-ink)]"
               >
-                Launch agent
+                {t("launcher.title")}
               </h2>
               {workspaceName && (
                 <span
@@ -180,13 +182,13 @@ export function AgentLauncherModal({
               )}
             </div>
             <p className="text-[12px] text-[var(--velox-ink-soft)] mt-0.5">
-              Pick an agent and project folder — press 1–{sortedPresets.length} or Enter
+              {t("launcher.subtitle", { max: sortedPresets.length })}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close launcher"
+            aria-label={t("launcher.close")}
             className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -261,7 +263,7 @@ export function AgentLauncherModal({
                       </p>
                       {!preset.installed && (
                         <span className="shrink-0 text-[10px] px-1 py-0.2 rounded bg-rose-500/15 text-[var(--velox-danger-text)]">
-                          missing
+                          {t("launcher.missing")}
                         </span>
                       )}
                     </div>
@@ -274,7 +276,7 @@ export function AgentLauncherModal({
           {/* Folder picker + recent dirs */}
           <div>
             <label className="block text-[12px] font-medium text-[var(--velox-ink-secondary)] mb-1.5">
-              Workspace folder
+              {t("launcher.folder")}
             </label>
             <div className="flex gap-2">
               <input
@@ -295,7 +297,7 @@ export function AgentLauncherModal({
                 className="h-9 px-3 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.97] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)]" />
-                <span>{browsing ? "..." : "Browse"}</span>
+                <span>{browsing ? "…" : t("launcher.browse")}</span>
               </button>
             </div>
 
@@ -358,13 +360,13 @@ export function AgentLauncherModal({
           {/* Optional custom title */}
           <div>
             <label className="block text-[12px] font-medium text-[var(--velox-ink-secondary)] mb-1.5">
-              Session label (optional)
+              {t("launcher.label")}
             </label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Defaults to folder name"
+              placeholder={t("launcher.label.placeholder")}
               className="w-full h-9 px-3 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] focus:border-[var(--velox-accent)]/60 text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none transition-colors"
             />
           </div>
@@ -377,7 +379,7 @@ export function AgentLauncherModal({
             onClick={onClose}
             className="h-8 px-3.5 rounded-lg text-[12.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
           >
-            Cancel
+            {t("common.cancel")}
           </button>
           <button
             type="button"
@@ -398,7 +400,9 @@ export function AgentLauncherModal({
             }
             className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 active:scale-[0.98] text-[#080B12] text-[12.5px] font-semibold transition-all cursor-pointer disabled:opacity-40"
           >
-            Launch {activePreset?.label ?? "agent"}
+            {activePreset
+              ? t("launcher.launch", { agent: activePreset.label })
+              : t("launcher.launchAgent")}
           </button>
         </div>
       </div>

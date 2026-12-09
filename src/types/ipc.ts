@@ -41,6 +41,7 @@ export interface SessionRecord {
   shared: boolean;
 }
 
+/** `pty-output` event (wire format). `veloxApi.subscribePtyOutput` hands panes a decoded `PtyChunk`. */
 export interface PtyOutputEvent {
   sessionId: string;
   dataB64: string;
@@ -50,11 +51,8 @@ export interface PtyOutputEvent {
   endOffset: number;
 }
 
-export interface ScrollbackSnapshot {
-  dataB64: string;
-  generation: number;
-  endOffset: number;
-}
+/** The scrollback snapshot travels as a raw binary frame: see `src/lib/ptyFrame.ts`. */
+export type { PtyChunk } from "../lib/ptyFrame.ts";
 
 export interface SessionUpdatedEvent {
   session: SessionRecord;
@@ -96,6 +94,26 @@ export interface McpGatewaySnapshot {
   error: string | null;
 }
 
+/** `local`: every agent session starts its own copy; `shared`: one copy inside the gateway. */
+export type McpShareState = "local" | "shared";
+
+/** A stdio MCP server found in a Claude Code config (`mcpServers`, user scope). */
+export interface DetectedMcpServer {
+  name: string;
+  configPath: string;
+  /** Claude profile; null = the default `~/.claude.json`. */
+  profile: string | null;
+  command: string;
+  args: string[];
+  state: McpShareState;
+  /** Gateway backend serving it, when shared. */
+  backend: string | null;
+  /** Estimated copies running now (a shared server runs at most once). */
+  runningInstances: number;
+  /** Estimated RAM of those copies (MB). */
+  memoryMb: number;
+}
+
 export interface SystemTelemetry {
   appMemoryMb: number;
   sessionsMemoryMb: number;
@@ -124,6 +142,8 @@ export interface VeloxConfig {
   fontSize: number;
   animatedBackgrounds: boolean;
   completionSound: boolean;
+  /** Native notification + taskbar flash when an agent needs input or finishes (default on). */
+  notifications: boolean;
   recentDirs: string[];
   workspaces: WorkspaceConfig[];
   usage: UsageConfig;
