@@ -322,6 +322,7 @@ export const en = {
   "mcpShare.done.restored": "{name} is back to one copy per session.",
   "mcpShare.restartNote": "Restart agent sessions, or sleep and wake them, for the change to take effect.",
   "mcpShare.stateNote": "Servers that keep state per client (a persistent REPL, a logged-in browser) may behave differently when shared.",
+  "mcpShare.openNote": "A shared server runs inside Velox: agents started outside Velox can use it only while Velox is open.",
   "mcpShare.err.load": "Could not read the agent configs: {error}",
   "mcpShare.err.action": "Could not update {name}: {error}",
 } as const;

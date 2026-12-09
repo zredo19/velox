@@ -320,6 +320,7 @@ export const es: Record<MessageKey, string> = {
   "mcpShare.done.restored": "{name} vuelve a tener una copia por sesión.",
   "mcpShare.restartNote": "Reinicia las sesiones de agente, o duérmelas y despiértalas, para que el cambio tenga efecto.",
   "mcpShare.stateNote": "Los servidores que guardan estado por cliente (un REPL persistente, un navegador con sesión iniciada) podrían comportarse distinto al compartirlos.",
+  "mcpShare.openNote": "Un servidor compartido corre dentro de Velox: los agentes abiertos fuera de Velox solo pueden usarlo mientras Velox esté abierto.",
   "mcpShare.err.load": "No se pudieron leer las configuraciones de los agentes: {error}",
   "mcpShare.err.action": "No se pudo actualizar {name}: {error}",
 };

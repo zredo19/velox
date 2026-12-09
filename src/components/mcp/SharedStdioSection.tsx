@@ -252,6 +252,7 @@ export function SharedStdioSection() {
         <div className="space-y-1">
           <p>{t("mcpShare.restartNote")}</p>
           <p>{t("mcpShare.stateNote")}</p>
+          <p>{t("mcpShare.openNote")}</p>
         </div>
       </div>
     </section>
