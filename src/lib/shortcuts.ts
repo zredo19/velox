@@ -1,4 +1,4 @@
-const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l"]);
+const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "s"]);
 const VELOX_CTRL_KEYS = new Set([
   "n",
   ",",
@@ -21,6 +21,8 @@ const VELOX_CTRL_KEYS = new Set([
 
 /** Find in terminal. Plain Ctrl+F belongs to Claude Code (agents view find, transcript paging). */
 export const FIND_IN_TERMINAL_SHORTCUT = "Ctrl+Alt+F";
+/** Toggle between the single view and the split view. */
+export const TOGGLE_SPLIT_SHORTCUT = "Ctrl+Shift+S";
 
 /**
  * Ctrl+Alt+F. Uses `key` (not `code`) so an AltGr layout where AltGr+F types a character

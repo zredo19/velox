@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCopy,
+  Columns2,
   Copy,
   Folder,
   FolderOpen,
@@ -35,6 +36,7 @@ import {
   getWorkspaceRelativeSubpath,
   groupSessionsByWorkspace,
 } from "../lib/workspaces";
+import { getSessionDropTarget } from "../lib/sessionDrop";
 import { AgentIcon } from "./icons/AgentIcons";
 import { AgentCrew } from "./icons/AgentCrew";
 import {
@@ -74,6 +76,8 @@ export interface SidebarProps {
   onMoveSessionToWorkspace?: (session: SessionRecord, workspace: WorkspaceConfig) => void;
   onMoveSessionToOther?: (session: SessionRecord) => void;
   onDuplicateSession: (session: SessionRecord) => void;
+  /** Shows the session next to the current one (split view). */
+  onOpenInSplit?: (session: SessionRecord) => void;
   onCopyPath: (path: string) => void;
   onReorderSessions: (sessionIds: string[]) => void;
   onSleepIdleSessions: () => void;
@@ -337,6 +341,7 @@ export const Sidebar = memo(function Sidebar({
   onMoveSessionToWorkspace,
   onMoveSessionToOther,
   onDuplicateSession,
+  onOpenInSplit,
   onCopyPath,
   onReorderSessions,
   onSleepIdleSessions,
@@ -701,7 +706,8 @@ export const Sidebar = memo(function Sidebar({
       const canMoveBetweenWorkspaces =
         workspacesRef.current.length > 0 && Boolean(onMoveToWorkspaceRef.current);
       const canReorderInGroup = (groupListsRef.current.get(groupKey)?.length ?? 0) > 1;
-      if (!canMoveBetweenWorkspaces && !canReorderInGroup) return;
+      const canDropOnTerminals = Boolean(getSessionDropTarget());
+      if (!canMoveBetweenWorkspaces && !canReorderInGroup && !canDropOnTerminals) return;
 
       cleanupDragRef.current?.();
 
@@ -715,6 +721,10 @@ export const Sidebar = memo(function Sidebar({
       let lastEmittedDragIdx = -1;
       let lastEmittedInsertSlot = Number.NaN;
       let lastEmittedTargetWs: string | null | undefined = undefined;
+      // Over the terminal area, which takes the session into the split view on release.
+      let overTerminals = false;
+      let lastPointerX = startX;
+      let lastPointerY = startY;
 
       // Snapshot DOMRects once when drag starts (refreshed only on scroll during drag).
       let asideRect: DOMRect | null = null;
@@ -767,6 +777,42 @@ export const Sidebar = memo(function Sidebar({
           document.body.style.cursor = "grabbing";
           captureRects();
           scrollEl?.addEventListener("scroll", onListScroll, { passive: true });
+        }
+
+        lastPointerX = ev.clientX;
+        lastPointerY = ev.clientY;
+        const dropTarget = getSessionDropTarget();
+        const wasOverTerminals = overTerminals;
+        overTerminals = Boolean(
+          dropTarget &&
+            asideRect &&
+            ev.clientX > asideRect.right &&
+            dropTarget.hover(session.id, ev.clientX, ev.clientY),
+        );
+        if (wasOverTerminals && !overTerminals) dropTarget?.leave();
+        if (overTerminals) {
+          // No reorder or workspace move while the terminal area has the pointer.
+          lastTargetWorkspaceId = null;
+          const list = groupListsRef.current.get(groupKey) ?? [];
+          const dragIdx = list.findIndex((s) => s.id === session.id);
+          if (
+            dragIdx >= 0 &&
+            (dragIdx !== lastEmittedDragIdx ||
+              lastEmittedInsertSlot !== -1 ||
+              lastEmittedTargetWs !== null)
+          ) {
+            lastEmittedDragIdx = dragIdx;
+            lastEmittedInsertSlot = -1;
+            lastEmittedTargetWs = null;
+            setDragState({
+              sessionId: session.id,
+              groupKey,
+              dragIndex: dragIdx,
+              insertSlot: -1,
+              targetWorkspaceId: null,
+            });
+          }
+          return;
         }
 
         // Capture Other drop zone lazily if it mounted when dragState activated.
@@ -860,7 +906,12 @@ export const Sidebar = memo(function Sidebar({
           window.setTimeout(() => {
             suppressClickRef.current = false;
           }, 0);
-          if (commit) {
+          if (overTerminals) {
+            overTerminals = false;
+            const dropTarget = getSessionDropTarget();
+            if (commit) dropTarget?.drop(session.id, lastPointerX, lastPointerY);
+            else dropTarget?.leave();
+          } else if (commit) {
             if (lastTargetWorkspaceId === OTHER_DROP_TARGET && onMoveToOtherRef.current) {
               onMoveToOtherRef.current(session);
             } else if (lastTargetWorkspaceId && onMoveToWorkspaceRef.current) {
@@ -1542,6 +1593,21 @@ export const Sidebar = memo(function Sidebar({
                 <Copy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
                 <span>Duplicate session</span>
               </button>
+
+              {onOpenInSplit && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOpenInSplit(menuSession);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Columns2 className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+                  <span>Open in split view</span>
+                </button>
+              )}
 
               <button
                 type="button"

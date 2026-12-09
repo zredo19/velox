@@ -13,6 +13,8 @@ const GROUPS = [
     items: [
       { keys: ["Ctrl", "K"], label: "Command palette" },
       { keys: ["Ctrl", "1–9"], label: "Switch to session 1–9" },
+      { keys: ["Ctrl", "Shift", "S"], label: "Toggle split view" },
+      { keys: ["Drag"], label: "Drop a sidebar session on the terminals to split" },
       { keys: ["Ctrl", "Shift", "B"], label: "Toggle sidebar" },
       { keys: ["Ctrl", "Shift", "M"], label: "Lazy MCP Gateway drawer" },
       { keys: ["Ctrl", "Shift", "T"], label: "Themes & wallpapers gallery" },

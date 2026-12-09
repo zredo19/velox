@@ -10,7 +10,12 @@ const LiveTerminalPane = lazy(() => import("./LiveTerminalPane"));
 
 export interface TerminalPaneProps {
   session: SessionRecord;
+  /** On screen (the single view, or one of the split panes). */
+  isVisible: boolean;
+  /** Has the focus: keyboard, paste and file drops go here. Implies visible. */
   isActive: boolean;
+  /** Shown as one pane of the split view: the sleeping card gets smaller. */
+  compact?: boolean;
   fontFamily: string;
   fontSize: number;
   theme: AgentTheme;
@@ -23,7 +28,9 @@ export interface TerminalPaneProps {
 // wasted work. Props are stable (themes are shared objects, callbacks are memoized).
 export const TerminalPane = memo(function TerminalPane({
   session,
+  isVisible,
   isActive,
+  compact = false,
   fontFamily,
   fontSize,
   theme,
@@ -63,12 +70,14 @@ export const TerminalPane = memo(function TerminalPane({
   }, [isActive, isAsleep, session.id]);
 
   if (isAsleep) {
-    if (!isActive) return null;
+    if (!isVisible) return null;
 
     return (
       <div
         ref={sleepRootRef}
-        className="relative z-10 h-full w-full bg-[var(--velox-canvas)] flex items-center justify-center p-6 outline-none velox-chrome-transition"
+        className={`relative z-10 h-full w-full bg-[var(--velox-canvas)] flex items-center justify-center outline-none velox-chrome-transition ${
+          compact ? "p-3 overflow-auto" : "p-6"
+        }`}
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
@@ -87,15 +96,31 @@ export const TerminalPane = memo(function TerminalPane({
           }}
         />
 
-        <div className="relative w-full max-w-[400px] rounded-2xl bg-[var(--velox-modal-bg)]/95 border border-[var(--velox-border)] p-7 text-center shadow-[var(--velox-shadow-modal)] animate-velox-pop-in">
-          <div className="relative w-13 h-13 mx-auto rounded-2xl bg-[var(--velox-canvas)] border border-[var(--velox-border)] flex items-center justify-center shadow-inner">
-            <AgentIcon kind={effectiveKind} className="w-6 h-6" active={false} />
+        <div
+          className={`relative w-full rounded-2xl bg-[var(--velox-modal-bg)]/95 border border-[var(--velox-border)] text-center shadow-[var(--velox-shadow-modal)] animate-velox-pop-in ${
+            compact ? "max-w-[320px] p-5" : "max-w-[400px] p-7"
+          }`}
+        >
+          <div
+            className={`relative mx-auto rounded-2xl bg-[var(--velox-canvas)] border border-[var(--velox-border)] flex items-center justify-center shadow-inner ${
+              compact ? "w-10 h-10" : "w-13 h-13"
+            }`}
+          >
+            <AgentIcon
+              kind={effectiveKind}
+              className={compact ? "w-5 h-5" : "w-6 h-6"}
+              active={false}
+            />
             <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] flex items-center justify-center">
               <Moon className="w-2.5 h-2.5 text-[var(--velox-accent-soft)]" />
             </span>
           </div>
 
-          <h3 className="mt-4 text-[16.5px] font-medium text-[var(--velox-ink)] truncate">
+          <h3
+            className={`font-medium text-[var(--velox-ink)] truncate ${
+              compact ? "mt-3 text-[14.5px]" : "mt-4 text-[16.5px]"
+            }`}
+          >
             {session.title}
           </h3>
           <p
@@ -106,7 +131,7 @@ export const TerminalPane = memo(function TerminalPane({
             <span className="truncate">{getFolderBasename(session.cwd)}</span>
           </p>
 
-          <div className="mt-3.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--velox-elevated)] border border-[var(--velox-border-subtle)] text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-secondary)]">
+          <div className={`${compact ? "mt-2.5" : "mt-3.5"} inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--velox-elevated)] border border-[var(--velox-border-subtle)] text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-secondary)]`}>
             <Sparkles className="w-3 h-3 text-[var(--velox-accent-soft)]" />
             <span>Hibernated · 0 MB RAM</span>
           </div>
@@ -114,7 +139,7 @@ export const TerminalPane = memo(function TerminalPane({
           <button
             type="button"
             onClick={handleWake}
-            className="velox-accent-btn mt-5 w-full h-10 px-4 rounded-xl bg-[var(--velox-accent)]/18 hover:bg-[var(--velox-accent)]/28 active:scale-[0.985] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/35 hover:border-[var(--velox-accent)]/55 text-[13px] font-medium inline-flex items-center justify-center gap-2 transition-all duration-150 cursor-pointer shadow-[0_8px_24px_-12px_var(--velox-accent)]"
+            className={`velox-accent-btn ${compact ? "mt-4 h-9" : "mt-5 h-10"} w-full px-4 rounded-xl bg-[var(--velox-accent)]/18 hover:bg-[var(--velox-accent)]/28 active:scale-[0.985] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/35 hover:border-[var(--velox-accent)]/55 text-[13px] font-medium inline-flex items-center justify-center gap-2 transition-all duration-150 cursor-pointer shadow-[0_8px_24px_-12px_var(--velox-accent)]`}
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             <span>Wake session</span>
@@ -134,13 +159,14 @@ export const TerminalPane = memo(function TerminalPane({
     <Suspense
       fallback={
         <div
-          className={isActive ? "relative z-10 h-full w-full overflow-hidden" : "hidden"}
+          className={isVisible ? "relative z-10 h-full w-full overflow-hidden" : "hidden"}
           style={{ contain: "strict" }}
         />
       }
     >
       <LiveTerminalPane
         session={session}
+        isVisible={isVisible}
         isActive={isActive}
         fontFamily={fontFamily}
         fontSize={fontSize}
@@ -151,7 +177,9 @@ export const TerminalPane = memo(function TerminalPane({
     </Suspense>
   );
 }, (prev, next) =>
+  prev.isVisible === next.isVisible &&
   prev.isActive === next.isActive &&
+  prev.compact === next.compact &&
   prev.fontFamily === next.fontFamily &&
   prev.fontSize === next.fontSize &&
   prev.theme === next.theme &&

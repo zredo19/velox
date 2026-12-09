@@ -208,6 +208,11 @@ export function useSessions() {
     [wakeSession],
   );
 
+  /** Makes a session the active one without waking it (a sleeping pane of the split view). */
+  const focusSession = useCallback((id: string) => {
+    if (sessionsRef.current.some((s) => s.id === id)) setActiveSessionId(id);
+  }, []);
+
   const sleepSession = useCallback(async (id: string) => {
     try {
       setError(null);
@@ -326,6 +331,7 @@ export function useSessions() {
     clearError,
     createSession,
     selectSession,
+    focusSession,
     wakeSession,
     sleepSession,
     sleepIdleSessions,
