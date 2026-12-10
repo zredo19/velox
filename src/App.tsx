@@ -1,14 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useSessions } from "./hooks/useSessions";
+import { useSessionHierarchy } from "./hooks/useSessionHierarchy";
 import { useTelemetryStoreLifecycle } from "./hooks/useSystemTelemetry";
 import { useTeam } from "./hooks/useTeam";
 import {
   findMatchingWorkspace,
   getFolderBasename,
-  getOrderedVisibleSessions,
   normalizeWorkspacePath,
 } from "./lib/workspaces";
+import { getOrderedVisibleSessionsWithHierarchy } from "./lib/sessionHierarchy";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { SplitView } from "./components/SplitView";
@@ -90,6 +91,11 @@ const SessionGraphView = lazy(() =>
     default: m.SessionGraphView,
   })),
 );
+const LeaderPicker = lazy(() =>
+  import("./components/team/LeaderPicker").then((m) => ({
+    default: m.LeaderPicker,
+  })),
+);
 
 const DEFAULT_FONT_SIZE = 13;
 const RESTART_TOAST_MS = 7000;
@@ -146,6 +152,10 @@ export function App() {
   const [themesOpen, setThemesOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [leaderPicker, setLeaderPicker] = useState<{
+    leaderId: string;
+    anchor: { x: number; y: number };
+  } | null>(null);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference(),
   );
@@ -206,6 +216,22 @@ export function App() {
     respond,
     refresh: refreshTeam,
   } = useTeam({ onRemoteAutoMessage: handleRemoteAutoMessage });
+
+  const handleHierarchyError = useCallback(
+    (msg: string) => showToast(msg, 3500),
+    [showToast],
+  );
+  const { hierarchy, applyVassals, stopReporting } = useSessionHierarchy({
+    sessions,
+    onError: handleHierarchyError,
+  });
+  const openLeaderPicker = useCallback(
+    (leaderId: string, anchor: { x: number; y: number }) => {
+      setLeaderPicker({ leaderId, anchor });
+    },
+    [],
+  );
+  const closeLeaderPicker = useCallback(() => setLeaderPicker(null), []);
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
@@ -410,8 +436,8 @@ export function App() {
   }, [colorMode, activeTheme.id]);
 
   const visibleSessions = useMemo(
-    () => getOrderedVisibleSessions(sessions, workspaces),
-    [sessions, workspaces],
+    () => getOrderedVisibleSessionsWithHierarchy(sessions, workspaces, hierarchy),
+    [sessions, workspaces, hierarchy],
   );
 
   const handleNothingToSplit = useCallback(
@@ -1065,6 +1091,9 @@ export function App() {
             onRenameWorkspace={handleRenameWorkspace}
             onLaunchAgentKind={handleLaunchAgentKind}
             onOpenSettings={handleOpenSettings}
+            hierarchy={hierarchy}
+            onOpenLeaderPicker={openLeaderPicker}
+            onStopReporting={stopReporting}
           />
         </div>
 
@@ -1294,6 +1323,18 @@ export function App() {
 
         {shortcutsOpen && (
           <ShortcutsModal open={shortcutsOpen} onClose={handleCloseShortcuts} />
+        )}
+
+        {leaderPicker && (
+          <LeaderPicker
+            leaderId={leaderPicker.leaderId}
+            anchor={leaderPicker.anchor}
+            sessions={sessions}
+            workspaces={workspaces}
+            hierarchy={hierarchy}
+            onApply={applyVassals}
+            onClose={closeLeaderPicker}
+          />
         )}
       </Suspense>
 

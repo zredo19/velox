@@ -6,6 +6,7 @@ import {
   ClipboardCopy,
   Columns2,
   Copy,
+  Crown,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -17,10 +18,12 @@ import {
   Radio,
   Search,
   Trash2,
+  Unlink,
   X,
 } from "lucide-react";
 import type {
   AgentKind,
+  LeaderSource,
   LocalMessageEvent,
   SessionRecord,
   TeamSnapshot,
@@ -35,13 +38,28 @@ import { AGENT_DISPLAY_NAMES, cleanAgentTitle, stripCopySuffix } from "../lib/se
 import {
   findMatchingWorkspace,
   getFolderBasename,
-  getOrderedVisibleSessions,
   getWorkspaceRelativeSubpath,
   groupSessionsByWorkspace,
 } from "../lib/workspaces";
+import {
+  buildNestedGroupRows,
+  EMPTY_HIERARCHY,
+  getNestedBlockRange,
+  getOrderedVisibleSessionsWithHierarchy,
+  reorderNestedGroupIds,
+  resolveNestedDropSlot,
+  type NestedGroupRow,
+  type SessionHierarchy,
+} from "../lib/sessionHierarchy";
 import { getSessionDropTarget } from "../lib/sessionDrop";
 import { AgentIcon } from "./icons/AgentIcons";
 import { AgentCrew } from "./icons/AgentCrew";
+import {
+  CrossGroupLeaderChip,
+  LeaderBadge,
+  LeaderHoverButton,
+  TreeGutter,
+} from "./team/SidebarHierarchyMarks";
 import {
   TeamSidebarSection,
   type SelectedRemoteTarget,
@@ -91,6 +109,9 @@ export interface SidebarProps {
   onRenameWorkspace?: (id: string, name: string) => void;
   onLaunchAgentKind?: (kind: AgentKind) => void;
   onOpenSettings?: () => void;
+  hierarchy?: SessionHierarchy;
+  onOpenLeaderPicker?: (leaderId: string, anchor: { x: number; y: number }) => void;
+  onStopReporting?: (sessionId: string) => void;
 }
 
 const LIVE_FRAME_MS = 1000 / 60;
@@ -355,6 +376,9 @@ export const Sidebar = memo(function Sidebar({
   onRenameWorkspace,
   onLaunchAgentKind,
   onOpenSettings,
+  hierarchy = EMPTY_HIERARCHY,
+  onOpenLeaderPicker,
+  onStopReporting,
 }: SidebarProps) {
   const t = useT();
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -372,6 +396,7 @@ export const Sidebar = memo(function Sidebar({
     sessionId: string;
     groupKey: string;
     dragIndex: number;
+    dragBlockEnd: number;
     insertSlot: number;
     targetWorkspaceId: string | null;
   } | null>(null);
@@ -386,6 +411,7 @@ export const Sidebar = memo(function Sidebar({
   const workspaceDropRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const otherDropRef = useRef<HTMLDivElement | null>(null);
   const groupListsRef = useRef<Map<string, SessionRecord[]>>(new Map());
+  const groupRowsRef = useRef<Map<string, NestedGroupRow<SessionRecord>[]>>(new Map());
   const sessionsRef = useRef<SessionRecord[]>(sessions);
   sessionsRef.current = sessions;
   const workspacesRef = useRef<WorkspaceConfig[]>(workspaces);
@@ -475,45 +501,62 @@ export const Sidebar = memo(function Sidebar({
     };
   }, [hasWorkspaces, filteredSessions, workspaces, trimmedFilter]);
 
-  // Populate bucket lookup map for drag-reorder before render handlers fire.
-  const nextGroupLists = new Map<string, SessionRecord[]>();
-  if (workspaceView) {
-    for (const g of workspaceView.workspaceGroups) {
-      nextGroupLists.set(`ws:${g.workspace.id}:awake`, g.awake);
-      nextGroupLists.set(`ws:${g.workspace.id}:sleeping`, g.sleeping);
-      nextGroupLists.set(`ws:${g.workspace.id}:exited`, g.exited);
+  const titleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sessions) map.set(s.id, s.title);
+    return map;
+  }, [sessions]);
+
+  // Populate nested bucket lookup maps for rendering and block-preserving drag-reorder.
+  const nextGroupRows = useMemo(() => {
+    const rowsMap = new Map<string, NestedGroupRow<SessionRecord>[]>();
+    const add = (key: string, list: SessionRecord[]) => {
+      rowsMap.set(key, buildNestedGroupRows(list, hierarchy));
+    };
+    if (workspaceView) {
+      for (const g of workspaceView.workspaceGroups) {
+        add(`ws:${g.workspace.id}:awake`, g.awake);
+        add(`ws:${g.workspace.id}:sleeping`, g.sleeping);
+        add(`ws:${g.workspace.id}:exited`, g.exited);
+      }
+      add("other:awake", workspaceView.ungrouped.awake);
+      add("other:sleeping", workspaceView.ungrouped.sleeping);
+      add("other:exited", workspaceView.ungrouped.exited);
+    } else {
+      add("awake", flatGroups.awake);
+      add("sleeping", flatGroups.sleeping);
+      add("exited", flatGroups.exited);
     }
-    nextGroupLists.set("other:awake", workspaceView.ungrouped.awake);
-    nextGroupLists.set("other:sleeping", workspaceView.ungrouped.sleeping);
-    nextGroupLists.set("other:exited", workspaceView.ungrouped.exited);
-  } else {
-    nextGroupLists.set("awake", flatGroups.awake);
-    nextGroupLists.set("sleeping", flatGroups.sleeping);
-    nextGroupLists.set("exited", flatGroups.exited);
+    return rowsMap;
+  }, [workspaceView, flatGroups, hierarchy]);
+
+  const nextGroupLists = new Map<string, SessionRecord[]>();
+  for (const [k, rows] of nextGroupRows) {
+    nextGroupLists.set(
+      k,
+      rows.map((r) => r.item),
+    );
   }
+  groupRowsRef.current = nextGroupRows;
   groupListsRef.current = nextGroupLists;
 
-  // Map each session to its global 1-9 shortcut index matching top-to-bottom sidebar order
+  // Map each session to its global 1-9 shortcut index matching top-to-bottom nested sidebar order
   const shortcutIndexById = useMemo(() => {
     const map = new Map<string, number>();
     let visible: SessionRecord[];
     if (!trimmedFilter) {
-      if (workspaceView) {
-        visible = [
-          ...workspaceView.workspaceGroups.flatMap((g) => g.sessions),
-          ...workspaceView.ungrouped.visible,
-        ];
-      } else {
-        visible = flatGroups.visible;
+      visible = [];
+      for (const rows of nextGroupRows.values()) {
+        for (const r of rows) visible.push(r.item);
       }
     } else {
-      visible = getOrderedVisibleSessions(sessions, workspaces);
+      visible = getOrderedVisibleSessionsWithHierarchy(sessions, workspaces, hierarchy);
     }
     for (let i = 0; i < Math.min(9, visible.length); i++) {
       map.set(visible[i].id, i + 1);
     }
     return map;
-  }, [trimmedFilter, workspaceView, flatGroups, sessions, workspaces]);
+  }, [trimmedFilter, nextGroupRows, sessions, workspaces, hierarchy]);
 
   const onReorderRef = useRef(onReorderSessions);
   onReorderRef.current = onReorderSessions;
@@ -797,8 +840,9 @@ export const Sidebar = memo(function Sidebar({
         if (overTerminals) {
           // No reorder or workspace move while the terminal area has the pointer.
           lastTargetWorkspaceId = null;
-          const list = groupListsRef.current.get(groupKey) ?? [];
-          const dragIdx = list.findIndex((s) => s.id === session.id);
+          const rows = groupRowsRef.current.get(groupKey) ?? [];
+          const dragIdx = rows.findIndex((r) => r.item.id === session.id);
+          const [, dragBlockEnd] = getNestedBlockRange(rows, dragIdx);
           if (
             dragIdx >= 0 &&
             (dragIdx !== lastEmittedDragIdx ||
@@ -812,6 +856,7 @@ export const Sidebar = memo(function Sidebar({
               sessionId: session.id,
               groupKey,
               dragIndex: dragIdx,
+              dragBlockEnd,
               insertSlot: -1,
               targetWorkspaceId: null,
             });
@@ -867,21 +912,14 @@ export const Sidebar = memo(function Sidebar({
         }
         lastTargetWorkspaceId = hoveredWorkspaceId;
 
-        const list = groupListsRef.current.get(groupKey) ?? [];
-        let slot = list.length;
-        if (!hoveredWorkspaceId) {
-          for (let i = 0; i < rowMidYs.length; i += 1) {
-            const midY = rowMidYs[i];
-            if (Number.isNaN(midY)) continue;
-            if (ev.clientY < midY) {
-              slot = i;
-              break;
-            }
-          }
-        }
-        lastSlot = slot;
-        const currentDragIdx = list.findIndex((s) => s.id === session.id);
+        const rows = groupRowsRef.current.get(groupKey) ?? [];
+        const currentDragIdx = rows.findIndex((r) => r.item.id === session.id);
         if (currentDragIdx < 0) return;
+        const [, dragBlockEnd] = getNestedBlockRange(rows, currentDragIdx);
+        const slot = hoveredWorkspaceId
+          ? rows.length
+          : resolveNestedDropSlot(rows, rowMidYs, currentDragIdx, ev.clientY);
+        lastSlot = slot;
 
         const nextInsertSlot = hoveredWorkspaceId ? -1 : slot;
         if (
@@ -899,6 +937,7 @@ export const Sidebar = memo(function Sidebar({
           sessionId: session.id,
           groupKey,
           dragIndex: currentDragIdx,
+          dragBlockEnd,
           insertSlot: nextInsertSlot,
           targetWorkspaceId: hoveredWorkspaceId,
         });
@@ -927,19 +966,15 @@ export const Sidebar = memo(function Sidebar({
                 onMoveToWorkspaceRef.current(session, targetWs);
               }
             } else {
-              const list = groupListsRef.current.get(groupKey) ?? [];
-              const curIdx = list.findIndex((s) => s.id === session.id);
-              if (curIdx >= 0 && lastSlot !== curIdx && lastSlot !== curIdx + 1) {
-                const nextBucket = [...list];
-                const [moved] = nextBucket.splice(curIdx, 1);
-                const targetIdx = lastSlot > curIdx ? lastSlot - 1 : lastSlot;
-                nextBucket.splice(targetIdx, 0, moved);
-
-                // Splice the reordered bucket back into the full session order in-place.
-                const bucketIdSet = new Set(list.map((s) => s.id));
+              const rows = groupRowsRef.current.get(groupKey) ?? [];
+              const curIdx = rows.findIndex((r) => r.item.id === session.id);
+              const nextBucketIds = reorderNestedGroupIds(rows, curIdx, lastSlot);
+              if (nextBucketIds) {
+                // Splice the reordered nested bucket back into the full session order in-place.
+                const bucketIdSet = new Set(nextBucketIds);
                 let bucketCursor = 0;
                 const allIds = sessionsRef.current.map((s) =>
-                  bucketIdSet.has(s.id) ? nextBucket[bucketCursor++].id : s.id,
+                  bucketIdSet.has(s.id) ? nextBucketIds[bucketCursor++] : s.id,
                 );
                 onReorderRef.current(allIds);
               }
@@ -967,24 +1002,33 @@ export const Sidebar = memo(function Sidebar({
 
   const renderGroupRows = (
     groupKey: string,
-    list: SessionRecord[],
+    _list: SessionRecord[],
     workspacePath?: string,
-  ) =>
-    list.map((session, index) => {
+  ) => {
+    const rows = nextGroupRows.get(groupKey) ?? [];
+    return rows.map((row, index) => {
+      const session = row.item;
       const isActiveDragGroup =
         dragState?.groupKey === groupKey && !dragState.targetWorkspaceId;
-      const showBefore =
+      const inDraggedBlock =
         isActiveDragGroup &&
-        dragState.insertSlot === index &&
-        dragState.insertSlot !== dragState.dragIndex &&
-        dragState.insertSlot !== dragState.dragIndex + 1;
+        index >= dragState.dragIndex &&
+        index < dragState.dragBlockEnd;
+      const slotOutsideBlock =
+        isActiveDragGroup &&
+        dragState.insertSlot >= 0 &&
+        (dragState.insertSlot < dragState.dragIndex ||
+          dragState.insertSlot > dragState.dragBlockEnd);
+      const showBefore = slotOutsideBlock && dragState.insertSlot === index;
       const showAfter =
-        isActiveDragGroup &&
-        index === list.length - 1 &&
-        dragState.insertSlot === list.length &&
-        dragState.dragIndex !== list.length - 1;
+        slotOutsideBlock &&
+        index === rows.length - 1 &&
+        dragState.insertSlot === rows.length;
       const dropIndicator = showBefore ? "before" : showAfter ? "after" : null;
       const isRenamingRow = renamingId === session.id;
+      const leaderTitle = row.leaderId
+        ? (titleById.get(row.leaderId) ?? row.leaderId.slice(0, 8))
+        : null;
 
       return (
         <SessionRow
@@ -999,7 +1043,7 @@ export const Sidebar = memo(function Sidebar({
           isCompleted={Boolean(completedSessions[session.id])}
           isActive={activeSessionId === session.id}
           isRenaming={isRenamingRow}
-          isDragging={dragState?.sessionId === session.id}
+          isDragging={inDraggedBlock}
           dropIndicator={dropIndicator}
           renameValue={isRenamingRow ? renameValue : ""}
           renameInputRef={renameInputRef}
@@ -1015,9 +1059,18 @@ export const Sidebar = memo(function Sidebar({
           onRenameChange={setRenameValue}
           onRenameConfirm={handleRenameConfirm}
           onRenameCancel={handleRenameCancel}
+          depth={row.depth}
+          ancestorLines={row.ancestorLines}
+          isLastChild={row.isLastChild}
+          leaderTitle={leaderTitle}
+          leaderSource={row.leaderSource}
+          crossGroupLeader={row.crossGroupLeader}
+          vassalCount={row.vassalCount}
+          onOpenLeaderPicker={onOpenLeaderPicker}
         />
       );
     });
+  };
 
   const menuSession =
     contextMenu?.kind === "session"
@@ -1626,6 +1679,52 @@ export const Sidebar = memo(function Sidebar({
                 <span>{t("sidebar.menu.copyPath")}</span>
               </button>
 
+              {(onOpenLeaderPicker ||
+                (onStopReporting && hierarchy.leaderOf.has(menuSession.id))) && (
+                <>
+                  <div className="my-1 border-t border-[var(--velox-border-subtle)]" />
+                  {onOpenLeaderPicker && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const anchor = { x: contextMenu.x, y: contextMenu.y };
+                        setContextMenu(null);
+                        onOpenLeaderPicker(menuSession.id, anchor);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Crown className="w-3.5 h-3.5 text-[var(--velox-warning-text)]" />
+                      <span>{t("team.action.chooseVassals")}</span>
+                    </button>
+                  )}
+                  {onStopReporting &&
+                    hierarchy.leaderOf.has(menuSession.id) &&
+                    (() => {
+                      const link = hierarchy.leaderOf.get(menuSession.id);
+                      const lTitle = link
+                        ? (titleById.get(link.leaderId) ?? link.leaderId.slice(0, 8))
+                        : "";
+                      return (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setContextMenu(null);
+                            onStopReporting(menuSession.id);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5 text-[var(--velox-ink-muted)] shrink-0" />
+                          <span className="truncate">
+                            {t("team.action.stopReportingTo", { leader: lTitle })}
+                          </span>
+                        </button>
+                      );
+                    })()}
+                </>
+              )}
+
               {onMoveSessionToWorkspace &&
                 workspaces.length > 0 &&
                 (() => {
@@ -1881,6 +1980,14 @@ interface SessionRowProps {
   onRenameChange: (val: string) => void;
   onRenameConfirm: (id: string) => void;
   onRenameCancel: () => void;
+  depth: number;
+  ancestorLines: readonly boolean[];
+  isLastChild: boolean;
+  leaderTitle: string | null;
+  leaderSource: LeaderSource | null;
+  crossGroupLeader: boolean;
+  vassalCount: number;
+  onOpenLeaderPicker?: (leaderId: string, anchor: { x: number; y: number }) => void;
 }
 
 const SessionRow = memo(function SessionRow({
@@ -1910,12 +2017,26 @@ const SessionRow = memo(function SessionRow({
   onRenameChange,
   onRenameConfirm,
   onRenameCancel,
+  depth,
+  ancestorLines,
+  isLastChild,
+  leaderTitle,
+  leaderSource,
+  crossGroupLeader,
+  vassalCount,
+  onOpenLeaderPicker,
 }: SessionRowProps) {
   const t = useT();
   const orbitGradId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const setRowRef = useCallback(
     (el: HTMLDivElement | null) => registerRow(session.id, el),
     [registerRow, session.id],
+  );
+  const handleOpenPicker = useCallback(
+    (anchor: { x: number; y: number }) => {
+      onOpenLeaderPicker?.(session.id, anchor);
+    },
+    [onOpenLeaderPicker, session.id],
   );
   const isSleeping = session.status === "sleeping";
   const isAsleep = isSleeping || session.status === "exited";
@@ -1942,11 +2063,17 @@ const SessionRow = memo(function SessionRow({
   const subtitle = taskTitle ?? (folderRepeatsTitle ? AGENT_DISPLAY_NAMES[effectiveKind] : folderLabel);
   const subtitleIsPath = !taskTitle && !folderRepeatsTitle;
 
-  return (
+  const inferredTooltip =
+    depth > 0 && leaderTitle && leaderSource === "inferred"
+      ? t("team.hierarchy.reportsToInferred", { leader: leaderTitle })
+      : undefined;
+
+  const rowCard = (
     <div
-      ref={setRowRef}
+      ref={depth > 0 ? undefined : setRowRef}
       role="button"
       tabIndex={0}
+      title={inferredTooltip}
       onPointerDown={(e) => onPointerDown(e, session, groupKey, index)}
       onContextMenu={(e) => onContextMenu(e, session.id)}
       onClick={(e) => {
@@ -1963,6 +2090,8 @@ const SessionRow = memo(function SessionRow({
         }
       }}
       className={`group relative flex items-center gap-2 px-2 py-2 rounded-lg transition-[background-color,border-color,opacity,transform] duration-150 cursor-pointer ${
+        depth > 0 ? "flex-1 min-w-0" : ""
+      } ${
         isDragging ? "opacity-45 scale-[0.98]" : ""
       } ${
         isActive
@@ -2157,6 +2286,12 @@ const SessionRow = memo(function SessionRow({
           </div>
         )}
         <div className="flex items-center gap-1.5 min-w-0">
+          {vassalCount > 0 && (
+            <LeaderBadge
+              vassalCount={vassalCount}
+              onClick={onOpenLeaderPicker ? handleOpenPicker : undefined}
+            />
+          )}
           <span
             title={taskTitle ? `${taskTitle}\n${session.cwd}` : session.cwd}
             className={`truncate text-[var(--velox-ink-muted)] ${
@@ -2194,6 +2329,9 @@ const SessionRow = memo(function SessionRow({
             <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-[#22C55E]/18 text-[var(--velox-success-text)]">
               {t("sidebar.badge.done")}
             </span>
+          )}
+          {crossGroupLeader && leaderTitle && (
+            <CrossGroupLeaderChip leaderTitle={leaderTitle} leaderSource={leaderSource} />
           )}
         </div>
       </div>
@@ -2235,6 +2373,9 @@ const SessionRow = memo(function SessionRow({
         </div>
 
         <div className="hidden group-hover:flex items-center gap-0.5">
+          {onOpenLeaderPicker && (
+            <LeaderHoverButton isLeader={vassalCount > 0} onOpen={handleOpenPicker} />
+          )}
           {isSleeping || session.status === "exited" ? (
             <button
               type="button"
@@ -2276,6 +2417,21 @@ const SessionRow = memo(function SessionRow({
           </button>
         </div>
       </div>
+    </div>
+  );
+
+  if (depth <= 0) return rowCard;
+
+  return (
+    <div ref={setRowRef} className="flex items-stretch">
+      <TreeGutter
+        depth={depth}
+        ancestorLines={ancestorLines}
+        isLastChild={isLastChild}
+        leaderTitle={leaderTitle}
+        leaderSource={leaderSource}
+      />
+      {rowCard}
     </div>
   );
 });
