@@ -3,10 +3,11 @@ import {
   AlertCircle,
   ArrowDownLeft,
   ArrowUpRight,
+  Check,
   CheckCircle2,
   Crown,
+  Moon,
   Play,
-  RotateCcw,
   Terminal,
   Unlink2,
   X,
@@ -14,7 +15,7 @@ import {
 import { useT, type MessageKey } from "../../i18n";
 import type { AgentActivity } from "../../lib/agentActivity";
 import type { GraphNodeModel } from "../../lib/sessionGraph";
-import type { SessionGraphMessage, SessionRecord, SessionStatus } from "../../types/ipc";
+import type { LeaderSource, SessionGraphMessage, SessionRecord, SessionStatus } from "../../types/ipc";
 import { AgentIcon } from "../icons/AgentIcons";
 import { formatRelativeTime } from "./relativeTime";
 
@@ -27,8 +28,9 @@ export interface NodeInspectorPanelProps {
   onSelectNode: (sessionId: string) => void;
   onOpenTerminal: (sessionId: string) => void;
   onWakeSession: (sessionId: string) => void;
-  onAssignLeader: (sessionId: string, leaderId: string | null) => Promise<void>;
-  onResetLeader: (sessionId: string) => Promise<void>;
+  onConfirmLeader: (sessionId: string, leaderId: string) => Promise<void>;
+  onStopReporting: (sessionId: string, source: LeaderSource | null) => Promise<void>;
+  onOpenLeaderPicker?: (leaderId: string, anchor: { x: number; y: number }) => void;
   onClose: () => void;
 }
 
@@ -41,6 +43,14 @@ const STATUS_KEYS: Record<SessionStatus, MessageKey> = {
   exited: "graph.status.exited",
 };
 
+const AGENT_RING_COLOR: Record<string, string> = {
+  claude: "var(--velox-agent-claude)",
+  agy: "var(--velox-agent-agy)",
+  codex: "var(--velox-agent-codex)",
+  opencode: "var(--velox-agent-opencode)",
+  shell: "var(--velox-agent-shell)",
+};
+
 export const NodeInspectorPanel = memo(function NodeInspectorPanel({
   node,
   allNodes,
@@ -50,8 +60,9 @@ export const NodeInspectorPanel = memo(function NodeInspectorPanel({
   onSelectNode,
   onOpenTerminal,
   onWakeSession,
-  onAssignLeader,
-  onResetLeader,
+  onConfirmLeader,
+  onStopReporting,
+  onOpenLeaderPicker,
   onClose,
 }: NodeInspectorPanelProps) {
   const t = useT();
@@ -59,6 +70,7 @@ export const NodeInspectorPanel = memo(function NodeInspectorPanel({
   const isSleeping = session.status === "sleeping";
   const isExited = session.status === "exited";
   const isAwake = !isSleeping && !isExited;
+  const isWorking = isAwake && activity === "working";
   const isBlocked = isAwake && (activity === "blocked" || session.status === "blocked");
   const kind = session.activeAgent ?? session.agentKind;
 
@@ -80,11 +92,6 @@ export const NodeInspectorPanel = memo(function NodeInspectorPanel({
     [node.vassalIds, nodeById],
   );
 
-  const otherSessions = useMemo(
-    () => sessions.filter((s) => s.id !== session.id),
-    [sessions, session.id],
-  );
-
   const relatedMessages = useMemo(
     () =>
       recentMessages
@@ -93,35 +100,68 @@ export const NodeInspectorPanel = memo(function NodeInspectorPanel({
     [recentMessages, session.id],
   );
 
-  const isExplicitChoice = node.leaderSource === "explicit" || node.independent;
+  const statusText = isBlocked
+    ? t("graph.activity.blocked")
+    : isWorking
+      ? t("graph.activity.working")
+      : isAwake && activity === "idle"
+        ? t("graph.activity.idle")
+        : t(STATUS_KEYS[session.status]);
+
+  const ringColor = isBlocked
+    ? "#F59E0B"
+    : isSleeping || isExited
+      ? "var(--velox-border-strong)"
+      : (AGENT_RING_COLOR[kind] ?? "var(--velox-accent)");
+
+  const handleOpenPickerFromButton = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!onOpenLeaderPicker) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    onOpenLeaderPicker(session.id, {
+      x: Math.round(rect.left),
+      y: Math.round(rect.bottom + 6),
+    });
+  };
 
   return (
-    <aside className="w-[320px] shrink-0 h-full bg-[var(--velox-surface)] border-l border-[var(--velox-border)] flex flex-col overflow-hidden animate-velox-slide-in z-20">
-      {/* Header */}
-      <div className="px-4 py-3 border-b border-[var(--velox-border-subtle)] flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border-subtle)] flex items-center justify-center shrink-0">
-            <AgentIcon kind={kind} className="w-4 h-4" active={isAwake} blocked={isBlocked} />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h3 className="text-[13.5px] font-semibold text-[var(--velox-ink)] truncate">
-                {session.title}
-              </h3>
-              {node.isLeader && (
-                <Crown className="w-3.5 h-3.5 text-[var(--velox-warning-text)] shrink-0" />
-              )}
+    <aside className="w-[312px] shrink-0 h-full bg-[var(--velox-surface)] border-l border-[var(--velox-border)] flex flex-col overflow-hidden animate-velox-slide-in z-20">
+      {/* Header with large circular avatar */}
+      <div className="px-4 py-3.5 border-b border-[var(--velox-border-subtle)] flex items-start justify-between gap-2.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="relative shrink-0">
+            <div
+              className={`w-12 h-12 rounded-full bg-[var(--velox-card-bg)] flex items-center justify-center ${
+                isSleeping || isExited ? "opacity-60 grayscale-[45%]" : ""
+              }`}
+              style={{
+                border: `2px solid ${ringColor}`,
+                boxShadow: isAwake
+                  ? `0 0 14px color-mix(in srgb, ${ringColor} 32%, transparent)`
+                  : undefined,
+              }}
+            >
+              <AgentIcon kind={kind} className="w-6 h-6" active={isAwake} blocked={isBlocked} />
             </div>
-            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-[var(--velox-ink-muted)]">
-              <span className="font-mono">{session.id.slice(0, 8)}</span>
-              <span>·</span>
-              <span>
-                {isBlocked
-                  ? t("graph.activity.blocked")
-                  : isAwake && activity === "working"
-                    ? t("graph.activity.working")
-                    : t(STATUS_KEYS[session.status])}
+            {node.isLeader && (
+              <span className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-[var(--velox-elevated)] border border-amber-500/45 flex items-center justify-center shadow-sm">
+                <Crown className="w-3 h-3 text-[var(--velox-warning-text)]" />
               </span>
+            )}
+            {isSleeping && (
+              <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] flex items-center justify-center">
+                <Moon className="w-2.5 h-2.5 text-[var(--velox-ink-muted)]" />
+              </span>
+            )}
+          </div>
+
+          <div className="min-w-0">
+            <h3 className="text-[14px] font-semibold text-[var(--velox-ink)] truncate leading-tight">
+              {session.title}
+            </h3>
+            <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-[var(--velox-ink-muted)]">
+              <span className="truncate">{node.workspaceName}</span>
+              <span>·</span>
+              <span className="shrink-0">{statusText}</span>
             </div>
           </div>
         </div>
@@ -136,7 +176,7 @@ export const NodeInspectorPanel = memo(function NodeInspectorPanel({
         </button>
       </div>
 
-      {/* Primary action buttons */}
+      {/* Primary actions */}
       <div className="px-4 py-2.5 border-b border-[var(--velox-border-subtle)] flex items-center gap-2">
         <button
           type="button"
@@ -160,108 +200,73 @@ export const NodeInspectorPanel = memo(function NodeInspectorPanel({
       </div>
 
       {/* Scrollable body */}
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
-        {/* Hierarchy section */}
-        <section className="space-y-2.5">
+      <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
+        {/* Human-language Team section */}
+        <section className="space-y-3">
           <h4 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--velox-ink-muted)]">
-            {t("graph.panel.hierarchy")}
+            {t("graph.panel.team")}
           </h4>
 
-          {/* Current leader */}
-          <div className="space-y-1">
-            <div className="text-[11px] text-[var(--velox-ink-muted)]">
-              {t("graph.panel.leader")}
-            </div>
-            {leaderSession ? (
+          {/* Reports to leader (for vassals and sub-leaders) */}
+          {leaderSession && (
+            <div className="rounded-xl bg-[var(--velox-card-bg)] border border-[var(--velox-border-subtle)] p-2.5 space-y-2">
               <button
                 type="button"
                 onClick={() => onSelectNode(leaderSession.id)}
-                className="w-full px-2.5 py-2 rounded-lg bg-[var(--velox-card-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border-subtle)] flex items-center justify-between gap-2 text-left cursor-pointer"
+                className="w-full flex items-center gap-2 text-left group cursor-pointer"
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <AgentIcon
-                    kind={leaderSession.activeAgent ?? leaderSession.agentKind}
-                    className="w-3.5 h-3.5 shrink-0"
-                    active={leaderSession.status !== "sleeping" && leaderSession.status !== "exited"}
-                  />
-                  <span className="text-[12px] font-medium text-[var(--velox-ink)] truncate">
-                    {leaderSession.title}
-                  </span>
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--velox-tint)] text-[var(--velox-ink-soft)] shrink-0">
-                  {node.leaderSource === "explicit"
-                    ? t("graph.panel.sourceExplicit")
-                    : t("graph.panel.sourceInferred")}
-                </span>
-              </button>
-            ) : (
-              <div className="px-2.5 py-2 rounded-lg bg-[var(--velox-canvas)]/50 border border-[var(--velox-border-subtle)] text-[12px] text-[var(--velox-ink-muted)]">
-                {node.independent ? t("graph.panel.independent") : t("graph.panel.topLevel")}
-              </div>
-            )}
-          </div>
-
-          {/* Leader assignment controls */}
-          <div className="space-y-1.5">
-            {otherSessions.length > 0 && (
-              <select
-                aria-label={t("graph.panel.assignLeader")}
-                value={node.leaderId ?? ""}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val) void onAssignLeader(session.id, val);
-                }}
-                className="w-full h-8 px-2.5 rounded-lg bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] text-[12px] text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)] cursor-pointer"
-              >
-                <option value="" disabled>
-                  {t("graph.panel.assignLeader")}
-                </option>
-                {otherSessions.map((other) => (
-                  <option key={other.id} value={other.id}>
-                    {other.title} ({other.id.slice(0, 8)})
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={node.independent}
-                onClick={() => void onAssignLeader(session.id, null)}
-                className={`flex-1 h-7 px-2.5 rounded-md border text-[11.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
-                  node.independent
-                    ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/35 text-[var(--velox-ink-muted)] cursor-default"
-                    : "bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] cursor-pointer"
-                }`}
-              >
-                <Unlink2 className="w-3 h-3" />
-                <span>{t("graph.panel.noLeader")}</span>
+                <AgentIcon
+                  kind={leaderSession.activeAgent ?? leaderSession.agentKind}
+                  className="w-4 h-4 shrink-0"
+                  active={leaderSession.status !== "sleeping" && leaderSession.status !== "exited"}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] font-medium text-[var(--velox-ink)] group-hover:text-[var(--velox-accent-soft)] truncate transition-colors">
+                    {t("graph.panel.reportsTo", { leader: leaderSession.title })}
+                  </div>
+                  {node.leaderSource === "inferred" && (
+                    <div className="text-[10.5px] text-[var(--velox-ink-muted)]">
+                      {t("graph.panel.detectedFromMessages")}
+                    </div>
+                  )}
+                </div>
               </button>
 
-              {isExplicitChoice && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {node.leaderSource === "inferred" && (
+                  <button
+                    type="button"
+                    onClick={() => void onConfirmLeader(session.id, leaderSession.id)}
+                    className="flex-1 min-w-[100px] min-h-7 py-1 px-2.5 rounded-md bg-[var(--velox-accent)]/16 hover:bg-[var(--velox-accent)]/26 border border-[var(--velox-accent)]/35 text-[11.5px] font-medium text-[var(--velox-accent-soft)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    <Check className="w-3 h-3 shrink-0" />
+                    <span>{t("graph.panel.confirmLeader")}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => void onResetLeader(session.id)}
-                  className="flex-1 h-7 px-2.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] font-medium text-[var(--velox-accent-soft)] hover:text-[var(--velox-ink)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  onClick={() => void onStopReporting(session.id, node.leaderSource)}
+                  className="flex-1 min-w-[126px] min-h-7 py-1 px-2.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] font-medium text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>{t("graph.panel.automatic")}</span>
+                  <Unlink2 className="w-3 h-3 shrink-0" />
+                  <span>{t("graph.panel.stopReporting")}</span>
                 </button>
-              )}
-            </div>
-          </div>
-
-          {/* Vassals */}
-          <div className="space-y-1 pt-1">
-            <div className="text-[11px] text-[var(--velox-ink-muted)]">
-              {t("graph.panel.vassals", { count: vassalNodes.length })}
-            </div>
-            {vassalNodes.length === 0 ? (
-              <div className="text-[11.5px] text-[var(--velox-ink-faint)]">
-                {t("graph.panel.noVassals")}
               </div>
-            ) : (
+            </div>
+          )}
+
+          {/* Leads vassals (for leaders and sub-leaders) */}
+          {vassalNodes.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[var(--velox-ink)]">
+                  {vassalNodes.length === 1
+                    ? t("graph.panel.leadsCountOne")
+                    : t("graph.panel.leadsCountMany", { count: vassalNodes.length })}
+                </span>
+              </div>
+
               <div className="space-y-1">
                 {vassalNodes.map((v) => (
                   <button
@@ -280,61 +285,63 @@ export const NodeInspectorPanel = memo(function NodeInspectorPanel({
                         {v.session.title}
                       </span>
                     </span>
-                    <span className="text-[10px] font-mono text-[var(--velox-ink-muted)] shrink-0">
-                      {v.leaderSource === "explicit"
-                        ? t("graph.panel.sourceExplicit")
-                        : t("graph.panel.sourceInferred")}
-                    </span>
+                    {v.leaderSource === "inferred" && (
+                      <span className="text-[10px] text-[var(--velox-ink-muted)] shrink-0">
+                        {t("graph.panel.detectedFromMessages")}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
-            )}
-          </div>
-        </section>
 
-        {/* Message traffic summary */}
-        <section className="space-y-2 pt-2 border-t border-[var(--velox-border-subtle)]">
-          <h4 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--velox-ink-muted)]">
-            {t("graph.panel.traffic")}
-          </h4>
-          <div className="grid grid-cols-2 gap-2">
-            <div className="px-2.5 py-2 rounded-lg bg-[var(--velox-card-bg)] border border-[var(--velox-border-subtle)]">
-              <div className="flex items-center gap-1 text-[10.5px] text-[var(--velox-ink-muted)]">
-                <ArrowUpRight className="w-3 h-3" />
-                <span>{t("graph.panel.sent")}</span>
-              </div>
-              <div className="mt-0.5 flex items-baseline gap-1.5">
-                <span className="text-[14px] font-semibold font-mono tabular-nums text-[var(--velox-ink)]">
-                  {node.sentDelivered}
-                </span>
-                {node.sentFailed > 0 && (
-                  <span className="text-[10.5px] text-[var(--velox-danger-text)]">
-                    {t("graph.panel.failedShort", { count: node.sentFailed })}
-                  </span>
-                )}
-              </div>
+              {onOpenLeaderPicker && (
+                <button
+                  type="button"
+                  onClick={handleOpenPickerFromButton}
+                  className="w-full h-8 px-3 rounded-lg bg-amber-500/14 hover:bg-amber-500/24 border border-amber-500/35 text-[var(--velox-warning-text)] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>{t("graph.panel.chooseVassals")}</span>
+                </button>
+              )}
             </div>
-            <div className="px-2.5 py-2 rounded-lg bg-[var(--velox-card-bg)] border border-[var(--velox-border-subtle)]">
-              <div className="flex items-center gap-1 text-[10.5px] text-[var(--velox-ink-muted)]">
-                <ArrowDownLeft className="w-3 h-3" />
-                <span>{t("graph.panel.received")}</span>
+          )}
+
+          {/* No team yet (neither leader nor vassal) */}
+          {!leaderSession && vassalNodes.length === 0 && (
+            <div className="space-y-2.5">
+              <div className="px-3 py-2 rounded-lg bg-[var(--velox-card-bg)] border border-[var(--velox-border-subtle)] text-[12px] text-[var(--velox-ink-muted)]">
+                {t("graph.panel.noTeam")}
               </div>
-              <div className="mt-0.5 flex items-baseline gap-1.5">
-                <span className="text-[14px] font-semibold font-mono tabular-nums text-[var(--velox-ink)]">
-                  {node.receivedDelivered}
-                </span>
-                {node.receivedFailed > 0 && (
-                  <span className="text-[10.5px] text-[var(--velox-danger-text)]">
-                    {t("graph.panel.failedShort", { count: node.receivedFailed })}
-                  </span>
-                )}
-              </div>
+
+              {onOpenLeaderPicker && (
+                <button
+                  type="button"
+                  onClick={handleOpenPickerFromButton}
+                  className="w-full h-8 px-3 rounded-lg bg-amber-500/14 hover:bg-amber-500/24 border border-amber-500/35 text-[var(--velox-warning-text)] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>{t("graph.panel.makeLeader")}</span>
+                </button>
+              )}
             </div>
-          </div>
+          )}
+
+          {/* Vassal that is not yet a sub-leader can still pick its own vassals via crown */}
+          {leaderSession && vassalNodes.length === 0 && onOpenLeaderPicker && (
+            <button
+              type="button"
+              onClick={handleOpenPickerFromButton}
+              className="w-full h-8 px-3 rounded-lg bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Crown className="w-3.5 h-3.5 text-[var(--velox-warning-text)]" />
+              <span>{t("graph.panel.chooseVassals")}</span>
+            </button>
+          )}
         </section>
 
         {/* Recent messages */}
-        <section className="space-y-2 pt-2 border-t border-[var(--velox-border-subtle)]">
+        <section className="space-y-2 pt-2.5 border-t border-[var(--velox-border-subtle)]">
           <h4 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--velox-ink-muted)]">
             {t("graph.panel.recent")}
           </h4>

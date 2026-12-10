@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
-import type { LocalMessageEvent, SessionGraphSnapshot } from "../types/ipc";
+import type { LeaderSource, LocalMessageEvent, SessionGraphSnapshot } from "../types/ipc";
 
 const PULSE_DURATION_MS = 1050;
 const FAILED_NODE_FLASH_MS = 1150;
@@ -29,8 +29,9 @@ export interface UseSessionGraphResult {
   /** Session ids briefly flashing red after a failed delivery. */
   failedNodes: Record<string, boolean>;
   clearError: () => void;
-  setLeader: (sessionId: string, leaderId: string | null) => Promise<boolean>;
-  resetLeader: (sessionId: string) => Promise<boolean>;
+  confirmLeader: (sessionId: string, leaderId: string) => Promise<boolean>;
+  /** Stops a session from reporting to its current leader (always truly removes it, even if inferred). */
+  stopReporting: (sessionId: string, source: LeaderSource | null) => Promise<boolean>;
   clearHistory: () => Promise<boolean>;
 }
 
@@ -202,30 +203,41 @@ export function useSessionGraph(options: UseSessionGraphOptions = {}): UseSessio
     onActionErrorRef.current?.(msg);
   }, []);
 
-  const setLeader = useCallback(
-    async (sessionId: string, leaderId: string | null): Promise<boolean> => {
+  const confirmLeader = useCallback(
+    async (sessionId: string, leaderId: string): Promise<boolean> => {
       try {
         const next = await veloxApi.setSessionLeader(sessionId, leaderId);
         setSnapshot(next);
         setError(null);
         return true;
       } catch (err) {
-        reportError(err, "Could not update session leader");
+        reportError(err, "Could not confirm leader");
         return false;
       }
     },
     [reportError],
   );
 
-  const resetLeader = useCallback(
-    async (sessionId: string): Promise<boolean> => {
+  const stopReporting = useCallback(
+    async (sessionId: string, source: LeaderSource | null): Promise<boolean> => {
       try {
-        const next = await veloxApi.resetSessionLeader(sessionId);
-        setSnapshot(next);
+        if (source === "explicit") {
+          const afterReset = await veloxApi.resetSessionLeader(sessionId);
+          const updatedNode = afterReset.nodes.find((n) => n.sessionId === sessionId);
+          if (updatedNode && updatedNode.leaderId !== null) {
+            const afterPinNone = await veloxApi.setSessionLeader(sessionId, null);
+            setSnapshot(afterPinNone);
+          } else {
+            setSnapshot(afterReset);
+          }
+        } else {
+          const next = await veloxApi.setSessionLeader(sessionId, null);
+          setSnapshot(next);
+        }
         setError(null);
         return true;
       } catch (err) {
-        reportError(err, "Could not reset session leader");
+        reportError(err, "Could not update team membership");
         return false;
       }
     },
@@ -252,8 +264,8 @@ export function useSessionGraph(options: UseSessionGraphOptions = {}): UseSessio
     queuedTargets,
     failedNodes,
     clearError,
-    setLeader,
-    resetLeader,
+    confirmLeader,
+    stopReporting,
     clearHistory,
   };
 }

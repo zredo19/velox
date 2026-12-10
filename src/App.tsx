@@ -1148,6 +1148,8 @@ export function App() {
                     onWakeSession={wakeSession}
                     onClose={handleCloseGraph}
                     onToast={showToast}
+                    workspaces={workspaces}
+                    onOpenLeaderPicker={openLeaderPicker}
                   />
                 </Suspense>
               )}

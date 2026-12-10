@@ -4,17 +4,23 @@ import type {
   SessionGraphNode,
   SessionGraphSnapshot,
   SessionRecord,
+  WorkspaceConfig,
 } from "../types/ipc";
+import { findMatchingWorkspace, getFolderBasename } from "./workspaces.ts";
 
-export const NODE_WIDTH = 248;
-export const NODE_HEIGHT = 96;
-export const H_GAP = 48;
-export const V_GAP = 92;
-export const TREE_GAP = 84;
-export const STANDALONE_ROW_GAP = 104;
-export const STANDALONE_MAX_PER_ROW = 4;
+export const LEADER_RADIUS = 38;
+export const SUBLEADER_RADIUS = 30;
+export const VASSAL_RADIUS = 24;
+export const TRAFFIC_NODE_RADIUS = 26;
 
-export const SAVED_POSITIONS_STORAGE_KEY = "velox.sessionGraph.positions";
+export const PRIMARY_ORBIT_BASE = 148;
+export const SUB_ORBIT_BASE = 108;
+export const HALO_PADDING_X = 56;
+export const HALO_PADDING_Y = 54;
+export const CONSTELLATION_GAP = 72;
+export const CONSTELLATION_ROW_GAP = 64;
+export const MAX_ROW_WIDTH = 1320;
+export const MAX_CONSTELLATIONS_PER_ROW = 3;
 
 export type GraphNodeRole = "leader" | "subleader" | "vassal" | "standalone";
 export type GraphEdgeKind = "hierarchy" | "traffic";
@@ -35,6 +41,8 @@ export interface DirectionalTraffic {
 export interface GraphNodeModel {
   id: string;
   session: SessionRecord;
+  workspaceName: string;
+  workspaceColorIndex: number;
   leaderId: string | null;
   leaderSource: LeaderSource | null;
   independent: boolean;
@@ -43,12 +51,15 @@ export interface GraphNodeModel {
   isLeader: boolean;
   role: GraphNodeRole;
   depth: number;
-  /** True when the session has no leader, no vassals, and no message traffic. */
+  /** True when the session has no leader, no vassals, and no message traffic (lives in dock). */
   standalone: boolean;
   sentDelivered: number;
   sentFailed: number;
   receivedDelivered: number;
   receivedFailed: number;
+  /** Circle radius in canvas units. */
+  radius: number;
+  /** Center coordinates on the constellation canvas (0,0 for dock-only nodes). */
   position: NodePosition;
 }
 
@@ -71,19 +82,187 @@ export interface GraphEdgeModel {
   strokeWidth: number;
 }
 
-export interface GraphModel {
+export interface ConstellationOrbitRing {
+  centerId: string;
+  cx: number;
+  cy: number;
+  radius: number;
+  isSubOrbit: boolean;
+}
+
+export interface ConstellationHalo {
+  id: string;
+  rootId: string;
+  workspaceName: string;
+  colorIndex: number;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  labelX: number;
+  labelY: number;
+}
+
+export interface DockWorkspaceGroup {
+  workspaceName: string;
+  colorIndex: number;
   nodes: GraphNodeModel[];
+}
+
+export interface GraphBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export interface GraphModel {
+  /** Nodes rendered on the constellation canvas (teams + any traffic-linked nodes). */
+  nodes: GraphNodeModel[];
+  /** All session nodes (canvas + dock), for inspector lookups. */
+  allNodes: GraphNodeModel[];
+  /** Unaffiliated sessions with no team or traffic, shown in the bottom dock. */
+  dockNodes: GraphNodeModel[];
+  /** Dock sessions grouped by workspace. */
+  dockGroups: DockWorkspaceGroup[];
   edges: GraphEdgeModel[];
-  /** True when there is at least one leader-vassal relation or any traffic edge. */
-  hasTeamStructure: boolean;
+  orbits: ConstellationOrbitRing[];
+  halos: ConstellationHalo[];
+  bounds: GraphBounds | null;
+  /** True when there is at least one team or any traffic link on the canvas. */
+  hasTeams: boolean;
+  /** Number of root team constellations. */
+  teamCount: number;
+  /** Number of leaders (root leaders + sub-leaders). */
   leaderCount: number;
-  standaloneCount: number;
+  /** Number of unaffiliated sessions in the dock. */
+  unaffiliatedCount: number;
   totalMessages: number;
 }
 
 export interface BuildSessionGraphOptions {
-  /** When false, nodes with no hierarchy and no traffic are omitted. Defaults to true. */
-  showStandalone?: boolean;
+  workspaces?: readonly WorkspaceConfig[];
+}
+
+export interface WorkspaceColorPalette {
+  /** Soft halo fill in dark mode. */
+  darkHalo: string;
+  /** Subtle halo stroke in dark mode. */
+  darkBorder: string;
+  /** Workspace label text in dark mode. */
+  darkLabel: string;
+  /** Soft halo fill in light mode. */
+  lightHalo: string;
+  /** Subtle halo stroke in light mode. */
+  lightBorder: string;
+  /** Workspace label text in light mode. */
+  lightLabel: string;
+}
+
+/** Curated celestial nebula hues assigned deterministically per workspace name. */
+export const WORKSPACE_PALETTES: readonly WorkspaceColorPalette[] = [
+  {
+    darkHalo: "rgba(96, 165, 250, 0.08)",
+    darkBorder: "rgba(96, 165, 250, 0.24)",
+    darkLabel: "#93C5FD",
+    lightHalo: "rgba(37, 99, 235, 0.07)",
+    lightBorder: "rgba(37, 99, 235, 0.24)",
+    lightLabel: "#1D4ED8",
+  },
+  {
+    darkHalo: "rgba(240, 143, 105, 0.085)",
+    darkBorder: "rgba(240, 143, 105, 0.25)",
+    darkLabel: "#FDBA9A",
+    lightHalo: "rgba(194, 65, 12, 0.07)",
+    lightBorder: "rgba(194, 65, 12, 0.22)",
+    lightLabel: "#B45309",
+  },
+  {
+    darkHalo: "rgba(52, 211, 153, 0.08)",
+    darkBorder: "rgba(52, 211, 153, 0.24)",
+    darkLabel: "#6EE7B7",
+    lightHalo: "rgba(5, 150, 105, 0.07)",
+    lightBorder: "rgba(5, 150, 105, 0.22)",
+    lightLabel: "#047857",
+  },
+  {
+    darkHalo: "rgba(192, 132, 252, 0.085)",
+    darkBorder: "rgba(192, 132, 252, 0.25)",
+    darkLabel: "#D8B4FE",
+    lightHalo: "rgba(124, 58, 237, 0.07)",
+    lightBorder: "rgba(124, 58, 237, 0.22)",
+    lightLabel: "#6D28D9",
+  },
+  {
+    darkHalo: "rgba(56, 189, 248, 0.08)",
+    darkBorder: "rgba(56, 189, 248, 0.24)",
+    darkLabel: "#7DD3FC",
+    lightHalo: "rgba(2, 132, 199, 0.07)",
+    lightBorder: "rgba(2, 132, 199, 0.22)",
+    lightLabel: "#0369A1",
+  },
+  {
+    darkHalo: "rgba(251, 191, 36, 0.08)",
+    darkBorder: "rgba(251, 191, 36, 0.24)",
+    darkLabel: "#FDE68A",
+    lightHalo: "rgba(180, 83, 9, 0.065)",
+    lightBorder: "rgba(180, 83, 9, 0.22)",
+    lightLabel: "#A16207",
+  },
+  {
+    darkHalo: "rgba(244, 114, 182, 0.08)",
+    darkBorder: "rgba(244, 114, 182, 0.24)",
+    darkLabel: "#F9A8D4",
+    lightHalo: "rgba(190, 24, 93, 0.065)",
+    lightBorder: "rgba(190, 24, 93, 0.22)",
+    lightLabel: "#BE185D",
+  },
+  {
+    darkHalo: "rgba(45, 212, 191, 0.08)",
+    darkBorder: "rgba(45, 212, 191, 0.24)",
+    darkLabel: "#5EEAD4",
+    lightHalo: "rgba(13, 148, 136, 0.07)",
+    lightBorder: "rgba(13, 148, 136, 0.22)",
+    lightLabel: "#0F766E",
+  },
+];
+
+/** Stable FNV-1a hash mapping a workspace name to a palette index. */
+export function getWorkspaceColorIndex(workspaceName: string): number {
+  const norm = workspaceName.trim().toLowerCase();
+  let hash = 2166136261;
+  for (let i = 0; i < norm.length; i++) {
+    hash ^= norm.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % WORKSPACE_PALETTES.length;
+}
+
+export function resolveSessionWorkspaceName(
+  session: Pick<SessionRecord, "cwd">,
+  workspaces?: readonly WorkspaceConfig[],
+): string {
+  if (workspaces && workspaces.length > 0) {
+    const matched = findMatchingWorkspace(session.cwd, workspaces as WorkspaceConfig[]);
+    if (matched) return matched.name;
+  }
+  const base = getFolderBasename(session.cwd);
+  return base || "Velox";
+}
+
+export function getNodeRadius(role: GraphNodeRole): number {
+  switch (role) {
+    case "leader":
+      return LEADER_RADIUS;
+    case "subleader":
+      return SUBLEADER_RADIUS;
+    case "vassal":
+      return VASSAL_RADIUS;
+    case "standalone":
+      return TRAFFIC_NODE_RADIUS;
+  }
 }
 
 function emptyTraffic(): DirectionalTraffic {
@@ -104,14 +283,14 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-/** Log-scaled stroke width based on total messages exchanged across a pair. */
+/** Log-scaled stroke width for luminous constellation beams. */
 export function computeEdgeStrokeWidth(totalMessages: number, kind: GraphEdgeKind): number {
   const safeCount = Math.max(0, Number.isFinite(totalMessages) ? totalMessages : 0);
   const raw =
     kind === "hierarchy"
-      ? 2.0 + Math.log2(1 + safeCount) * 0.65
-      : 1.35 + Math.log2(1 + safeCount) * 0.55;
-  const clamped = kind === "hierarchy" ? clamp(raw, 2.0, 5.2) : clamp(raw, 1.35, 4.2);
+      ? 1.55 + Math.log2(1 + safeCount) * 0.42
+      : 1.15 + Math.log2(1 + safeCount) * 0.32;
+  const clamped = kind === "hierarchy" ? clamp(raw, 1.55, 3.6) : clamp(raw, 1.15, 2.7);
   return Math.round(clamped * 100) / 100;
 }
 
@@ -154,131 +333,343 @@ function computeDepth(id: string, parents: ReadonlyMap<string, string>): number 
   return depth;
 }
 
-function layoutNodes(
-  nodes: readonly Omit<GraphNodeModel, "position">[],
+interface PlacedConstellation {
+  rootId: string;
+  workspaceName: string;
+  colorIndex: number;
+  positions: Map<string, NodePosition>;
+  orbits: ConstellationOrbitRing[];
+  halo: ConstellationHalo;
+  /** Local bounding box of the halo for row packing. */
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  nodeCount: number;
+}
+
+interface SubtreeFootprint {
+  /** Radius of this node's own child orbit (0 if leaf). */
+  orbitRadius: number;
+  /** Angular arc span (radians) occupied by its outward fan (for sub-leaders). */
+  fanSpan: number;
+  /** Tangential half-width needed around the parent orbit so siblings never collide. */
+  tangentialHalf: number;
+}
+
+/**
+ * Places a single team constellation in local coordinates (root leader at 0,0),
+ * with vassals evenly spaced on a concentric orbit and sub-leaders fanning outward.
+ */
+function layoutSingleConstellation(
+  rootId: string,
+  nodeById: ReadonlyMap<string, Omit<GraphNodeModel, "position">>,
   childrenByParent: ReadonlyMap<string, string[]>,
-): Map<string, NodePosition> {
+): PlacedConstellation {
+  const root = nodeById.get(rootId)!;
   const positions = new Map<string, NodePosition>();
-  if (nodes.length === 0) return positions;
+  const orbits: ConstellationOrbitRing[] = [];
+  const footprints = new Map<string, SubtreeFootprint>();
 
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const visibleIds = new Set(nodes.map((n) => n.id));
+  // Bottom-up pass: estimate tangential clearance & mini-orbit radius for sub-leaders.
+  function measure(id: string, depth: number): SubtreeFootprint {
+    const cached = footprints.get(id);
+    if (cached) return cached;
 
-  // Filter children lists to only visible nodes.
-  const visibleChildren = new Map<string, string[]>();
-  for (const n of nodes) {
-    const kids = (childrenByParent.get(n.id) ?? []).filter((cid) => visibleIds.has(cid));
-    visibleChildren.set(n.id, kids);
-  }
+    const node = nodeById.get(id)!;
+    const kids = childrenByParent.get(id) ?? [];
+    const ownHalf = node.radius + 32; // circle + title width clearance
 
-  // Tree roots: top-level nodes that lead at least one visible vassal.
-  const treeRoots = nodes.filter(
-    (n) => (n.leaderId === null || !visibleIds.has(n.leaderId)) && (visibleChildren.get(n.id)?.length ?? 0) > 0,
-  );
-  // Top-level unaffiliated nodes (no leader, no vassals): placed cleanly on a row below trees.
-  const looseRoots = nodes.filter(
-    (n) => (n.leaderId === null || !visibleIds.has(n.leaderId)) && (visibleChildren.get(n.id)?.length ?? 0) === 0,
-  );
-
-  const subtreeWidths = new Map<string, number>();
-  function measureSubtree(id: string): number {
-    const cached = subtreeWidths.get(id);
-    if (cached !== undefined) return cached;
-    const kids = visibleChildren.get(id) ?? [];
     if (kids.length === 0) {
-      subtreeWidths.set(id, NODE_WIDTH);
-      return NODE_WIDTH;
-    }
-    const childrenSpan =
-      kids.reduce((sum, cid) => sum + measureSubtree(cid), 0) + (kids.length - 1) * H_GAP;
-    const width = Math.max(NODE_WIDTH, childrenSpan);
-    subtreeWidths.set(id, width);
-    return width;
-  }
-
-  for (const root of treeRoots) {
-    measureSubtree(root.id);
-  }
-
-  let maxTreeBottom = 0;
-
-  function placeSubtree(id: string, leftX: number, depth: number): void {
-    const width = subtreeWidths.get(id) ?? NODE_WIDTH;
-    const x = Math.round(leftX + (width - NODE_WIDTH) / 2);
-    const y = Math.round(depth * (NODE_HEIGHT + V_GAP));
-    positions.set(id, { x, y });
-    if (y + NODE_HEIGHT > maxTreeBottom) {
-      maxTreeBottom = y + NODE_HEIGHT;
+      const fp: SubtreeFootprint = { orbitRadius: 0, fanSpan: 0, tangentialHalf: ownHalf };
+      footprints.set(id, fp);
+      return fp;
     }
 
-    const kids = visibleChildren.get(id) ?? [];
+    const childFps = kids.map((cid) => measure(cid, depth + 1));
+
+    if (depth === 0) {
+      // Full 360° orbit around the root leader.
+      const totalArcNeeded = childFps.reduce((sum, fp) => sum + fp.tangentialHalf * 2 + 24, 0);
+      const minRadiusForCircumference = totalArcNeeded / (2 * Math.PI);
+      const orbitRadius = Math.round(
+        Math.max(
+          kids.length === 1 ? 140 : PRIMARY_ORBIT_BASE,
+          minRadiusForCircumference,
+        ),
+      );
+      const fp: SubtreeFootprint = {
+        orbitRadius,
+        fanSpan: Math.PI * 2,
+        tangentialHalf: orbitRadius + VASSAL_RADIUS + 36,
+      };
+      footprints.set(id, fp);
+      return fp;
+    }
+
+    // Sub-leader: fan children outward along an arc centered on the parent->subleader ray.
+    const fanSpan =
+      kids.length === 1
+        ? 0
+        : Math.min(Math.PI * 0.84, Math.max(0.68, (kids.length - 1) * 0.54));
+    const childArcNeed = childFps.reduce((sum, fp) => sum + fp.tangentialHalf * 2 + 16, 0);
+    const orbitRadius = Math.round(
+      Math.max(
+        SUB_ORBIT_BASE,
+        fanSpan > 0 ? childArcNeed / Math.max(0.85, fanSpan) : SUB_ORBIT_BASE,
+      ),
+    );
+    const maxChildHalf = Math.max(...childFps.map((fp) => fp.tangentialHalf));
+    const tangentialHalf = Math.max(
+      ownHalf,
+      kids.length === 1
+        ? maxChildHalf
+        : orbitRadius * Math.sin(fanSpan / 2) + maxChildHalf,
+    );
+
+    const fp: SubtreeFootprint = { orbitRadius, fanSpan, tangentialHalf };
+    footprints.set(id, fp);
+    return fp;
+  }
+
+  const rootFp = measure(rootId, 0);
+  positions.set(rootId, { x: 0, y: 0 });
+
+  // Place direct children around root on its primary orbital ring.
+  const rootKids = childrenByParent.get(rootId) ?? [];
+  if (rootKids.length > 0) {
+    const r = rootFp.orbitRadius;
+    orbits.push({ centerId: rootId, cx: 0, cy: 0, radius: r, isSubOrbit: false });
+
+    const weights = rootKids.map((cid) => (footprints.get(cid)?.tangentialHalf ?? 52) * 2 + 24);
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+    // Choose a clean start angle so nodes don't sit directly on top of crown/title for small N.
+    let startAngle = -Math.PI / 2;
+    if (rootKids.length === 1) startAngle = 0;
+    else if (rootKids.length === 2) startAngle = -Math.PI * 0.14;
+    else if (rootKids.length === 4) startAngle = -Math.PI / 4;
+
+    let accAngle = startAngle;
+    for (let i = 0; i < rootKids.length; i++) {
+      const cid = rootKids[i];
+      const wedge = (weights[i] / totalWeight) * Math.PI * 2;
+      const angle = rootKids.length <= 2 ? startAngle + i * Math.PI : accAngle + wedge / 2;
+      const cx = Math.round(Math.cos(angle) * r);
+      const cy = Math.round(Math.sin(angle) * r);
+      positions.set(cid, { x: cx, y: cy });
+      placeSubOrbit(cid, cx, cy, angle);
+      accAngle += wedge;
+    }
+  }
+
+  function placeSubOrbit(parentId: string, px: number, py: number, outwardAngle: number): void {
+    const kids = childrenByParent.get(parentId) ?? [];
     if (kids.length === 0) return;
-    const childrenSpan =
-      kids.reduce((sum, cid) => sum + (subtreeWidths.get(cid) ?? NODE_WIDTH), 0) +
-      (kids.length - 1) * H_GAP;
-    let cursorX = leftX + (width - childrenSpan) / 2;
-    for (const cid of kids) {
-      const childW = subtreeWidths.get(cid) ?? NODE_WIDTH;
-      placeSubtree(cid, cursorX, depth + 1);
-      cursorX += childW + H_GAP;
+
+    const fp = footprints.get(parentId)!;
+    const r = fp.orbitRadius;
+    orbits.push({ centerId: parentId, cx: px, cy: py, radius: r, isSubOrbit: true });
+
+    if (kids.length === 1) {
+      const cid = kids[0];
+      const cx = Math.round(px + Math.cos(outwardAngle) * r);
+      const cy = Math.round(py + Math.sin(outwardAngle) * r);
+      positions.set(cid, { x: cx, y: cy });
+      placeSubOrbit(cid, cx, cy, outwardAngle);
+      return;
+    }
+
+    const span = fp.fanSpan;
+    const start = outwardAngle - span / 2;
+    const step = span / (kids.length - 1);
+    for (let i = 0; i < kids.length; i++) {
+      const cid = kids[i];
+      const angle = start + i * step;
+      const cx = Math.round(px + Math.cos(angle) * r);
+      const cy = Math.round(py + Math.sin(angle) * r);
+      positions.set(cid, { x: cx, y: cy });
+      placeSubOrbit(cid, cx, cy, angle);
     }
   }
 
-  const totalTreesWidth =
-    treeRoots.length > 0
-      ? treeRoots.reduce((sum, r) => sum + (subtreeWidths.get(r.id) ?? NODE_WIDTH), 0) +
-        (treeRoots.length - 1) * TREE_GAP
-      : 0;
+  // Compute tight bounding box across all placed nodes + orbital rings.
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
 
-  let treeCursorX = -totalTreesWidth / 2;
-  for (const root of treeRoots) {
-    const w = subtreeWidths.get(root.id) ?? NODE_WIDTH;
-    placeSubtree(root.id, treeCursorX, 0);
-    treeCursorX += w + TREE_GAP;
+  for (const [id, pos] of positions) {
+    const n = nodeById.get(id)!;
+    const extraTop = n.isLeader ? 24 : 10;
+    const extraBottom = 34; // title below circle
+    const extraSide = 22; // title width clearance
+    minX = Math.min(minX, pos.x - n.radius - extraSide);
+    maxX = Math.max(maxX, pos.x + n.radius + extraSide);
+    minY = Math.min(minY, pos.y - n.radius - extraTop);
+    maxY = Math.max(maxY, pos.y + n.radius + extraBottom);
   }
 
-  // Place unaffiliated nodes in centered wrapped rows below the trees (or starting at y = 0).
-  if (looseRoots.length > 0) {
-    const startY = treeRoots.length > 0 ? maxTreeBottom + STANDALONE_ROW_GAP : 0;
-    const perRow = Math.max(1, STANDALONE_MAX_PER_ROW);
-    for (let rowStart = 0; rowStart < looseRoots.length; rowStart += perRow) {
-      const rowNodes = looseRoots.slice(rowStart, rowStart + perRow);
-      const rowIndex = Math.floor(rowStart / perRow);
-      const rowWidth = rowNodes.length * NODE_WIDTH + (rowNodes.length - 1) * H_GAP;
-      const rowLeft = -rowWidth / 2;
-      const y = Math.round(startY + rowIndex * (NODE_HEIGHT + V_GAP * 0.7));
-      for (let col = 0; col < rowNodes.length; col++) {
-        const x = Math.round(rowLeft + col * (NODE_WIDTH + H_GAP));
-        positions.set(rowNodes[col].id, { x, y });
+  for (const orbit of orbits) {
+    if (!orbit.isSubOrbit) {
+      minX = Math.min(minX, orbit.cx - orbit.radius - 14);
+      maxX = Math.max(maxX, orbit.cx + orbit.radius + 14);
+      minY = Math.min(minY, orbit.cy - orbit.radius - 14);
+      maxY = Math.max(maxY, orbit.cy + orbit.radius + 14);
+    }
+  }
+
+  const cx = Math.round((minX + maxX) / 2);
+  const cy = Math.round((minY + maxY) / 2);
+  const rx = Math.round((maxX - minX) / 2 + HALO_PADDING_X);
+  const ry = Math.round((maxY - minY) / 2 + HALO_PADDING_Y);
+
+  const halo: ConstellationHalo = {
+    id: `halo:${rootId}`,
+    rootId,
+    workspaceName: root.workspaceName,
+    colorIndex: root.workspaceColorIndex,
+    cx,
+    cy,
+    rx,
+    ry,
+    labelX: cx,
+    labelY: cy - ry + 20,
+  };
+
+  return {
+    rootId,
+    workspaceName: root.workspaceName,
+    colorIndex: root.workspaceColorIndex,
+    positions,
+    orbits,
+    halo,
+    minX: cx - rx,
+    minY: cy - ry,
+    maxX: cx + rx,
+    maxY: cy + ry,
+    nodeCount: positions.size,
+  };
+}
+
+/**
+ * Packs multiple constellations into centered rows without overlap and returns
+ * global node positions, translated orbits, translated halos, and overall bounds.
+ */
+function packConstellations(constellations: PlacedConstellation[]): {
+  positions: Map<string, NodePosition>;
+  orbits: ConstellationOrbitRing[];
+  halos: ConstellationHalo[];
+  bounds: GraphBounds | null;
+} {
+  const positions = new Map<string, NodePosition>();
+  const orbits: ConstellationOrbitRing[] = [];
+  const halos: ConstellationHalo[] = [];
+
+  if (constellations.length === 0) {
+    return { positions, orbits, halos, bounds: null };
+  }
+
+  // Group constellations into rows obeying MAX_CONSTELLATIONS_PER_ROW and MAX_ROW_WIDTH.
+  const rows: PlacedConstellation[][] = [];
+  let currentRow: PlacedConstellation[] = [];
+  let currentWidth = 0;
+
+  for (const c of constellations) {
+    const w = c.maxX - c.minX;
+    const nextWidth = currentRow.length === 0 ? w : currentWidth + CONSTELLATION_GAP + w;
+    if (
+      currentRow.length > 0 &&
+      (currentRow.length >= MAX_CONSTELLATIONS_PER_ROW || nextWidth > MAX_ROW_WIDTH)
+    ) {
+      rows.push(currentRow);
+      currentRow = [c];
+      currentWidth = w;
+    } else {
+      currentRow.push(c);
+      currentWidth = nextWidth;
+    }
+  }
+  if (currentRow.length > 0) rows.push(currentRow);
+
+  // Measure row widths and heights.
+  const rowMetrics = rows.map((row) => {
+    const width =
+      row.reduce((sum, c) => sum + (c.maxX - c.minX), 0) +
+      Math.max(0, row.length - 1) * CONSTELLATION_GAP;
+    const height = Math.max(...row.map((c) => c.maxY - c.minY));
+    return { width, height };
+  });
+
+  const totalHeight =
+    rowMetrics.reduce((sum, m) => sum + m.height, 0) +
+    Math.max(0, rows.length - 1) * CONSTELLATION_ROW_GAP;
+
+  let cursorY = -totalHeight / 2;
+
+  for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+    const row = rows[rIdx];
+    const { width, height } = rowMetrics[rIdx];
+    let cursorX = -width / 2;
+
+    for (const c of row) {
+      const cw = c.maxX - c.minX;
+      const ch = c.maxY - c.minY;
+      // Translate local constellation coordinates so its halo box sits at (cursorX, rowCenterY).
+      const dx = Math.round(cursorX - c.minX);
+      const dy = Math.round(cursorY + (height - ch) / 2 - c.minY);
+
+      for (const [id, pos] of c.positions) {
+        positions.set(id, { x: pos.x + dx, y: pos.y + dy });
       }
-    }
-  }
-
-  // Defensive fallback: guarantee every visible node gets a position.
-  let fallbackIndex = 0;
-  for (const n of nodes) {
-    if (!positions.has(n.id) && nodeById.has(n.id)) {
-      positions.set(n.id, {
-        x: fallbackIndex * (NODE_WIDTH + H_GAP),
-        y: maxTreeBottom + STANDALONE_ROW_GAP,
+      for (const o of c.orbits) {
+        orbits.push({ ...o, cx: o.cx + dx, cy: o.cy + dy });
+      }
+      halos.push({
+        ...c.halo,
+        cx: c.halo.cx + dx,
+        cy: c.halo.cy + dy,
+        labelX: c.halo.labelX + dx,
+        labelY: c.halo.labelY + dy,
       });
-      fallbackIndex += 1;
+
+      cursorX += cw + CONSTELLATION_GAP;
     }
+
+    cursorY += height + CONSTELLATION_ROW_GAP;
   }
 
-  return positions;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const h of halos) {
+    minX = Math.min(minX, h.cx - h.rx);
+    maxX = Math.max(maxX, h.cx + h.rx);
+    minY = Math.min(minY, h.cy - h.ry);
+    maxY = Math.max(maxY, h.cy + h.ry);
+  }
+
+  return {
+    positions,
+    orbits,
+    halos,
+    bounds: Number.isFinite(minX)
+      ? { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY }
+      : null,
+  };
 }
 
 /**
  * Joins live Velox sessions with the backend session-graph snapshot into a deterministic,
- * non-overlapping graph model (nodes, roles, depths, positions, and aggregated pair edges).
+ * overlap-free Constellation model (radial teams + workspace halos on canvas, unaffiliated dock below).
  */
 export function buildSessionGraph(
   sessions: readonly SessionRecord[],
   snapshot: SessionGraphSnapshot | null,
   options: BuildSessionGraphOptions = {},
 ): GraphModel {
-  const showStandalone = options.showStandalone ?? true;
+  const workspaces = options.workspaces;
   const sessionById = new Map<string, SessionRecord>();
   const sessionOrder = new Map<string, number>();
   sessions.forEach((s, idx) => {
@@ -286,7 +677,6 @@ export function buildSessionGraph(
     sessionOrder.set(s.id, idx);
   });
 
-  // Map snapshot nodes that correspond to existing sessions.
   const snapNodeById = new Map<string, SessionGraphNode>();
   if (snapshot) {
     for (const node of snapshot.nodes) {
@@ -296,7 +686,7 @@ export function buildSessionGraph(
     }
   }
 
-  // Build sanitized parent map (explicit first, then inferred; breaks invalid refs or cycles).
+  // Sanitized parent map: explicit first, then inferred; rejects invalid refs & cycles.
   const parents = new Map<string, string>();
   const leaderSourceById = new Map<string, LeaderSource>();
   const independentById = new Map<string, boolean>();
@@ -306,7 +696,6 @@ export function buildSessionGraph(
     independentById.set(session.id, Boolean(sn?.independent));
   }
 
-  // Pass 1: explicit leaders first so they always take precedence if malformed data has a cycle.
   for (const session of sessions) {
     const sn = snapNodeById.get(session.id);
     if (!sn || !sn.leaderId || sn.leaderSource !== "explicit") continue;
@@ -316,7 +705,6 @@ export function buildSessionGraph(
     leaderSourceById.set(session.id, "explicit");
   }
 
-  // Pass 2: inferred (or unspecified source) leaders.
   for (const session of sessions) {
     if (parents.has(session.id)) continue;
     const sn = snapNodeById.get(session.id);
@@ -327,7 +715,6 @@ export function buildSessionGraph(
     leaderSourceById.set(session.id, sn.leaderSource ?? "inferred");
   }
 
-  // Build children list in deterministic session order.
   const childrenByParent = new Map<string, string[]>();
   for (const session of sessions) {
     const leaderId = parents.get(session.id);
@@ -337,7 +724,7 @@ export function buildSessionGraph(
     else childrenByParent.set(leaderId, [session.id]);
   }
 
-  // Aggregate directed links (only between existing sessions, ignoring self-links).
+  // Aggregate directed links between valid sessions.
   const directedTraffic = new Map<string, DirectionalTraffic>();
   const unorderedPairs = new Map<string, [string, string]>();
   const hasTrafficSet = new Set<string>();
@@ -439,23 +826,22 @@ export function buildSessionGraph(
     };
   };
 
-  // Build hierarchy edges first, then non-hierarchical traffic edges.
   const consumedPairs = new Set<string>();
   const edges: GraphEdgeModel[] = [];
 
   for (const session of sessions) {
     const leaderId = parents.get(session.id);
     if (!leaderId) continue;
-    const pKey = pairKey(leaderId, session.id);
-    consumedPairs.add(pKey);
-    edges.push(buildEdge(leaderId, session.id, "hierarchy", leaderSourceById.get(session.id) ?? "inferred"));
+    consumedPairs.add(pairKey(leaderId, session.id));
+    edges.push(
+      buildEdge(leaderId, session.id, "hierarchy", leaderSourceById.get(session.id) ?? "inferred"),
+    );
   }
 
   for (const [pKey, [a, b]] of unorderedPairs) {
     if (consumedPairs.has(pKey)) continue;
     const ab = getDirTraffic(a, b);
     const ba = getDirTraffic(b, a);
-    // Orient traffic edge deterministically: earliest initiator first, then higher sent count, then session order.
     let source = a;
     let target = b;
     if (ab.firstAt && ba.firstAt) {
@@ -465,7 +851,10 @@ export function buildSessionGraph(
       } else if (ba.firstAt === ab.firstAt) {
         const abTotal = ab.delivered + ab.failed;
         const baTotal = ba.delivered + ba.failed;
-        if (baTotal > abTotal || (baTotal === abTotal && (sessionOrder.get(b) ?? 0) < (sessionOrder.get(a) ?? 0))) {
+        if (
+          baTotal > abTotal ||
+          (baTotal === abTotal && (sessionOrder.get(b) ?? 0) < (sessionOrder.get(a) ?? 0))
+        ) {
           source = b;
           target = a;
         }
@@ -477,8 +866,8 @@ export function buildSessionGraph(
     edges.push(buildEdge(source, target, "traffic", null));
   }
 
-  // Assemble node models (pre-layout).
-  const allNodes: Omit<GraphNodeModel, "position">[] = sessions.map((session) => {
+  // Assemble pre-layout node models.
+  const preNodes: Omit<GraphNodeModel, "position">[] = sessions.map((session) => {
     const leaderId = parents.get(session.id) ?? null;
     const leaderSource = leaderId ? (leaderSourceById.get(session.id) ?? null) : null;
     const independent = Boolean(independentById.get(session.id));
@@ -494,11 +883,14 @@ export function buildSessionGraph(
           : leaderId !== null
             ? "vassal"
             : "standalone";
+    const workspaceName = resolveSessionWorkspaceName(session, workspaces);
     const counts = nodeTrafficCounts.get(session.id);
 
     return {
       id: session.id,
       session,
+      workspaceName,
+      workspaceColorIndex: getWorkspaceColorIndex(workspaceName),
       leaderId,
       leaderSource,
       independent,
@@ -511,30 +903,97 @@ export function buildSessionGraph(
       sentFailed: counts?.sentFailed ?? 0,
       receivedDelivered: counts?.receivedDelivered ?? 0,
       receivedFailed: counts?.receivedFailed ?? 0,
+      radius: getNodeRadius(role),
     };
   });
 
-  const leaderCount = allNodes.filter((n) => n.isLeader).length;
-  const standaloneCount = allNodes.filter((n) => n.standalone).length;
-  const totalMessages = edges.reduce((sum, e) => sum + e.totalMessages, 0);
-  const hasTeamStructure = leaderCount > 0 || edges.length > 0;
+  const preById = new Map(preNodes.map((n) => [n.id, n]));
 
-  const visibleNodes = showStandalone ? allNodes : allNodes.filter((n) => !n.standalone);
-  const visibleIds = new Set(visibleNodes.map((n) => n.id));
-  const visibleEdges = edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target));
+  // Root leaders with >= 1 vassal form primary constellations.
+  const rootLeaders = preNodes.filter((n) => n.leaderId === null && n.vassalIds.length > 0);
+  // Non-hierarchical nodes that still have traffic stay on canvas in their own compact cluster.
+  const trafficOnlyRoots = preNodes.filter(
+    (n) => n.leaderId === null && n.vassalIds.length === 0 && !n.standalone,
+  );
 
-  const positions = layoutNodes(visibleNodes, childrenByParent);
-  const positionedNodes: GraphNodeModel[] = visibleNodes.map((node) => ({
-    ...node,
-    position: positions.get(node.id) ?? { x: 0, y: 0 },
+  const placedTeams = rootLeaders
+    .map((root) => layoutSingleConstellation(root.id, preById, childrenByParent))
+    .sort((a, b) => {
+      if (b.nodeCount !== a.nodeCount) return b.nodeCount - a.nodeCount;
+      return (sessionOrder.get(a.rootId) ?? 0) - (sessionOrder.get(b.rootId) ?? 0);
+    });
+
+  // Pack traffic-only nodes as individual small halos so they never overlap constellations.
+  const placedTrafficNodes: PlacedConstellation[] = trafficOnlyRoots.map((n) => {
+    const r = n.radius + 54;
+    return {
+      rootId: n.id,
+      workspaceName: n.workspaceName,
+      colorIndex: n.workspaceColorIndex,
+      positions: new Map([[n.id, { x: 0, y: 0 }]]),
+      orbits: [],
+      halo: {
+        id: `halo:${n.id}`,
+        rootId: n.id,
+        workspaceName: n.workspaceName,
+        colorIndex: n.workspaceColorIndex,
+        cx: 0,
+        cy: 0,
+        rx: r,
+        ry: r,
+        labelX: 0,
+        labelY: -r + 18,
+      },
+      minX: -r,
+      minY: -r,
+      maxX: r,
+      maxY: r,
+      nodeCount: 1,
+    };
+  });
+
+  const packed = packConstellations([...placedTeams, ...placedTrafficNodes]);
+
+  const allNodes: GraphNodeModel[] = preNodes.map((n) => ({
+    ...n,
+    position: packed.positions.get(n.id) ?? { x: 0, y: 0 },
   }));
 
+  const canvasNodes = allNodes.filter((n) => !n.standalone);
+  const dockNodes = allNodes.filter((n) => n.standalone);
+
+  // Group dock sessions by workspace (preserving first-seen workspace order).
+  const dockGroupMap = new Map<string, DockWorkspaceGroup>();
+  for (const node of dockNodes) {
+    const existing = dockGroupMap.get(node.workspaceName);
+    if (existing) {
+      existing.nodes.push(node);
+    } else {
+      dockGroupMap.set(node.workspaceName, {
+        workspaceName: node.workspaceName,
+        colorIndex: node.workspaceColorIndex,
+        nodes: [node],
+      });
+    }
+  }
+  const dockGroups = Array.from(dockGroupMap.values());
+
+  const leaderCount = allNodes.filter((n) => n.isLeader).length;
+  const totalMessages = edges.reduce((sum, e) => sum + e.totalMessages, 0);
+
   return {
-    nodes: positionedNodes,
-    edges: visibleEdges,
-    hasTeamStructure,
+    nodes: canvasNodes,
+    allNodes,
+    dockNodes,
+    dockGroups,
+    edges,
+    orbits: packed.orbits,
+    halos: packed.halos,
+    bounds: packed.bounds,
+    hasTeams: placedTeams.length > 0 || edges.length > 0,
+    teamCount: placedTeams.length,
     leaderCount,
-    standaloneCount,
+    unaffiliatedCount: dockNodes.length,
     totalMessages,
   };
 }
@@ -559,116 +1018,125 @@ export function matchEdgeForMessage(
   return null;
 }
 
-export interface PositionedBox {
-  id: string;
-  position: NodePosition;
-  width?: number;
-  height?: number;
+export interface ClippedEdgePath {
+  pathD: string;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  midX: number;
+  midY: number;
 }
 
 /**
- * Detects whether a dragged node is dropped over another node (to assign the target as its leader).
- * Requires at least 18% overlap of the dragged card area (or center inside target) and picks
- * the target with the largest overlap area.
+ * Builds a center-to-center SVG path clipped cleanly at each circular node's radius.
+ * Hierarchy edges are crisp straight rays; non-hierarchical traffic edges gently arc.
  */
-export function findDropTargetSession(
-  draggedId: string,
-  draggedPos: NodePosition,
-  nodes: readonly PositionedBox[],
-  draggedSize: { width: number; height: number } = { width: NODE_WIDTH, height: NODE_HEIGHT },
-): string | null {
-  const ax1 = draggedPos.x;
-  const ay1 = draggedPos.y;
-  const ax2 = ax1 + draggedSize.width;
-  const ay2 = ay1 + draggedSize.height;
-  const acx = ax1 + draggedSize.width / 2;
-  const acy = ay1 + draggedSize.height / 2;
-  const draggedArea = Math.max(1, draggedSize.width * draggedSize.height);
+export function computeClippedEdgePath(
+  source: { x: number; y: number; radius: number },
+  target: { x: number; y: number; radius: number },
+  curved: boolean,
+): ClippedEdgePath {
+  const dx = target.x - source.x;
+  const dy = target.y - source.y;
+  const dist = Math.hypot(dx, dy);
 
-  let bestId: string | null = null;
-  let bestArea = 0;
-  let bestDistSq = Number.POSITIVE_INFINITY;
-
-  for (const candidate of nodes) {
-    if (candidate.id === draggedId) continue;
-    const w = candidate.width ?? NODE_WIDTH;
-    const h = candidate.height ?? NODE_HEIGHT;
-    const bx1 = candidate.position.x;
-    const by1 = candidate.position.y;
-    const bx2 = bx1 + w;
-    const by2 = by1 + h;
-
-    const overlapW = Math.min(ax2, bx2) - Math.max(ax1, bx1);
-    const overlapH = Math.min(ay2, by2) - Math.max(ay1, by1);
-    if (overlapW <= 0 || overlapH <= 0) continue;
-
-    const overlapArea = overlapW * overlapH;
-    const centerInside = acx >= bx1 && acx <= bx2 && acy >= by1 && acy <= by2;
-    if (!centerInside && overlapArea / draggedArea < 0.18) continue;
-
-    const bcx = bx1 + w / 2;
-    const bcy = by1 + h / 2;
-    const distSq = (acx - bcx) ** 2 + (acy - bcy) ** 2;
-
-    if (overlapArea > bestArea || (overlapArea === bestArea && distSq < bestDistSq)) {
-      bestArea = overlapArea;
-      bestDistSq = distSq;
-      bestId = candidate.id;
-    }
+  if (dist < 1) {
+    return {
+      pathD: `M ${source.x} ${source.y} L ${target.x} ${target.y}`,
+      startX: source.x,
+      startY: source.y,
+      endX: target.x,
+      endY: target.y,
+      midX: source.x,
+      midY: source.y,
+    };
   }
 
-  return bestId;
-}
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const startPad = Math.min(source.radius + 6, dist * 0.42);
+  const endPad = Math.min(target.radius + 9, dist * 0.42);
 
-/** Parses saved node positions from localStorage safely, ignoring malformed entries. */
-export function parseSavedPositions(raw: string | null): Record<string, NodePosition> {
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, NodePosition> = {};
-    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (
-        value &&
-        typeof value === "object" &&
-        "x" in value &&
-        "y" in value &&
-        typeof (value as { x: unknown }).x === "number" &&
-        typeof (value as { y: unknown }).y === "number" &&
-        Number.isFinite((value as { x: number }).x) &&
-        Number.isFinite((value as { y: number }).y)
-      ) {
-        out[id] = {
-          x: Math.round((value as { x: number }).x),
-          y: Math.round((value as { y: number }).y),
-        };
-      }
-    }
-    return out;
-  } catch {
-    return {};
+  const startX = Math.round((source.x + ux * startPad) * 10) / 10;
+  const startY = Math.round((source.y + uy * startPad) * 10) / 10;
+  const endX = Math.round((target.x - ux * endPad) * 10) / 10;
+  const endY = Math.round((target.y - uy * endPad) * 10) / 10;
+
+  if (!curved) {
+    const midX = Math.round(((startX + endX) / 2) * 10) / 10;
+    const midY = Math.round(((startY + endY) / 2) * 10) / 10;
+    return {
+      pathD: `M ${startX} ${startY} L ${endX} ${endY}`,
+      startX,
+      startY,
+      endX,
+      endY,
+      midX,
+      midY,
+    };
   }
+
+  // Gentle perpendicular bow for non-hierarchical traffic curves.
+  const nx = -uy;
+  const ny = ux;
+  const bow = Math.min(54, Math.max(22, dist * 0.16));
+  const ctrlX = Math.round(((startX + endX) / 2 + nx * bow) * 10) / 10;
+  const ctrlY = Math.round(((startY + endY) / 2 + ny * bow) * 10) / 10;
+  // Exact quadratic bezier midpoint at t = 0.5.
+  const midX = Math.round((0.25 * startX + 0.5 * ctrlX + 0.25 * endX) * 10) / 10;
+  const midY = Math.round((0.25 * startY + 0.5 * ctrlY + 0.25 * endY) * 10) / 10;
+
+  return {
+    pathD: `M ${startX} ${startY} Q ${ctrlX} ${ctrlY} ${endX} ${endY}`,
+    startX,
+    startY,
+    endX,
+    endY,
+    midX,
+    midY,
+  };
 }
 
-export function serializeSavedPositions(positions: Record<string, NodePosition>): string {
-  return JSON.stringify(positions);
+export interface ViewportTransform {
+  x: number;
+  y: number;
+  scale: number;
 }
 
-/** Removes saved positions for sessions that no longer exist. */
-export function pruneSavedPositions(
-  positions: Record<string, NodePosition>,
-  validSessionIds: ReadonlySet<string>,
-): Record<string, NodePosition> {
-  const out: Record<string, NodePosition> = {};
-  let changed = false;
-  for (const [id, pos] of Object.entries(positions)) {
-    if (validSessionIds.has(id)) {
-      out[id] = pos;
-    } else {
-      changed = true;
-    }
+/** Computes a centered pan+zoom viewport that fits `bounds` comfortably inside `container`. */
+export function computeFitViewport(
+  bounds: GraphBounds | null,
+  containerWidth: number,
+  containerHeight: number,
+  options: { padding?: number; bottomInset?: number; minScale?: number; maxScale?: number } = {},
+): ViewportTransform {
+  const padding = options.padding ?? 48;
+  const bottomInset = options.bottomInset ?? 0;
+  const minScale = options.minScale ?? 0.35;
+  const maxScale = options.maxScale ?? 1.1;
+
+  const availW = Math.max(120, containerWidth - padding * 2);
+  const availH = Math.max(120, containerHeight - bottomInset - padding * 2);
+
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) {
+    return {
+      x: Math.round(containerWidth / 2),
+      y: Math.round((containerHeight - bottomInset) / 2),
+      scale: 1,
+    };
   }
-  return changed ? out : positions;
+
+  const rawScale = Math.min(availW / bounds.width, availH / bounds.height);
+  const scale = Math.round(clamp(rawScale, minScale, maxScale) * 1000) / 1000;
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  const centerY = (bounds.minY + bounds.maxY) / 2;
+
+  return {
+    x: Math.round(containerWidth / 2 - centerX * scale),
+    y: Math.round((containerHeight - bottomInset) / 2 - centerY * scale),
+    scale,
+  };
 }
 
 export interface RelativeTimeParts {
