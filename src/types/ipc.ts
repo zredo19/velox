@@ -148,6 +148,48 @@ export interface VeloxConfig {
   workspaces: WorkspaceConfig[];
   usage: UsageConfig;
   team: TeamConfig;
+  // == Lane L ==
+  mobile: MobileConfig;
+}
+
+// == Lane L: mobile server. Mirrors MobileConfig in config.rs and mobile/service.rs. ==
+
+export interface MobileConfig {
+  enabled: boolean;
+  port: number;
+  /** "" = the Tailscale IP. Never 0.0.0.0. */
+  bindHost: string;
+  /** "" = this PC's name. */
+  machineName: string;
+}
+
+export interface MobileDeviceInfo {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export interface MobileStatus {
+  enabled: boolean;
+  running: boolean;
+  url: string | null;
+  listenAddr: string | null;
+  tailscaleIp: string | null;
+  error: string | null;
+  machineName: string;
+  /** False when this build has no mobile app (dev build). */
+  assetsAvailable: boolean;
+  devices: MobileDeviceInfo[];
+  connectedDeviceIds: string[];
+}
+
+export interface MobilePairingInfo {
+  code: string;
+  /** What the QR encodes: http://<ip>:<port>/mobile#pair=<code> */
+  url: string;
+  qrSvg: string;
+  expiresAt: string;
 }
 
 // ---------------------------------------------------------------------------

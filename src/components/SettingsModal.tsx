@@ -21,6 +21,7 @@ import { THEME_OPTIONS } from "../themes/registry";
 import type { ColorMode, ThemePreference } from "../themes/types";
 import type { TeamSnapshot, VeloxConfig } from "../types/ipc";
 import { LanguagePicker } from "./LanguagePicker";
+import { MobileSettingsSection } from "./mobile/MobileSettingsSection"; // Lane L
 import {
   DEFAULT_TEAM_CONFIG,
   TeamSettingsSection,
@@ -843,6 +844,7 @@ export function SettingsModal({
               setDraft({ ...draft, team: nextTeam });
             }}
           />
+          <MobileSettingsSection config={config} onSave={onSave} onApplied={(mobile) => setDraft((prev) => (prev ? { ...prev, mobile } : prev))} />
         </div>
 
         {/* Footer */}

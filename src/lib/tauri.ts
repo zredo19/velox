@@ -191,6 +191,7 @@ function createDevMockApi() {
       autoApproveLocal: true,
       peers: [],
     },
+    mobile: { enabled: false, port: 43140, bindHost: "", machineName: "" }, // Lane L
   };
 
   let sessions: SessionRecord[] = [

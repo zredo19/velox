@@ -79,6 +79,11 @@ pub struct VeloxConfig {
     /// Must stay after plain values: TOML emits tables after scalars.
     #[serde(default)]
     pub team: TeamConfig,
+
+    // == Lane L ==
+    /// Use Velox from the phone (`[mobile]` table). Must stay after plain values.
+    #[serde(default)]
+    pub mobile: MobileConfig,
 }
 
 /// One pinned project folder ("Workspace") in the sidebar.
@@ -331,6 +336,45 @@ impl Default for VeloxConfig {
             workspaces: Vec::new(),
             usage: UsageConfig::default(),
             team: TeamConfig::default(),
+            mobile: MobileConfig::default(),
+        }
+    }
+}
+
+// == Lane L ==
+/// Mobile server settings (`[mobile]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileConfig {
+    /// Master switch. When false the mobile server is not started.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// TCP port of the mobile server.
+    #[serde(default = "default_mobile_port")]
+    pub port: u16,
+
+    /// Address to bind. Empty = the Tailscale IPv4 (100.x.y.z). "127.0.0.1" for local testing.
+    /// Never 0.0.0.0.
+    #[serde(default)]
+    pub bind_host: String,
+
+    /// Name shown on the phone. Empty = this PC's name.
+    #[serde(default)]
+    pub machine_name: String,
+}
+
+fn default_mobile_port() -> u16 {
+    43140
+}
+
+impl Default for MobileConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_mobile_port(),
+            bind_host: String::new(),
+            machine_name: String::new(),
         }
     }
 }
@@ -567,6 +611,39 @@ mod tests {
         };
         cfg.save_to(&path).unwrap();
         assert!(!VeloxConfig::load_or_default_from(&path).notifications);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // == Lane L ==
+    #[test]
+    fn mobile_config_defaults_off_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-mobile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\n[team]\nenabled = false\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(legacy.mobile, MobileConfig::default());
+        assert!(!legacy.mobile.enabled);
+        assert_eq!(legacy.mobile.port, 43140);
+
+        let mut cfg = VeloxConfig::default();
+        cfg.team.peers.push(PeerConfig {
+            name: "Benja".into(),
+            host: "100.64.0.1".into(),
+            port: 43120,
+            full_control: false,
+        });
+        cfg.mobile = MobileConfig {
+            enabled: true,
+            port: 43141,
+            bind_host: "127.0.0.1".into(),
+            machine_name: "PC-DIP".into(),
+        };
+        cfg.save_to(&path).unwrap();
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(reloaded.mobile, cfg.mobile);
+        assert_eq!(reloaded.team.peers, cfg.team.peers);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

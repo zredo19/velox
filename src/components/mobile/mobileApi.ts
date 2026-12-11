@@ -1,0 +1,76 @@
+// Tauri bindings of the mobile server (lane L), kept out of the shared src/lib/tauri.ts.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { MobilePairingInfo, MobileStatus } from "../../types/ipc";
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export interface MobileApi {
+  getStatus(): Promise<MobileStatus>;
+  startPairing(): Promise<MobilePairingInfo>;
+  revokeDevice(deviceId: string): Promise<MobileStatus>;
+  onUpdated(cb: (status: MobileStatus) => void): Promise<UnlistenFn>;
+}
+
+const tauriMobileApi: MobileApi = {
+  getStatus: () => invoke<MobileStatus>("get_mobile_status"),
+  startPairing: () => invoke<MobilePairingInfo>("start_mobile_pairing"),
+  revokeDevice: (deviceId) => invoke<MobileStatus>("revoke_mobile_device", { deviceId }),
+  onUpdated: (cb) => listen<MobileStatus>("mobile-updated", (e) => cb(e.payload)),
+};
+
+/** Browser preview (`pnpm dev`): a running server with one paired phone. */
+function createMockMobileApi(): MobileApi {
+  const listeners = new Set<(s: MobileStatus) => void>();
+  let status: MobileStatus = {
+    enabled: true,
+    running: true,
+    url: "http://100.101.102.103:43140/mobile",
+    listenAddr: "100.101.102.103:43140",
+    tailscaleIp: "100.101.102.103",
+    error: null,
+    machineName: "PC-DEV",
+    assetsAvailable: true,
+    devices: [
+      {
+        id: "dev-1",
+        name: "iPhone de Dev",
+        createdAt: new Date(Date.now() - 86_400_000 * 3).toISOString(),
+        lastSeenAt: new Date(Date.now() - 600_000).toISOString(),
+      },
+    ],
+    connectedDeviceIds: ["dev-1"],
+  };
+  const emit = () => listeners.forEach((cb) => cb(status));
+  const qr =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><rect width="21" height="21" fill="#fff"/><path d="M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2z" fill="#000"/></svg>';
+  return {
+    getStatus: async () => status,
+    startPairing: async () => ({
+      code: "K7Q2M9XR",
+      url: `${status.url}#pair=K7Q2M9XR`,
+      qrSvg: qr,
+      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+    }),
+    revokeDevice: async (deviceId) => {
+      status = {
+        ...status,
+        devices: status.devices.filter((d) => d.id !== deviceId),
+        connectedDeviceIds: status.connectedDeviceIds.filter((id) => id !== deviceId),
+      };
+      emit();
+      return status;
+    },
+    onUpdated: async (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+  };
+}
+
+export const mobileApi: MobileApi =
+  typeof import.meta.env !== "undefined" && import.meta.env.DEV && !isTauriRuntime()
+    ? createMockMobileApi()
+    : tauriMobileApi;

@@ -2595,7 +2595,8 @@ impl TeamHub {
         }
     }
 
-    async fn write_prompt_to_pty(
+    /// Also used by the mobile server (lane L) so phone prompts share the per-session lock.
+    pub(crate) async fn write_prompt_to_pty(
         &self,
         session_id: &str,
         kind: AgentKind,

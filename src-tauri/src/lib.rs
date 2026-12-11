@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod domain;
 pub mod mcp;
+pub mod mobile; // Lane L
 pub mod pty;
 pub mod session;
 pub mod team;
@@ -25,11 +26,14 @@ pub struct AppState {
     pub telemetry: Arc<TelemetryMonitor>,
     pub team: Arc<TeamHub>,
     pub usage: Arc<crate::usage::UsageService>,
+    // == Lane L ==
+    pub mobile: Arc<crate::mobile::service::MobileService>,
 }
 
 impl AppState {
     pub fn new(config: VeloxConfig) -> Self {
         let team_config = config.team.clone();
+        let mobile_config = config.mobile.clone(); // Lane L
         let mcp = McpGatewayManager::new(
             PathBuf::from(&config.mcp_backends_path),
             config.mcp_gateway_port,
@@ -37,12 +41,19 @@ impl AppState {
         let sessions = Arc::new(SessionManager::new(config));
         let telemetry = Arc::new(TelemetryMonitor::new());
         let team = TeamHub::new(Arc::clone(&sessions), team_config);
+        // == Lane L ==
+        let mobile = crate::mobile::service::MobileService::new(
+            Arc::clone(&sessions) as Arc<dyn crate::team::hub::LocalSessions>,
+            mobile_config,
+            crate::mobile::devices::DeviceStore::open_default(),
+        );
         Self {
             sessions,
             mcp,
             telemetry,
             team,
             usage: Arc::new(crate::usage::UsageService::new()),
+            mobile,
         }
     }
 }
@@ -108,15 +119,38 @@ pub fn run() {
             commands::graph::clear_session_graph_history,
             commands::usage::get_usage,
             commands::usage::test_usage_command,
+            // == Lane L ==
+            commands::mobile::get_mobile_status,
+            commands::mobile::start_mobile_pairing,
+            commands::mobile::revoke_mobile_device,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let setup_state = state.clone();
 
-            let tap: Arc<dyn SessionTap> = setup_state.team.clone();
+            // Lane L: PTY output feeds both the team mirrors and the phone mirrors.
+            let tap: Arc<dyn SessionTap> = Arc::new(mobile::mirror::FanoutTap(vec![
+                setup_state.team.clone(),
+                setup_state.mobile.mirror(),
+            ]));
             setup_state.sessions.set_tap(tap);
             setup_state.sessions.set_app_handle(handle.clone());
             setup_state.team.start(handle.clone());
+            // == Lane L ==
+            {
+                let emit_handle = handle.clone();
+                setup_state.mobile.start(
+                    Arc::new(mobile::backend::TauriBackend::new(
+                        Arc::clone(&setup_state.sessions),
+                        Arc::clone(&setup_state.team),
+                        handle.clone(),
+                    )),
+                    Arc::new(mobile::server::TauriAssets::new(handle.clone())),
+                    Some(Arc::new(move |status: &mobile::service::MobileStatus| {
+                        let _ = emit_handle.emit(mobile::service::EVT_MOBILE_UPDATED, status);
+                    })),
+                );
+            }
 
             let bootstrap_port = if mcp_enabled { mcp_port } else { 0 };
             let sessions_for_hooks = Arc::clone(&setup_state.sessions);
@@ -228,6 +262,7 @@ pub fn run() {
             state_for_exit.sessions.shutdown();
             tauri::async_runtime::block_on(async {
                 state_for_exit.team.shutdown().await;
+                state_for_exit.mobile.shutdown().await; // Lane L
                 state_for_exit.mcp.shutdown().await;
             });
         }

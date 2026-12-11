@@ -38,6 +38,8 @@ import {
   type MessageKey,
 } from "../i18n";
 import { AgentIcon } from "./icons/AgentIcons";
+import { requestMobilePairing } from "./mobile/mobileSettings"; // Lane L
+import { Smartphone } from "lucide-react"; // Lane L
 import {
   FIND_IN_TERMINAL_SHORTCUT,
   TOGGLE_GRAPH_SHORTCUT,
@@ -411,6 +413,8 @@ export function CommandPalette({
         icon: <Settings className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onOpenSettings,
       },
+      // Lane L: opens settings and starts pairing in the Mobile section.
+      { id: "action:pair-phone", section: "actions", label: t("palette.action.pairPhone"), subtitle: t("palette.action.pairPhone.sub"), keywords: "phone mobile movil telefono celular qr tailscale pair emparejar", icon: <Smartphone className="w-4 h-4 text-[var(--velox-ink-secondary)]" />, run: () => { requestMobilePairing(); onOpenSettings(); } },
       {
         id: "action:shortcuts",
         section: "actions",
