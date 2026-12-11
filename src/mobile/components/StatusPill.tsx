@@ -46,6 +46,21 @@ const STATUS_STYLE: Record<SessionStatus, { dot: string; text: string; bg: strin
   },
 };
 
+export const SessionStatusInline = memo(function SessionStatusInline({
+  status,
+}: {
+  status: SessionStatus;
+}) {
+  const t = useMobileT();
+  const s = STATUS_STYLE[status] ?? STATUS_STYLE.idle;
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-[13px] font-medium leading-none shrink-0 ${s.text}`}>
+      <span className={`w-2 h-2 rounded-full shrink-0 ${s.dot}`} />
+      <span>{t(STATUS_KEYS[status])}</span>
+    </span>
+  );
+});
+
 export const SessionStatusBadge = memo(function SessionStatusBadge({
   status,
   compact = false,

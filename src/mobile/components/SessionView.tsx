@@ -14,14 +14,17 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import {
   ArrowDown,
   ArrowLeft,
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Copy,
   Maximize2,
   Moon,
+  MoreHorizontal,
   Search,
   Send,
   Sun,
+  Terminal as TerminalIcon,
   X,
 } from "lucide-react";
 import { AgentIcon } from "../../components/icons/AgentIcons.tsx";
@@ -40,7 +43,13 @@ import {
   type MobileSession,
   type OutputMessage,
 } from "../protocol.ts";
-import { SessionStatusBadge } from "./StatusPill.tsx";
+import {
+  defaultSessionViewMode,
+  formatReaderLines,
+  type RawBufferLine,
+  type SessionViewMode,
+} from "../readerMode.ts";
+import { SessionStatusInline } from "./StatusPill.tsx";
 
 export interface SessionViewProps {
   session: MobileSession;
@@ -62,7 +71,8 @@ interface XtermRenderDimensions {
   };
 }
 
-const TERM_FONT_FAMILY = '"Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const TERM_FONT_FAMILY =
+  '"Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const TERM_FONT_SIZE = 14;
 const TERM_PAD_X = 20;
 const TERM_PAD_Y = 16;
@@ -124,12 +134,37 @@ function measureTerminalPixels(
 }
 
 function touchDistance(t1: React.Touch, t2: React.Touch): number {
-  const dx = t1.clientX - t2.clientX;
-  const dy = t1.clientY - t2.clientY;
-  return Math.hypot(dx, dy);
+  return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
 }
 
-function extractTerminalText(term: Terminal): { text: string; lines: number } {
+function readBufferForReader(term: Terminal): string[] {
+  const buf = term.buffer.active;
+  const total = buf.length;
+  const start = Math.max(0, total - 320);
+  const raw: RawBufferLine[] = [];
+  for (let y = start; y < total; y++) {
+    const line = buf.getLine(y);
+    if (!line) continue;
+    raw.push({
+      text: line.translateToString(true),
+      isWrapped: line.isWrapped,
+    });
+  }
+  return formatReaderLines(raw, 160);
+}
+
+function extractTerminalText(
+  term: Terminal,
+  viewMode: SessionViewMode,
+  readerLines: readonly string[],
+): { text: string; lines: number } {
+  if (viewMode === "reader") {
+    const nativeSel = window.getSelection?.()?.toString();
+    if (nativeSel && nativeSel.trim()) {
+      return { text: nativeSel, lines: nativeSel.split(/\r?\n/).length };
+    }
+    return { text: readerLines.join("\n"), lines: readerLines.length };
+  }
   const selection = term.getSelection();
   if (selection && selection.trim()) {
     return { text: selection, lines: selection.split(/\r?\n/).length };
@@ -139,12 +174,9 @@ function extractTerminalText(term: Terminal): { text: string; lines: number } {
   const end = Math.min(buf.length - 1, start + term.rows - 1);
   const out: string[] = [];
   for (let y = start; y <= end; y++) {
-    const line = buf.getLine(y)?.translateToString(true) ?? "";
-    out.push(line);
+    out.push(buf.getLine(y)?.translateToString(true) ?? "");
   }
-  while (out.length > 0 && out[out.length - 1] === "") {
-    out.pop();
-  }
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
   return { text: out.join("\n"), lines: out.length };
 }
 
@@ -181,6 +213,7 @@ export const SessionView = memo(function SessionView({
 }: SessionViewProps) {
   const t = useMobileT();
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const readerScrollRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
@@ -198,7 +231,15 @@ export const SessionView = memo(function SessionView({
     h: Math.ceil((session.rows || 32) * TERM_FONT_SIZE * 1.24) + TERM_PAD_Y,
   }));
 
-  // Zoom state: scale = fitScale * zoomFactor; zoomFactor === 1 means fit-to-width.
+  // Reader Mode vs Terminal Mirror (defaults to Reader Mode when agent is waiting for input).
+  const [viewMode, setViewMode] = useState<SessionViewMode>(() =>
+    defaultSessionViewMode(session.status),
+  );
+  const userPickedModeRef = useRef(false);
+  const [readerLines, setReaderLines] = useState<string[]>([]);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  // Zoom state for Terminal mode
   const [zoomFactor, setZoomFactor] = useState(1);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
   const lastTapRef = useRef<number>(0);
@@ -212,10 +253,11 @@ export const SessionView = memo(function SessionView({
   const toastTimerRef = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  // Phase 2: Search bar state
+  // Phase 2: Search bar state (works in both Terminal and Reader mode)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<{ index: number; count: number } | null>(null);
+  const [readerMatchCursor, setReaderMatchCursor] = useState(0);
 
   const isSleeping = session.status === "sleeping";
   const isBlocked = session.status === "blocked";
@@ -223,6 +265,19 @@ export const SessionView = memo(function SessionView({
   const effectiveKind = session.activeAgent ?? session.agentKind;
 
   const quickKeys = useMemo(() => getOrderedQuickKeys(isBlocked), [isBlocked]);
+
+  // If the session transitions into `blocked` and the user hasn't manually overridden mode, switch to Reader.
+  useEffect(() => {
+    if (!userPickedModeRef.current && session.status === "blocked") {
+      setViewMode("reader");
+    }
+  }, [session.status]);
+
+  const handleSelectViewMode = useCallback((mode: SessionViewMode) => {
+    userPickedModeRef.current = true;
+    setViewMode(mode);
+    setShowScrollBottom(false);
+  }, []);
 
   const showToast = useCallback((message: string) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -265,7 +320,7 @@ export const SessionView = memo(function SessionView({
     return () => obs.disconnect();
   }, []);
 
-  // Keep pixel bounds aligned when desktop cols/rows resize.
+  // Re-measure xterm when switching back to Terminal mode or when desktop cols/rows change.
   useLayoutEffect(() => {
     const term = termRef.current;
     if (!term) return;
@@ -276,7 +331,14 @@ export const SessionView = memo(function SessionView({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [gridSize.cols, gridSize.rows, updateTermPixels]);
+  }, [gridSize.cols, gridSize.rows, viewMode, updateTermPixels]);
+
+  // Auto-scroll Reader Mode to the newest lines unless user scrolled up.
+  useEffect(() => {
+    if (viewMode !== "reader" || showScrollBottom) return;
+    const el = readerScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [readerLines, viewMode, showScrollBottom]);
 
   // Mount xterm mirror at fixed desktop cols x rows and subscribe via MobileConnection.
   useEffect(() => {
@@ -287,10 +349,14 @@ export const SessionView = memo(function SessionView({
     const initCols = Math.max(20, session.cols || 100);
     const initRows = Math.max(8, session.rows || 32);
 
+    userPickedModeRef.current = false;
+    setViewMode(defaultSessionViewMode(session.status));
     setGridSize({ cols: initCols, rows: initRows });
     setSessionGone(false);
     setSyncing(session.status !== "sleeping");
     setZoomFactor(1);
+    setReaderLines([]);
+    setMoreMenuOpen(false);
 
     const term = new Terminal({
       disableStdin: true,
@@ -320,11 +386,8 @@ export const SessionView = memo(function SessionView({
 
     const searchResultsDisp = searchAddon.onDidChangeResults((ev) => {
       if (disposed) return;
-      if (!ev) {
-        setSearchResults(null);
-      } else {
-        setSearchResults({ index: ev.resultIndex, count: ev.resultCount });
-      }
+      if (!ev) setSearchResults(null);
+      else setSearchResults({ index: ev.resultIndex, count: ev.resultCount });
     });
 
     term.open(host);
@@ -338,6 +401,12 @@ export const SessionView = memo(function SessionView({
     const writeQueue: Uint8Array[] = [];
     let flushRaf: number | null = null;
     let lastImmediateWrite = 0;
+
+    const refreshReader = () => {
+      if (!disposed) {
+        setReaderLines(readBufferForReader(term));
+      }
+    };
 
     const clearWriteQueue = () => {
       writeQueue.length = 0;
@@ -354,7 +423,10 @@ export const SessionView = memo(function SessionView({
         return;
       }
       term.write(concatBytes(writeQueue.splice(0)), () => {
-        if (!disposed) term.scrollToBottom();
+        if (!disposed) {
+          term.scrollToBottom();
+          refreshReader();
+        }
       });
     };
 
@@ -364,7 +436,10 @@ export const SessionView = memo(function SessionView({
       if (flushRaf === null && writeQueue.length === 0 && now - lastImmediateWrite > 14) {
         lastImmediateWrite = now;
         term.write(bytes, () => {
-          if (!disposed) term.scrollToBottom();
+          if (!disposed) {
+            term.scrollToBottom();
+            refreshReader();
+          }
         });
         return;
       }
@@ -394,9 +469,7 @@ export const SessionView = memo(function SessionView({
         cursor.writtenEnd = msg.endOffset;
         setSessionGone(false);
 
-        if (isResync) {
-          term.reset();
-        }
+        if (isResync) term.reset();
         if (msg.cols > 0 && msg.rows > 0 && (term.cols !== msg.cols || term.rows !== msg.rows)) {
           term.resize(msg.cols, msg.rows);
           setGridSize({ cols: msg.cols, rows: msg.rows });
@@ -406,6 +479,7 @@ export const SessionView = memo(function SessionView({
           if (!disposed) {
             setSyncing(false);
             term.scrollToBottom();
+            refreshReader();
           }
         };
         if (msg.dataB64) {
@@ -460,12 +534,10 @@ export const SessionView = memo(function SessionView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, conn]);
 
-  // Fit scale and effective zoom scale
   const fitScale = computeFitScale(availWidth, termPixels.w);
   const effectiveScale = clampZoom(fitScale * zoomFactor, fitScale, Math.max(1.8, fitScale * 3));
   const isZoomed = zoomFactor > 1.03;
 
-  // Pinch-to-zoom & double-tap to fit handlers on the terminal viewport
   const handleTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (e.touches.length === 2) {
@@ -478,7 +550,7 @@ export const SessionView = memo(function SessionView({
         const now = Date.now();
         if (now - lastTapRef.current < 280) {
           lastTapRef.current = 0;
-          setZoomFactor((prev) => (prev > 1.05 ? 1 : 1.55));
+          setZoomFactor((prev) => (prev > 1.05 ? 1 : 1.65));
         } else {
           lastTapRef.current = now;
         }
@@ -492,8 +564,7 @@ export const SessionView = memo(function SessionView({
       const dist = touchDistance(e.touches[0], e.touches[1]);
       if (pinchStartRef.current.dist > 10) {
         const ratio = dist / pinchStartRef.current.dist;
-        const nextZoom = clampZoom(pinchStartRef.current.zoom * ratio, 1, 2.8);
-        setZoomFactor(nextZoom);
+        setZoomFactor(clampZoom(pinchStartRef.current.zoom * ratio, 1, 2.8));
       }
     }
   }, []);
@@ -502,21 +573,24 @@ export const SessionView = memo(function SessionView({
     pinchStartRef.current = null;
   }, []);
 
-  const handleScrollWrap = useCallback(() => {
-    const el = scrollWrapRef.current;
+  const handleViewportScroll = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     setShowScrollBottom(distanceFromBottom > 120);
   }, []);
 
   const scrollToBottom = useCallback(() => {
-    const el = scrollWrapRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-    termRef.current?.scrollToBottom();
+    if (viewMode === "reader") {
+      const el = readerScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    } else {
+      const el = scrollWrapRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+      termRef.current?.scrollToBottom();
+    }
     setShowScrollBottom(false);
-  }, []);
+  }, [viewMode]);
 
-  // Quick keys input
   const handleQuickKey = useCallback(
     (seq: string) => {
       if (!isInteractive) return;
@@ -528,7 +602,6 @@ export const SessionView = memo(function SessionView({
     [conn, isInteractive, session.id],
   );
 
-  // Prompt auto-growing textarea + sendPrompt
   const adjustTextareaHeight = useCallback((el: HTMLTextAreaElement) => {
     el.style.height = "auto";
     el.style.height = `${Math.min(124, Math.max(44, el.scrollHeight))}px`;
@@ -548,9 +621,7 @@ export const SessionView = memo(function SessionView({
       const res = await conn.sendPrompt(session.id, trimmed);
       if (res.ok) {
         setPromptText("");
-        if (textareaRef.current) {
-          textareaRef.current.style.height = "44px";
-        }
+        if (textareaRef.current) textareaRef.current.style.height = "44px";
         scrollToBottom();
       } else {
         setErrorBanner(res.error || t("session.errSend"));
@@ -588,9 +659,7 @@ export const SessionView = memo(function SessionView({
     setErrorBanner(null);
     try {
       const res = await conn.sleep(session.id);
-      if (!res.ok) {
-        setErrorBanner(res.error || t("session.errAction"));
-      }
+      if (!res.ok) setErrorBanner(res.error || t("session.errAction"));
     } catch {
       setErrorBanner(t("session.errAction"));
     } finally {
@@ -598,29 +667,39 @@ export const SessionView = memo(function SessionView({
     }
   }, [conn, powerBusy, session.id, t]);
 
-  // Phase 2: Copy visible terminal lines or selection
   const handleCopy = useCallback(async () => {
+    setMoreMenuOpen(false);
     const term = termRef.current;
     if (!term) return;
-    const { text, lines } = extractTerminalText(term);
+    const { text, lines } = extractTerminalText(term, viewMode, readerLines);
     if (!text) {
       showToast(t("session.copyEmpty"));
       return;
     }
     const ok = await copyText(text);
-    if (ok) {
-      showToast(t("session.copied", { count: lines }));
-    }
-  }, [showToast, t]);
+    if (ok) showToast(t("session.copied", { count: lines }));
+  }, [readerLines, showToast, t, viewMode]);
 
-  // Phase 2: Search terminal output
+  // Reader-mode search matches
+  const readerMatchingIndices = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const out: number[] = [];
+    for (let i = 0; i < readerLines.length; i++) {
+      if (readerLines[i].toLowerCase().includes(q)) out.push(i);
+    }
+    return out;
+  }, [readerLines, searchQuery]);
+
   const toggleSearch = useCallback(() => {
+    setMoreMenuOpen(false);
     setSearchOpen((prev) => {
       const next = !prev;
       if (!next) {
         searchAddonRef.current?.clearDecorations();
         setSearchQuery("");
         setSearchResults(null);
+        setReaderMatchCursor(0);
       } else {
         window.setTimeout(() => searchInputRef.current?.focus(), 40);
       }
@@ -628,43 +707,79 @@ export const SessionView = memo(function SessionView({
     });
   }, []);
 
-  const runSearch = useCallback((query: string, direction: "next" | "prev") => {
-    const addon = searchAddonRef.current;
-    if (!addon) return;
-    if (!query) {
-      addon.clearDecorations();
-      setSearchResults(null);
-      return;
-    }
-    const opts = {
-      caseSensitive: false,
-      decorations: {
-        matchBackground: "#3B5998",
-        matchOverviewRuler: "#4E8DF5",
-        activeMatchBackground: "#D97757",
-        activeMatchColorOverviewRuler: "#F08F69",
-      },
-    };
-    if (direction === "next") addon.findNext(query, opts);
-    else addon.findPrevious(query, opts);
-  }, []);
+  const runSearch = useCallback(
+    (query: string, direction: "next" | "prev") => {
+      if (viewMode === "reader") {
+        if (!query.trim()) {
+          setReaderMatchCursor(0);
+          return;
+        }
+        const total = readerMatchingIndices.length;
+        if (total === 0) return;
+        setReaderMatchCursor((prev) =>
+          direction === "next" ? (prev + 1) % total : (prev - 1 + total) % total,
+        );
+        return;
+      }
+
+      const addon = searchAddonRef.current;
+      if (!addon) return;
+      if (!query) {
+        addon.clearDecorations();
+        setSearchResults(null);
+        return;
+      }
+      const opts = {
+        caseSensitive: false,
+        decorations: {
+          matchBackground: "#3B5998",
+          matchOverviewRuler: "#4E8DF5",
+          activeMatchBackground: "#D97757",
+          activeMatchColorOverviewRuler: "#F08F69",
+        },
+      };
+      if (direction === "next") addon.findNext(query, opts);
+      else addon.findPrevious(query, opts);
+    },
+    [readerMatchingIndices.length, viewMode],
+  );
 
   const handleSearchChange = useCallback(
     (value: string) => {
       setSearchQuery(value);
-      runSearch(value, "next");
+      setReaderMatchCursor(0);
+      if (viewMode === "terminal") {
+        runSearch(value, "next");
+      }
     },
-    [runSearch],
+    [runSearch, viewMode],
   );
 
   const scaledW = Math.ceil(termPixels.w * effectiveScale);
   const scaledH = Math.ceil(termPixels.h * effectiveScale);
 
+  const searchCounterLabel = (() => {
+    if (!searchQuery.trim()) return null;
+    if (viewMode === "reader") {
+      return readerMatchingIndices.length > 0
+        ? `${Math.min(readerMatchCursor + 1, readerMatchingIndices.length)}/${readerMatchingIndices.length}`
+        : t("search.noMatches");
+    }
+    return searchResults && searchResults.count > 0
+      ? `${searchResults.index + 1}/${searchResults.count}`
+      : t("search.noMatches");
+  })();
+
+  const activeReaderMatchLine =
+    viewMode === "reader" && readerMatchingIndices.length > 0
+      ? readerMatchingIndices[readerMatchCursor % readerMatchingIndices.length]
+      : -1;
+
   return (
     <div className="h-full w-full flex flex-col bg-[var(--velox-canvas)] text-[var(--velox-ink)]">
-      {/* Top session bar */}
-      <header className="velox-safe-top shrink-0 bg-[var(--velox-surface)] border-b border-[var(--velox-border)] px-2 pt-2 pb-2">
-        <div className="flex items-center gap-1.5">
+      {/* Uncluttered top session bar: Back + Title + Sleep/Wake + More (...) */}
+      <header className="velox-safe-top relative shrink-0 bg-[var(--velox-surface)] border-b border-[var(--velox-border)] px-2 pt-2 pb-2">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={onBack}
@@ -674,10 +789,10 @@ export const SessionView = memo(function SessionView({
             <ArrowLeft className="w-6 h-6" />
           </button>
 
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1 pr-1">
             <AgentIcon
               kind={effectiveKind}
-              className="w-6 h-6 shrink-0"
+              className="w-5 h-5 shrink-0"
               active={!isSleeping}
               blocked={isBlocked}
             />
@@ -685,8 +800,9 @@ export const SessionView = memo(function SessionView({
               <div className="text-[16px] font-semibold text-[var(--velox-ink)] truncate leading-tight">
                 {session.title}
               </div>
-              <div className="mt-1 flex items-center gap-2">
-                <SessionStatusBadge status={session.status} compact />
+              <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                <SessionStatusInline status={session.status} />
+                <span className="text-[12.5px] text-[var(--velox-ink-faint)]">·</span>
                 <span className="text-[13px] text-[var(--velox-ink-muted)] truncate">
                   {session.folder}
                 </span>
@@ -694,36 +810,14 @@ export const SessionView = memo(function SessionView({
             </div>
           </div>
 
+          {/* Only Sleep/Wake and "..." menu stay visible so the title has room */}
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={toggleSearch}
-              aria-label={t("session.searchAria")}
-              aria-pressed={searchOpen}
-              className={`velox-tap w-[44px] h-[44px] rounded-xl border flex items-center justify-center cursor-pointer ${
-                searchOpen
-                  ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/50 text-[var(--velox-accent-soft)]"
-                  : "bg-[var(--velox-elevated)] border-[var(--velox-border)] text-[var(--velox-ink-secondary)]"
-              }`}
-            >
-              <Search className="w-5 h-5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              aria-label={t("session.copyAria")}
-              className="velox-tap w-[44px] h-[44px] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border)] text-[var(--velox-ink-secondary)] flex items-center justify-center cursor-pointer"
-            >
-              <Copy className="w-5 h-5" />
-            </button>
-
             {isSleeping ? (
               <button
                 type="button"
                 disabled={powerBusy || connSnap.state !== "connected"}
                 onClick={() => void handleWake()}
-                className="velox-tap h-[44px] px-3 rounded-xl bg-[var(--velox-accent)] text-[var(--velox-accent-fg)] font-semibold text-[15px] flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                className="velox-tap h-[44px] px-3 rounded-xl bg-[var(--velox-accent)] text-[var(--velox-accent-fg)] font-semibold text-[14.5px] flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
               >
                 <Sun className="w-4 h-4" />
                 <span>{powerBusy ? t("session.waking") : t("session.wake")}</span>
@@ -739,10 +833,94 @@ export const SessionView = memo(function SessionView({
                 <Moon className="w-5 h-5" />
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              aria-label={t("session.moreAria")}
+              aria-expanded={moreMenuOpen}
+              className={`velox-tap w-[44px] h-[44px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                moreMenuOpen
+                  ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/50 text-[var(--velox-accent-soft)]"
+                  : "bg-[var(--velox-elevated)] border-[var(--velox-border)] text-[var(--velox-ink-secondary)]"
+              }`}
+            >
+              <MoreHorizontal className="w-5 h-5" />
+            </button>
           </div>
         </div>
 
-        {/* Phase 2: Inline terminal search bar */}
+        {/* Slim view mode toggle bar: Reader Mode (15px wrapped) vs Terminal Mirror */}
+        <div className="mt-2 px-1 flex items-center justify-between gap-2">
+          <div
+            role="tablist"
+            className="inline-flex w-full rounded-xl bg-[var(--velox-canvas)] border border-[var(--velox-border)] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "reader"}
+              onClick={() => handleSelectViewMode("reader")}
+              className={`velox-tap flex-1 min-h-[38px] px-3 rounded-[10px] text-[14.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                viewMode === "reader"
+                  ? "bg-[var(--velox-elevated)] text-[var(--velox-ink)] border border-[var(--velox-border-strong)]"
+                  : "text-[var(--velox-ink-muted)] border border-transparent"
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              <span>{t("session.modeReader")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "terminal"}
+              onClick={() => handleSelectViewMode("terminal")}
+              className={`velox-tap flex-1 min-h-[38px] px-3 rounded-[10px] text-[14.5px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                viewMode === "terminal"
+                  ? "bg-[var(--velox-elevated)] text-[var(--velox-ink)] border border-[var(--velox-border-strong)]"
+                  : "text-[var(--velox-ink-muted)] border border-transparent"
+              }`}
+            >
+              <TerminalIcon className="w-4 h-4" />
+              <span>{t("session.modeTerminal")}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Overflow menu (...) for Search & Copy */}
+        {moreMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-30"
+              onClick={() => setMoreMenuOpen(false)}
+            />
+            <div
+              role="menu"
+              className="absolute right-2.5 top-[58px] z-40 w-56 rounded-2xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] p-1.5 shadow-2xl space-y-1"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={toggleSearch}
+                className="velox-tap w-full min-h-[46px] px-3 rounded-xl text-left text-[15px] font-medium text-[var(--velox-ink)] flex items-center gap-3 cursor-pointer"
+              >
+                <Search className="w-5 h-5 text-[var(--velox-ink-secondary)] shrink-0" />
+                <span>{t("session.searchAria")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleCopy()}
+                className="velox-tap w-full min-h-[46px] px-3 rounded-xl text-left text-[15px] font-medium text-[var(--velox-ink)] flex items-center gap-3 cursor-pointer"
+              >
+                <Copy className="w-5 h-5 text-[var(--velox-ink-secondary)] shrink-0" />
+                <span>{t("session.copyAria")}</span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Inline search bar */}
         {searchOpen && (
           <div className="mt-2 pt-2 border-t border-[var(--velox-border-subtle)] flex items-center gap-1.5 px-1">
             <input
@@ -759,11 +937,9 @@ export const SessionView = memo(function SessionView({
               placeholder={t("search.placeholder")}
               className="flex-1 min-w-0 h-[44px] px-3 rounded-xl bg-[var(--velox-canvas)] border border-[var(--velox-border-strong)] text-[16px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] outline-none focus:border-[var(--velox-accent)]"
             />
-            {searchQuery && (
+            {searchCounterLabel && (
               <span className="text-[13px] font-mono tabular-nums text-[var(--velox-ink-muted)] px-1 shrink-0">
-                {searchResults && searchResults.count > 0
-                  ? `${searchResults.index + 1}/${searchResults.count}`
-                  : t("search.noMatches")}
+                {searchCounterLabel}
               </span>
             )}
             <button
@@ -794,16 +970,69 @@ export const SessionView = memo(function SessionView({
         )}
       </header>
 
-      {/* Scaled terminal mirror viewport */}
+      {/* Content viewport: Reader Mode (legible 15px wrapped) + Terminal Mirror (always kept synced) */}
       <div className="relative flex-1 min-h-0 bg-[var(--velox-canvas)]">
+        {/* Reader Mode layer */}
+        {viewMode === "reader" && (
+          <div
+            ref={readerScrollRef}
+            onScroll={() => handleViewportScroll(readerScrollRef.current)}
+            className="h-full w-full velox-mobile-scroll px-4 py-3.5 select-text"
+          >
+            {readerLines.length === 0 ? (
+              <div className="text-[15px] text-[var(--velox-ink-muted)] py-6 text-center">
+                {t("session.readerEmpty")}
+              </div>
+            ) : (
+              <div className="font-mono text-[15px] leading-[1.55] text-[var(--velox-ink)] space-y-1">
+                {readerLines.map((line, idx) => {
+                  const isBlank = line.length === 0;
+                  const isOption = /^\s*\[?[1-3]\]?[.)]?\s/.test(line);
+                  const isActiveMatch = idx === activeReaderMatchLine;
+                  const isAnyMatch =
+                    searchQuery.trim().length > 0 &&
+                    line.toLowerCase().includes(searchQuery.trim().toLowerCase());
+
+                  if (isBlank) {
+                    return <div key={idx} className="h-2.5" />;
+                  }
+
+                  return (
+                    <div
+                      key={idx}
+                      className={`whitespace-pre-wrap break-words rounded-md px-1 -mx-1 ${
+                        isActiveMatch
+                          ? "bg-amber-500/25 text-[var(--velox-ink)]"
+                          : isAnyMatch
+                            ? "bg-[var(--velox-accent)]/20 text-[var(--velox-ink)]"
+                            : isOption
+                              ? "text-[var(--velox-accent-soft)] font-medium"
+                              : ""
+                      }`}
+                    >
+                      {line}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Terminal Mirror layer (stays mounted so xterm keeps full buffer & live stream) */}
         <div
           ref={scrollWrapRef}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
-          onScroll={handleScrollWrap}
-          className="h-full w-full overflow-auto velox-mobile-scroll"
+          onScroll={() => handleViewportScroll(scrollWrapRef.current)}
+          className={
+            viewMode === "terminal"
+              ? "h-full w-full overflow-auto velox-mobile-scroll"
+              : "absolute inset-0 opacity-0 pointer-events-none overflow-hidden"
+          }
           style={{ touchAction: isZoomed ? "pan-x pan-y" : "pan-y" }}
+          aria-hidden={viewMode !== "terminal"}
         >
           <div
             style={{
@@ -830,8 +1059,8 @@ export const SessionView = memo(function SessionView({
           </div>
         </div>
 
-        {/* Zoom fit pill when zoomed in */}
-        {isZoomed && (
+        {/* Zoom fit pill when zoomed in Terminal mode */}
+        {viewMode === "terminal" && isZoomed && (
           <button
             type="button"
             onClick={() => setZoomFactor(1)}
@@ -911,7 +1140,7 @@ export const SessionView = memo(function SessionView({
       </div>
 
       {/* Fixed thumb-friendly reply & quick-keys dock */}
-      <footer className="velox-safe-bottom shrink-0 bg-[var(--velox-surface)] border-t border-[var(--velox-border)] px-3 pt-2.5 pb-2.5 space-y-2.5">
+      <footer className="velox-safe-bottom shrink-0 bg-[var(--velox-surface)] border-t border-[var(--velox-border)] px-3 pt-2.5 pb-2.5 space-y-2">
         {errorBanner && (
           <div className="px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-[14px] text-[var(--velox-danger-text)] flex items-center justify-between gap-2">
             <span>{errorBanner}</span>
@@ -926,7 +1155,7 @@ export const SessionView = memo(function SessionView({
         )}
 
         {/* Quick keys row (all buttons >= 44x44 px) */}
-        <div className="flex items-center gap-2 overflow-x-auto velox-no-scrollbar pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto velox-no-scrollbar pb-0.5">
           {quickKeys.map((key) => {
             const toneCls =
               key.tone === "accent"
@@ -974,7 +1203,7 @@ export const SessionView = memo(function SessionView({
                 void handleSendPrompt();
               }
             }}
-            placeholder={t("session.promptPlaceholder", { title: session.title })}
+            placeholder={t("session.promptPlaceholder")}
             style={{ height: "44px" }}
             className="flex-1 min-w-0 max-h-[124px] px-3.5 py-2.5 rounded-2xl bg-[var(--velox-canvas)] border border-[var(--velox-border-strong)] text-[16px] leading-[1.35] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] resize-none outline-none focus:border-[var(--velox-accent)] disabled:opacity-45"
           />

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AttentionBanner } from "./components/AttentionBanner.tsx";
+import { MobileSettingsSheet } from "./components/MobileSettingsSheet.tsx";
 import { NewSessionSheet } from "./components/NewSessionSheet.tsx";
 import { PairView } from "./components/PairView.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
@@ -15,7 +16,6 @@ import {
 } from "./connection.ts";
 import type { AttentionRecord } from "./helpers.ts";
 import { mt, useMobileT } from "./i18n.ts";
-import { createMockSocketFactory, mockPairWithServer } from "./mockServer.ts";
 import {
   defaultDeviceName,
   parsePairHash,
@@ -44,6 +44,7 @@ export function MobileApp() {
       mockUnpaired: params.get("unpaired") === "1",
       initialSession: params.get("session"),
       initialNewSheet: params.get("new") === "1",
+      initialSettings: params.get("settings") === "1",
       hashPairCode: parsePairHash(window.location.hash),
     };
   }, []);
@@ -80,6 +81,7 @@ export function MobileApp() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(urlFlags.initialSession);
   const [pendingOpenId, setPendingOpenId] = useState<string | null>(null);
   const [newSheetOpen, setNewSheetOpen] = useState<boolean>(urlFlags.initialNewSheet);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(urlFlags.initialSettings);
   const [unreadAttention, setUnreadAttention] = useState<Map<string, AttentionRecord>>(
     () => new Map(),
   );
@@ -96,9 +98,11 @@ export function MobileApp() {
   const executePair = useCallback(
     async (code: string, deviceName: string) => {
       const res = urlFlags.isMock
-        ? await mockPairWithServer(code).catch(() => {
-            throw new PairError("invalid", "Mock code rejected");
-          })
+        ? await import("./mockServer.ts")
+            .then((m) => m.mockPairWithServer(code))
+            .catch(() => {
+              throw new PairError("invalid", "Mock code rejected");
+            })
         : await pairWithServer(code, deviceName);
       const nextAuth: StoredAuth = { token: res.token, machineName: res.machineName };
       if (!urlFlags.isMock) {
@@ -152,98 +156,135 @@ export function MobileApp() {
       return;
     }
 
-    const conn = new MobileConnection({
-      createSocket: urlFlags.isMock ? createMockSocketFactory() : undefined,
-      initialMachineName: auth.machineName,
-    });
-    connRef.current = conn;
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
 
-    const offState = conn.onStateChange((snap) => {
-      setConnSnap(snap);
-      if (snap.state === "authFailed") {
-        if (!urlFlags.isMock) clearStoredAuth();
-        setAuthExpired(true);
-        setAuth(null);
-      } else if (snap.state === "connected" && snap.machineName && snap.machineName !== auth.machineName) {
-        if (!urlFlags.isMock) {
-          saveStoredAuth({ token: auth.token, machineName: snap.machineName });
-        }
-      }
-    });
+    const start = async () => {
+      const createSocket = urlFlags.isMock
+        ? (await import("./mockServer.ts")).createMockSocketFactory()
+        : undefined;
+      if (disposed) return;
 
-    const offMsg = conn.onMessage((msg) => {
-      switch (msg.type) {
-        case "sessions":
-          setSessions(msg.sessions);
-          break;
-        case "launchOptions":
-          setPresets(msg.presets);
-          setWorkspaces(msg.workspaces);
-          break;
-        case "attention": {
-          // Skip alert if the user is already viewing that exact session.
-          if (activeSessionIdRef.current === msg.sessionId) break;
-          const record: AttentionRecord = {
-            sessionId: msg.sessionId,
-            kind: msg.kind,
-            title: msg.title,
-            at: Date.now(),
-          };
-          setUnreadAttention((prev) => {
-            const next = new Map(prev);
-            next.set(msg.sessionId, record);
-            return next;
-          });
-          setBannerAlert(record);
-          if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current);
-          bannerTimerRef.current = window.setTimeout(() => {
-            setBannerAlert((cur) => (cur?.at === record.at ? null : cur));
-          }, 8000);
+      const conn = new MobileConnection({
+        createSocket,
+        initialMachineName: auth.machineName,
+      });
+      connRef.current = conn;
 
-          if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-            navigator.vibrate(msg.kind === "needsInput" ? [120, 60, 120] : [80]);
+      const offState = conn.onStateChange((snap) => {
+        setConnSnap(snap);
+        if (snap.state === "authFailed") {
+          if (!urlFlags.isMock) clearStoredAuth();
+          setAuthExpired(true);
+          setAuth(null);
+        } else if (
+          snap.state === "connected" &&
+          snap.machineName &&
+          snap.machineName !== auth.machineName
+        ) {
+          if (!urlFlags.isMock) {
+            saveStoredAuth({ token: auth.token, machineName: snap.machineName });
           }
+        }
+      });
 
-          if (
-            canUseSystemNotifications() &&
-            Notification.permission === "granted" &&
-            document.visibilityState === "hidden"
-          ) {
-            try {
+      const offMsg = conn.onMessage((msg) => {
+        switch (msg.type) {
+          case "sessions":
+            setSessions(msg.sessions);
+            break;
+          case "launchOptions":
+            setPresets(msg.presets);
+            setWorkspaces(msg.workspaces);
+            break;
+          case "attention": {
+            // Skip alert if the user is already viewing that exact session.
+            if (activeSessionIdRef.current === msg.sessionId) break;
+            const record: AttentionRecord = {
+              sessionId: msg.sessionId,
+              kind: msg.kind,
+              title: msg.title,
+              at: Date.now(),
+            };
+            setUnreadAttention((prev) => {
+              const next = new Map(prev);
+              next.set(msg.sessionId, record);
+              return next;
+            });
+            setBannerAlert(record);
+            if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current);
+            bannerTimerRef.current = window.setTimeout(() => {
+              setBannerAlert((cur) => (cur?.at === record.at ? null : cur));
+            }, 8000);
+
+            if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+              navigator.vibrate(msg.kind === "needsInput" ? [120, 60, 120] : [80]);
+            }
+
+            if (
+              canUseSystemNotifications() &&
+              Notification.permission === "granted" &&
+              document.visibilityState === "hidden"
+            ) {
               const body =
                 msg.kind === "needsInput"
                   ? mt("attention.needsInput", { title: msg.title })
                   : mt("attention.finished", { title: msg.title });
-              const n = new Notification("Velox", {
+              const options: NotificationOptions = {
                 body,
                 icon: "/mobile/icon-192.png",
                 tag: `velox-${msg.sessionId}`,
-              });
-              n.onclick = () => {
-                window.focus();
-                setActiveSessionId(msg.sessionId);
-                n.close();
               };
-            } catch {
-              // Some mobile browsers require ServiceWorkerRegistration.showNotification
+              const showFallback = () => {
+                try {
+                  const n = new Notification("Velox", options);
+                  n.onclick = () => {
+                    window.focus();
+                    setActiveSessionId(msg.sessionId);
+                    n.close();
+                  };
+                } catch {
+                  // Ignore browsers that restrict direct Notification construction
+                }
+              };
+              if ("serviceWorker" in navigator) {
+                void navigator.serviceWorker
+                  .getRegistration("/mobile/")
+                  .then((reg) => {
+                    if (reg?.showNotification) {
+                      return reg.showNotification("Velox", options);
+                    }
+                    showFallback();
+                  })
+                  .catch(showFallback);
+              } else {
+                showFallback();
+              }
             }
+            break;
           }
-          break;
         }
-      }
-    });
+      });
 
-    conn.connect(auth.token, auth.machineName);
+      conn.connect(auth.token, auth.machineName);
+
+      cleanup = () => {
+        if (bannerTimerRef.current !== null) {
+          window.clearTimeout(bannerTimerRef.current);
+          bannerTimerRef.current = null;
+        }
+        offState();
+        offMsg();
+        conn.dispose();
+        connRef.current = null;
+      };
+    };
+
+    void start();
 
     return () => {
-      if (bannerTimerRef.current !== null) {
-        window.clearTimeout(bannerTimerRef.current);
-        bannerTimerRef.current = null;
-      }
-      offState();
-      offMsg();
-      conn.dispose();
-      connRef.current = null;
+      disposed = true;
+      cleanup?.();
     };
   }, [auth, urlFlags.isMock]);
 
@@ -386,13 +427,10 @@ export function MobileApp() {
           sessions={sessions}
           unreadAttention={unreadAttention}
           isMock={urlFlags.isMock}
-          canEnableNotifications={canUseSystemNotifications() && notifyPerm !== "denied"}
-          notificationsEnabled={notifyPerm === "granted"}
-          onEnableNotifications={handleEnableNotifications}
           onSelectSession={handleSelectSession}
           onOpenNewSession={() => setNewSheetOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           onRefresh={handleRefresh}
-          onUnpair={handleUnpair}
         />
       )}
 
@@ -402,6 +440,16 @@ export function MobileApp() {
         workspaces={workspaces}
         onClose={() => setNewSheetOpen(false)}
         onCreate={handleCreateSession}
+      />
+
+      <MobileSettingsSheet
+        open={settingsOpen}
+        conn={connSnap}
+        canEnableNotifications={canUseSystemNotifications() && notifyPerm !== "denied"}
+        notificationsEnabled={notifyPerm === "granted"}
+        onEnableNotifications={handleEnableNotifications}
+        onUnpair={handleUnpair}
+        onClose={() => setSettingsOpen(false)}
       />
     </>
   );
