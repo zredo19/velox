@@ -37,6 +37,43 @@ pub struct DeviceRecord {
     pub last_seen_at: String,
     /// Lowercase hex SHA-256 of the device token.
     pub token_hash: String,
+    /// iroh EndpointId of the phone when it paired remotely (None for LAN pairings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_id: Option<String>,
+}
+
+/// Why a pairing attempt failed (finer than [PairError]; sent to iroh phones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairFailure {
+    BadCode,
+    Expired,
+    NoPairing,
+    RateLimited,
+}
+
+impl PairFailure {
+    /// Wire code of pairError.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::BadCode => "badCode",
+            Self::Expired => "expired",
+            Self::NoPairing => "noPairing",
+            Self::RateLimited => "rateLimited",
+        }
+    }
+}
+
+/// Who is knocking: the rate limiter keys on the source IP (WebSocket) or the remote EndpointId.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PairKey {
+    Ip(IpAddr),
+    Endpoint(String),
+}
+
+impl From<IpAddr> for PairKey {
+    fn from(ip: IpAddr) -> Self {
+        Self::Ip(ip)
+    }
 }
 
 /// A paired phone as the desktop settings see it (never the hash).
@@ -187,6 +224,15 @@ impl DeviceStore {
 
     /// Registers a new phone and returns `(device_id, token)`. The token is not stored.
     pub fn add(&self, name: &str) -> std::io::Result<(String, String)> {
+        self.add_with_endpoint(name, None)
+    }
+
+    /// Like [Self::add], remembering the phone's iroh EndpointId.
+    pub fn add_with_endpoint(
+        &self,
+        name: &str,
+        endpoint_id: Option<String>,
+    ) -> std::io::Result<(String, String)> {
         let token = generate_token();
         let now = Utc::now().to_rfc3339();
         let record = DeviceRecord {
@@ -195,6 +241,7 @@ impl DeviceStore {
             created_at: now.clone(),
             last_seen_at: now,
             token_hash: hash_token(&token),
+            endpoint_id,
         };
         let id = record.id.clone();
         let snapshot = {
@@ -222,6 +269,14 @@ impl DeviceStore {
             }
         }
         found
+    }
+
+    /// The iroh EndpointId stored for device_id, if it paired remotely.
+    pub fn endpoint_id_of(&self, device_id: &str) -> Option<String> {
+        self.lock()
+            .iter()
+            .find(|d| d.id == device_id)
+            .and_then(|d| d.endpoint_id.clone())
     }
 
     pub fn exists(&self, device_id: &str) -> bool {
@@ -314,7 +369,7 @@ struct ActiveCode {
 #[derive(Default)]
 pub struct Pairing {
     active: Mutex<Option<ActiveCode>>,
-    attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    attempts: Mutex<HashMap<PairKey, VecDeque<Instant>>>,
 }
 
 impl Pairing {
@@ -348,6 +403,20 @@ impl Pairing {
 
     /// Consumes the active code if `presented` matches. Every call counts toward the IP limit.
     pub fn redeem(&self, presented: &str, ip: IpAddr, now: Instant) -> Result<(), PairError> {
+        self.redeem_detailed(presented, ip, now).map_err(|f| match f {
+            PairFailure::RateLimited => PairError::RateLimited,
+            _ => PairError::Invalid,
+        })
+    }
+
+    /// Like [Self::redeem] but says why it failed.
+    pub fn redeem_detailed(
+        &self,
+        presented: &str,
+        key: impl Into<PairKey>,
+        now: Instant,
+    ) -> Result<(), PairFailure> {
+        let key = key.into();
         {
             let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
             attempts.retain(|_, q| {
@@ -359,9 +428,9 @@ impl Pairing {
                 }
                 !q.is_empty()
             });
-            let q = attempts.entry(ip).or_default();
+            let q = attempts.entry(key).or_default();
             if q.len() >= PAIR_RATE_LIMIT_MAX {
-                return Err(PairError::RateLimited);
+                return Err(PairFailure::RateLimited);
             }
             q.push_back(now);
         }
@@ -369,14 +438,14 @@ impl Pairing {
         let presented = normalize_code(presented);
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         let Some(current) = active.as_ref() else {
-            return Err(PairError::Invalid);
+            return Err(PairFailure::NoPairing);
         };
         if now >= current.expires_at {
             *active = None;
-            return Err(PairError::Invalid);
+            return Err(PairFailure::Expired);
         }
         if !constant_time_eq(presented.as_bytes(), current.code.as_bytes()) {
-            return Err(PairError::Invalid);
+            return Err(PairFailure::BadCode);
         }
         *active = None;
         Ok(())

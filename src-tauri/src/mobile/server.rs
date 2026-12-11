@@ -4,10 +4,12 @@
 //! `GET /` (-> `/mobile`), `GET /mobile` (`mobile.html`), `GET /assets/*`, `GET /mobile/*`,
 //! `POST /api/mobile/pair` and `GET /api/mobile/ws`. Nothing else.
 
-use crate::mobile::devices::PairError;
+use crate::mobile::devices::{PairFailure, PairKey};
+use crate::mobile::session::{
+    run_session, FrameReader, FrameWriter, ReadEvent, SessionOpts, PING_INTERVAL, SILENCE_TIMEOUT,
+};
 use crate::mobile::protocol::{
-    ClientMsg, PairRequest, PairResponse, ServerMsg, MAX_CLIENT_FRAME_BYTES, MAX_INPUT_BYTES,
-    MAX_PROMPT_BYTES, PAIR_PATH, PROTOCOL_VERSION, WS_PATH,
+    ClientMsg, PairRequest, PairResponse, ServerMsg, MAX_CLIENT_FRAME_BYTES, PAIR_PATH, WS_PATH,
 };
 use crate::mobile::service::MobileService;
 use axum::body::{Body, Bytes};
@@ -17,22 +19,17 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 use tauri::AppHandle;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-const PING_INTERVAL: Duration = Duration::from_secs(20);
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_secs(30);
-const CONN_CHANNEL_CAPACITY: usize = 256;
 const MAX_PAIR_BODY_BYTES: usize = 4 * 1024;
 
 /// Built frontend files (`dist/`), so the server can be tested without Tauri.
@@ -289,15 +286,15 @@ async fn pair_handler(
     };
     match state
         .svc
-        .pair(&req.code, &req.device_name, canonical_ip(remote.ip()))
+        .pair(&req.code, &req.device_name, PairKey::Ip(canonical_ip(remote.ip())), None)
     {
         Ok(token) => axum::Json(PairResponse {
             token,
             machine_name: state.svc.machine_name(),
         })
         .into_response(),
-        Err(PairError::RateLimited) => StatusCode::TOO_MANY_REQUESTS.into_response(),
-        Err(PairError::Invalid) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(PairFailure::RateLimited) => StatusCode::TOO_MANY_REQUESTS.into_response(),
+        Err(_) => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
 
@@ -308,6 +305,7 @@ async fn ws_handler(State(state): State<ServerState>, ws: WebSocketUpgrade) -> R
 }
 
 type WsSink = futures_util::stream::SplitSink<WebSocket, Message>;
+type WsStream = futures_util::stream::SplitStream<WebSocket>;
 
 async fn send_now(ws_tx: &mut WsSink, msg: &ServerMsg) {
     if let Ok(payload) = serde_json::to_string(msg) {
@@ -316,10 +314,7 @@ async fn send_now(ws_tx: &mut WsSink, msg: &ServerMsg) {
 }
 
 /// Waits for the first frame: it must be `auth` with a valid device token, within 5 s.
-async fn authenticate(
-    svc: &MobileService,
-    ws_rx: &mut futures_util::stream::SplitStream<WebSocket>,
-) -> Result<String, &'static str> {
+async fn authenticate(svc: &MobileService, ws_rx: &mut WsStream) -> Result<String, &'static str> {
     let deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
     loop {
         let frame = match tokio::time::timeout_at(deadline, ws_rx.next()).await {
@@ -342,10 +337,68 @@ async fn authenticate(
     }
 }
 
+struct WsReader(WsStream);
+
+impl FrameReader for WsReader {
+    async fn next(&mut self) -> ReadEvent {
+        match self.0.next().await {
+            Some(Ok(Message::Text(text))) => {
+                if text.len() > MAX_CLIENT_FRAME_BYTES {
+                    return ReadEvent::TooLarge { notify: true };
+                }
+                match serde_json::from_str::<ClientMsg>(text.as_str()) {
+                    Ok(msg) => ReadEvent::Msg(msg),
+                    Err(err) => ReadEvent::Invalid(format!("Invalid client message: {err}")),
+                }
+            }
+            Some(Ok(Message::Binary(bytes))) => {
+                if bytes.len() > MAX_CLIENT_FRAME_BYTES {
+                    ReadEvent::TooLarge { notify: false }
+                } else {
+                    ReadEvent::Skip
+                }
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => ReadEvent::Skip,
+            _ => ReadEvent::Closed,
+        }
+    }
+}
+
+struct WsWriter(WsSink);
+
+impl FrameWriter for WsWriter {
+    async fn feed(&mut self, msg: &ServerMsg) -> Result<(), ()> {
+        let Ok(payload) = serde_json::to_string(msg) else {
+            return Ok(());
+        };
+        self.0
+            .feed(Message::Text(payload.into()))
+            .await
+            .map_err(|_| ())
+    }
+
+    async fn flush(&mut self) -> Result<(), ()> {
+        self.0.flush().await.map_err(|_| ())
+    }
+
+    async fn ping(&mut self) -> Result<(), ()> {
+        self.0
+            .send(Message::Ping(Default::default()))
+            .await
+            .map_err(|_| ())
+    }
+
+    async fn close(&mut self) {
+        let _ = self.0.send(Message::Close(None)).await;
+    }
+
+    async fn finish(&mut self) {}
+}
+
 async fn handle_socket(
     socket: WebSocket,
     svc: Arc<MobileService>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
@@ -363,293 +416,18 @@ async fn handle_socket(
             return;
         }
     };
-    svc.devices.touch(&device_id);
-
-    let (tx, mut rx) = mpsc::channel::<ServerMsg>(CONN_CHANNEL_CAPACITY);
-    let (conn_id, mut kill_rx) = svc.register_connection(device_id.clone(), tx.clone());
-
-    // Handshake: hello, sessions, launchOptions (in that order, before any mirror frame).
-    let sessions = svc.current_sessions().await;
-    svc.mark_sessions_sent(conn_id, &sessions);
-    let (presets, workspaces) = svc
-        .backend()
-        .map(|b| b.launch_options())
-        .unwrap_or_default();
-    send_now(
-        &mut ws_tx,
-        &ServerMsg::Hello {
-            protocol: PROTOCOL_VERSION,
-            machine_name: svc.machine_name(),
+    run_session(
+        svc,
+        device_id,
+        WsReader(ws_rx),
+        WsWriter(ws_tx),
+        shutdown_rx,
+        SessionOpts {
+            ping_interval: Some(PING_INTERVAL),
+            silence_timeout: Some(SILENCE_TIMEOUT),
         },
     )
     .await;
-    send_now(&mut ws_tx, &ServerMsg::Sessions { sessions }).await;
-    send_now(
-        &mut ws_tx,
-        &ServerMsg::LaunchOptions {
-            presets,
-            workspaces,
-        },
-    )
-    .await;
-
-    let last_activity = Arc::new(Mutex::new(Instant::now()));
-    let last_activity_writer = Arc::clone(&last_activity);
-    let svc_writer = Arc::clone(&svc);
-    let mut writer_shutdown = shutdown_rx.clone();
-    let mut writer_kill = kill_rx.clone();
-    // Weak: the writer must not keep its own channel open after the reader is gone.
-    let weak_tx = tx.downgrade();
-
-    let writer_task = tokio::spawn(async move {
-        let mut ping_interval = tokio::time::interval(PING_INTERVAL);
-        ping_interval.tick().await;
-        loop {
-            tokio::select! {
-                _ = writer_shutdown.changed() => {
-                    let _ = ws_tx.send(Message::Close(None)).await;
-                    break;
-                }
-                _ = writer_kill.changed() => {
-                    let _ = ws_tx.send(Message::Close(None)).await;
-                    break;
-                }
-                maybe_msg = rx.recv() => {
-                    let Some(msg) = maybe_msg else { break };
-                    if feed(&mut ws_tx, &msg).await.is_err() {
-                        break;
-                    }
-                    let mut failed = false;
-                    while let Ok(next) = rx.try_recv() {
-                        if feed(&mut ws_tx, &next).await.is_err() {
-                            failed = true;
-                            break;
-                        }
-                    }
-                    if failed || ws_tx.flush().await.is_err() {
-                        break;
-                    }
-                    if rx.is_empty() {
-                        let lagged = svc_writer.mirror().take_lagged(conn_id);
-                        if let (false, Some(own_tx)) = (lagged.is_empty(), weak_tx.upgrade()) {
-                            for sid in lagged {
-                                svc_writer.mirror().subscribe(conn_id, own_tx.clone(), &sid).await;
-                            }
-                        }
-                    }
-                }
-                _ = ping_interval.tick() => {
-                    let silent = last_activity_writer
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .elapsed();
-                    if silent >= SILENCE_TIMEOUT {
-                        let _ = ws_tx.send(Message::Close(None)).await;
-                        break;
-                    }
-                    if ws_tx.send(Message::Ping(Default::default())).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    loop {
-        if *shutdown_rx.borrow() || *kill_rx.borrow() {
-            break;
-        }
-        let frame = tokio::select! {
-            _ = shutdown_rx.changed() => break,
-            _ = kill_rx.changed() => break,
-            next = tokio::time::timeout(SILENCE_TIMEOUT, ws_rx.next()) => match next {
-                Ok(Some(Ok(frame))) => frame,
-                _ => break,
-            },
-        };
-        *last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-
-        match frame {
-            Message::Text(text) => {
-                if text.len() > MAX_CLIENT_FRAME_BYTES {
-                    let _ = tx.try_send(ServerMsg::Error {
-                        message: "Frame exceeds 64 KB limit".to_string(),
-                    });
-                    break;
-                }
-                match serde_json::from_str::<ClientMsg>(text.as_str()) {
-                    Ok(msg) => handle_client_msg(&svc, conn_id, &tx, msg).await,
-                    Err(err) => {
-                        let _ = tx.try_send(ServerMsg::Error {
-                            message: format!("Invalid client message: {err}"),
-                        });
-                    }
-                }
-            }
-            Message::Binary(bytes) => {
-                if bytes.len() > MAX_CLIENT_FRAME_BYTES {
-                    break;
-                }
-            }
-            Message::Ping(_) | Message::Pong(_) => {}
-            Message::Close(_) => break,
-        }
-    }
-
-    svc.unregister_connection(conn_id);
-    drop(tx);
-    // The writer exits once every sender is gone, on shutdown or on the kill switch.
-    let _ = writer_task.await;
 }
-
-async fn feed(ws_tx: &mut WsSink, msg: &ServerMsg) -> Result<(), ()> {
-    let Ok(payload) = serde_json::to_string(msg) else {
-        return Ok(());
-    };
-    ws_tx
-        .feed(Message::Text(payload.into()))
-        .await
-        .map_err(|_| ())
-}
-
-fn result_msg(request_id: String, res: Result<Option<String>, String>) -> ServerMsg {
-    match res {
-        Ok(session_id) => ServerMsg::Result {
-            request_id,
-            ok: true,
-            error: None,
-            session_id,
-        },
-        Err(error) => ServerMsg::Result {
-            request_id,
-            ok: false,
-            error: Some(error),
-            session_id: None,
-        },
-    }
-}
-
-async fn handle_client_msg(
-    svc: &Arc<MobileService>,
-    conn_id: u64,
-    tx: &mpsc::Sender<ServerMsg>,
-    msg: ClientMsg,
-) {
-    let Some(backend) = svc.backend() else {
-        let _ = tx.try_send(ServerMsg::Error {
-            message: "Velox is still starting".to_string(),
-        });
-        return;
-    };
-    match msg {
-        ClientMsg::Auth { .. } => {}
-        ClientMsg::Subscribe { session_id } => {
-            svc.mirror().subscribe(conn_id, tx.clone(), &session_id).await;
-        }
-        ClientMsg::Unsubscribe { session_id } => {
-            svc.mirror().unsubscribe(conn_id, &session_id);
-        }
-        ClientMsg::Input {
-            session_id,
-            data_b64,
-        } => {
-            let bytes = match BASE64.decode(data_b64.as_bytes()) {
-                Ok(b) if !b.is_empty() && b.len() <= MAX_INPUT_BYTES => b,
-                Ok(_) => {
-                    let _ = tx.try_send(ServerMsg::Error {
-                        message: format!("Input must be 1..={MAX_INPUT_BYTES} bytes"),
-                    });
-                    return;
-                }
-                Err(_) => {
-                    let _ = tx.try_send(ServerMsg::Error {
-                        message: "Input is not valid base64".to_string(),
-                    });
-                    return;
-                }
-            };
-            if let Err(err) = backend.write_input(&session_id, &bytes) {
-                let _ = tx.try_send(ServerMsg::Error { message: err });
-            }
-        }
-        ClientMsg::SendPrompt {
-            request_id,
-            session_id,
-            text,
-        } => {
-            if text.trim().is_empty() || text.len() > MAX_PROMPT_BYTES {
-                let _ = tx.try_send(result_msg(
-                    request_id,
-                    Err(format!("Prompt must be 1..={MAX_PROMPT_BYTES} bytes")),
-                ));
-                return;
-            }
-            let tx = tx.clone();
-            tokio::spawn(async move {
-                let res = backend.send_prompt(session_id, text).await.map(|_| None);
-                let _ = tx.send(result_msg(request_id, res)).await;
-            });
-        }
-        ClientMsg::Wake {
-            request_id,
-            session_id,
-        } => {
-            spawn_blocking_request(svc, tx, request_id, move || {
-                backend.wake(&session_id).map(|_| None)
-            });
-        }
-        ClientMsg::Sleep {
-            request_id,
-            session_id,
-        } => {
-            spawn_blocking_request(svc, tx, request_id, move || {
-                backend.sleep(&session_id).map(|_| None)
-            });
-        }
-        ClientMsg::CreateSession {
-            request_id,
-            preset_id,
-            workspace_path,
-            title,
-        } => {
-            spawn_blocking_request(svc, tx, request_id, move || {
-                let (presets, workspaces) = backend.launch_options();
-                let Some(ws) = workspaces
-                    .iter()
-                    .find(|w| w.path.eq_ignore_ascii_case(workspace_path.trim()))
-                else {
-                    return Err("Workspace is not one of the offered workspaces".to_string());
-                };
-                if !presets.iter().any(|p| p.id == preset_id) {
-                    return Err("Unknown agent preset".to_string());
-                }
-                let title = title
-                    .map(|t| t.chars().filter(|c| !c.is_control()).take(80).collect::<String>())
-                    .filter(|t| !t.trim().is_empty());
-                backend.create(&preset_id, &ws.path, title).map(Some)
-            });
-        }
-    }
-}
-
-fn spawn_blocking_request<F>(
-    svc: &Arc<MobileService>,
-    tx: &mpsc::Sender<ServerMsg>,
-    request_id: String,
-    work: F,
-) where
-    F: FnOnce() -> Result<Option<String>, String> + Send + 'static,
-{
-    let tx = tx.clone();
-    let svc = Arc::clone(svc);
-    tokio::spawn(async move {
-        let res = tokio::task::spawn_blocking(work)
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        let _ = tx.send(result_msg(request_id, res)).await;
-        svc.nudge();
-    });
-}
-
 #[cfg(test)]
 mod tests;

@@ -5,9 +5,10 @@ use crate::domain::config::MobileConfig;
 use crate::domain::session::SessionStatus;
 use crate::mobile::attention::AttentionTracker;
 use crate::mobile::backend::MobileBackend;
-use crate::mobile::devices::{DeviceInfo, DeviceStore, PairError, Pairing};
+use crate::mobile::devices::{DeviceInfo, DeviceStore, PairFailure, PairKey, Pairing};
 use crate::mobile::mirror::MobileMirror;
 use crate::mobile::protocol::{MobileSession, ServerMsg};
+use crate::mobile::remote::{mobile_key_path, spawn_remote, RemoteProfile};
 use crate::mobile::server::{spawn_server, AssetSource};
 use crate::team::hub::LocalSessions;
 use chrono::Utc;
@@ -74,7 +75,7 @@ impl Default for RemoteStatus {
 #[serde(rename_all = "camelCase")]
 pub struct PairingInfo {
     pub code: String,
-    /// `http://<ip>:<port>/mobile#pair=<code>` (what the QR encodes).
+    /// What the QR encodes (see [`pairing_url`]).
     pub url: String,
     pub qr_svg: String,
     pub expires_at: String,
@@ -96,6 +97,11 @@ struct Conn {
     last_sessions: String,
 }
 
+struct RemoteHandle {
+    shutdown_tx: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
 struct ServerHandle {
     shutdown_tx: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -115,6 +121,8 @@ pub struct MobileService {
     conns: Mutex<HashMap<u64, Conn>>,
     next_conn_id: AtomicU64,
     lifecycle: tokio::sync::Mutex<Option<ServerHandle>>,
+    remote_task: tokio::sync::Mutex<Option<RemoteHandle>>,
+    remote_profile: RwLock<RemoteProfile>,
     watcher_running: AtomicBool,
     nudge: Notify,
     listener: RwLock<Option<StatusListener>>,
@@ -139,6 +147,42 @@ pub fn base_url(addr: SocketAddr) -> String {
         IpAddr::V4(ip) => format!("http://{ip}:{}", addr.port()),
         IpAddr::V6(ip) => format!("http://[{ip}]:{}", addr.port()),
     }
+}
+
+/// Percent-encodes everything but RFC 3986 unreserved characters.
+fn pct_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `{base}#pair={code}&pc={endpointId}&relay={relay}&name={name}`: what the QR / copy-link carry.
+/// `pc` and `relay` are omitted when unknown; any fragment already on `base` is dropped.
+pub fn pairing_url(
+    base: &str,
+    code: &str,
+    pc: Option<&str>,
+    relay: Option<&str>,
+    machine_name: &str,
+) -> String {
+    let base = base.trim().split('#').next().unwrap_or_default();
+    let mut url = format!("{base}#pair={}", pct_encode(code));
+    if let Some(pc) = pc {
+        url.push_str(&format!("&pc={}", pct_encode(pc)));
+    }
+    if let Some(relay) = relay.filter(|r| !r.is_empty()) {
+        url.push_str(&format!("&relay={}", pct_encode(relay)));
+    }
+    if !machine_name.is_empty() {
+        url.push_str(&format!("&name={}", pct_encode(machine_name)));
+    }
+    url
 }
 
 pub fn render_qr_svg(data: &str) -> Result<String, String> {
@@ -171,6 +215,15 @@ impl MobileService {
             conns: Mutex::new(HashMap::new()),
             next_conn_id: AtomicU64::new(1),
             lifecycle: tokio::sync::Mutex::new(None),
+            remote_task: tokio::sync::Mutex::new(None),
+            // Unit tests stay offline unless they opt in with set_remote_profile.
+            remote_profile: RwLock::new(if cfg!(test) {
+                RemoteProfile::Off
+            } else {
+                RemoteProfile::Production {
+                    key_path: mobile_key_path(),
+                }
+            }),
             watcher_running: AtomicBool::new(false),
             nudge: Notify::new(),
             listener: RwLock::new(None),
@@ -205,12 +258,19 @@ impl MobileService {
     pub async fn apply_config(self: &Arc<Self>, next: MobileConfig) {
         let changed = {
             let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
-            let changed = *cfg != next;
+            // web_app_url and machine_name are read live; the rest needs a restart.
+            let changed = cfg.enabled != next.enabled
+                || cfg.port != next.port
+                || cfg.bind_host != next.bind_host
+                || cfg.remote != next.remote
+                || cfg.relay_url != next.relay_url;
             *cfg = next;
             changed
         };
         if changed {
             self.restart_server().await;
+        } else {
+            self.notify_status();
         }
     }
 
@@ -221,6 +281,57 @@ impl MobileService {
             let _ = handle.shutdown_tx.send(());
             let _ = handle.task.await;
         }
+        self.stop_remote().await;
+    }
+
+    async fn stop_remote(&self) {
+        if let Some(handle) = self.remote_task.lock().await.take() {
+            let _ = handle.shutdown_tx.send(());
+            let _ = handle.task.await;
+        }
+        self.set_remote_status(RemoteStatus::default());
+    }
+
+    async fn start_remote(self: &Arc<Self>) {
+        let cfg = self.config_snapshot();
+        let mut slot = self.remote_task.lock().await;
+        if let Some(handle) = slot.take() {
+            let _ = handle.shutdown_tx.send(());
+            let _ = handle.task.await;
+        }
+        if !cfg.enabled || !cfg.remote || self.shutting_down.load(Ordering::SeqCst) {
+            drop(slot);
+            self.set_remote_status(RemoteStatus::default());
+            return;
+        }
+        let profile = self.remote_profile.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let task = spawn_remote(Arc::clone(self), cfg, profile, shutdown_rx);
+        *slot = Some(RemoteHandle { shutdown_tx, task });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_remote_profile(&self, profile: RemoteProfile) {
+        *self.remote_profile.write().unwrap_or_else(|e| e.into_inner()) = profile;
+    }
+
+    pub(crate) fn set_remote_status(&self, status: RemoteStatus) {
+        {
+            let mut rt = self.runtime.write().unwrap_or_else(|e| e.into_inner());
+            rt.remote = status;
+        }
+        self.notify_status();
+    }
+
+    pub(crate) fn set_remote_home_relay(&self, relay: Option<String>) {
+        {
+            let mut rt = self.runtime.write().unwrap_or_else(|e| e.into_inner());
+            if rt.remote.home_relay == relay {
+                return;
+            }
+            rt.remote.home_relay = relay;
+        }
+        self.notify_status();
     }
 
     async fn restart_server(self: &Arc<Self>) {
@@ -234,6 +345,7 @@ impl MobileService {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
+        self.start_remote().await;
         if !self.config_snapshot().enabled {
             self.set_server_state(None, None, None);
             return;
@@ -348,12 +460,38 @@ impl MobileService {
 
     /// Opens a 5-minute window for one phone to pair; returns the code, URL and QR.
     pub fn start_pairing(&self) -> Result<PairingInfo, String> {
-        let Some(base) = self.public_base() else {
-            return Err("The mobile server is not running".to_string());
+        let cfg = self.config_snapshot();
+        let web_app = cfg.web_app_url.trim().to_string();
+        let remote = self
+            .runtime
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .remote
+            .clone();
+        let remote_ready = remote.state == "online" && remote.endpoint_id.is_some();
+        let base = if !web_app.is_empty() {
+            if !remote_ready {
+                return Err("The remote endpoint is not ready yet".to_string());
+            }
+            web_app
+        } else {
+            let Some(base) = self.public_base() else {
+                return Err("The mobile server is not running".to_string());
+            };
+            format!("{base}/mobile")
         };
         let now = Instant::now();
         let code = self.pairing.start(now);
-        let url = format!("{base}/mobile#pair={code}");
+        let url = pairing_url(
+            &base,
+            &code,
+            remote
+                .endpoint_id
+                .as_deref()
+                .filter(|_| remote_ready),
+            remote.home_relay.as_deref(),
+            &self.machine_name(),
+        );
         let qr_svg = render_qr_svg(&url)?;
         let expires_at = (Utc::now()
             + chrono::Duration::from_std(crate::mobile::devices::PAIRING_CODE_TTL)
@@ -367,21 +505,27 @@ impl MobileService {
         })
     }
 
-    /// Redeems a pairing code for a new device token.
-    pub(crate) fn pair(&self, code: &str, device_name: &str, ip: IpAddr) -> Result<String, PairError> {
-        self.pairing.redeem(code, ip, Instant::now())?;
-        match self.devices.add(device_name) {
+    /// Redeems a pairing code for a new device token. `endpoint_id` is the phone's iroh id when
+    /// it pairs remotely.
+    pub(crate) fn pair(
+        &self,
+        code: &str,
+        device_name: &str,
+        key: PairKey,
+        endpoint_id: Option<String>,
+    ) -> Result<String, PairFailure> {
+        self.pairing.redeem_detailed(code, key, Instant::now())?;
+        match self.devices.add_with_endpoint(device_name, endpoint_id) {
             Ok((_, token)) => {
                 self.notify_status();
                 Ok(token)
             }
             Err(err) => {
                 tracing::warn!(%err, "Failed to persist paired phone");
-                Err(PairError::Invalid)
+                Err(PairFailure::BadCode)
             }
         }
     }
-
     /// Removes a paired phone and closes its connections right away.
     pub fn revoke_device(&self, device_id: &str) -> Result<bool, String> {
         let existed = self.devices.revoke(device_id).map_err(|e| e.to_string())?;

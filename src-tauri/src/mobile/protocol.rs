@@ -13,6 +13,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_MOBILE_PORT: u16 = 43140;
 pub const WS_PATH: &str = "/api/mobile/ws";
 pub const PAIR_PATH: &str = "/api/mobile/pair";
+/// ALPN of the remote (iroh) transport; the wasm client in `mobile-iroh` repeats it.
+pub const MOBILE_ALPN: &[u8] = b"velox/mobile/1";
+/// Largest frame the PC sends over iroh.
+pub const MAX_SERVER_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// Largest client frame accepted (text or binary).
 pub const MAX_CLIENT_FRAME_BYTES: usize = 64 * 1024;
 /// Upper bound for `sendPrompt.text`, in bytes.
@@ -178,6 +182,29 @@ pub struct PairResponse {
     pub machine_name: String,
 }
 
+/// First frame of an iroh connection (phone -> PC).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RemoteFirst {
+    Pair {
+        code: String,
+        #[serde(default)]
+        device_name: String,
+    },
+    Auth {
+        token: String,
+    },
+}
+
+/// The single reply to a `pair` frame (PC -> phone).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RemotePairReply {
+    Paired { token: String, machine_name: String },
+    /// `code`: "badCode" | "expired" | "rateLimited" | "noPairing".
+    PairError { code: String, message: String },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +220,23 @@ mod tests {
         let parsed: ClientMsg = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(parsed, expected);
         assert_eq!(serde_json::to_value(&parsed).unwrap(), raw);
+    }
+
+    #[test]
+    fn remote_first_frames_match_contract() {
+        let pair: RemoteFirst =
+            serde_json::from_value(json!({"type":"pair","code":"K7Q2M9XR","deviceName":"Pixel"})).unwrap();
+        assert_eq!(pair, RemoteFirst::Pair { code: "K7Q2M9XR".into(), device_name: "Pixel".into() });
+        let auth: RemoteFirst = serde_json::from_value(json!({"type":"auth","token":"ab"})).unwrap();
+        assert_eq!(auth, RemoteFirst::Auth { token: "ab".into() });
+        assert_eq!(
+            serde_json::to_value(RemotePairReply::PairError { code: "badCode".into(), message: "x".into() }).unwrap(),
+            json!({"type":"pairError","code":"badCode","message":"x"})
+        );
+        assert_eq!(
+            serde_json::to_value(RemotePairReply::Paired { token: "t".into(), machine_name: "PC".into() }).unwrap(),
+            json!({"type":"paired","token":"t","machineName":"PC"})
+        );
     }
 
     #[test]

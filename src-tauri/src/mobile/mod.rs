@@ -13,5 +13,7 @@ pub mod backend;
 pub mod devices;
 pub mod mirror;
 pub mod protocol;
+pub mod remote;
 pub mod server;
+pub mod session;
 pub mod service;

@@ -2,6 +2,10 @@
 //! fake sessions/backend (no Tauri).
 
 use super::*;
+use crate::mobile::protocol::MAX_PROMPT_BYTES;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use std::time::Instant;
 use crate::domain::config::MobileConfig;
 use crate::domain::error::VeloxResult;
 use crate::domain::session::{SessionRecord, SessionStatus};
@@ -211,7 +215,7 @@ async fn start() -> Harness {
 
 async fn pair(h: &Harness) -> String {
     let info = h.svc.start_pairing().unwrap();
-    assert!(info.url.ends_with(&format!("/mobile#pair={}", info.code)));
+    assert!(info.url.contains(&format!("/mobile#pair={}", info.code)));
     assert!(info.qr_svg.contains("<svg"));
     let resp = reqwest::Client::new()
         .post(format!("{}{PAIR_PATH}", h.base))
@@ -555,3 +559,5 @@ async fn refuses_unspecified_bind_and_disabled_config() {
     assert!(!status.enabled && !status.running && status.error.is_none());
     svc.shutdown().await;
 }
+
+mod remote;
