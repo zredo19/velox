@@ -84,6 +84,10 @@ pub struct VeloxConfig {
     /// Git worktree settings (`[git]` table in config.toml).
     #[serde(default)]
     pub git: GitConfig,
+
+    /// Agent orchestration settings (`[orchestration]` table in config.toml).
+    #[serde(default)]
+    pub orchestration: OrchestrationConfig,
 }
 
 /// One pinned project folder ("Workspace") in the sidebar.
@@ -338,6 +342,7 @@ impl Default for VeloxConfig {
             team: TeamConfig::default(),
             // == Lane I ==
             git: GitConfig::default(),
+            orchestration: OrchestrationConfig::default(),
         }
     }
 }
@@ -590,9 +595,12 @@ mod tests {
 
         let mut cfg = VeloxConfig::default();
         cfg.git.worktree_root = r"C:\worktrees".into();
+        cfg.orchestration.max_spawned = 4;
         cfg.save_to(&path).unwrap();
         let reloaded = VeloxConfig::load_or_default_from(&path);
         assert_eq!(reloaded.git.worktree_root, r"C:\worktrees");
+        assert_eq!(reloaded.orchestration.max_spawned, 4);
+        assert_eq!(legacy.orchestration.max_spawned, default_max_spawned());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -605,4 +613,25 @@ pub struct GitConfig {
     /// Root folder for Velox-created git worktrees. Empty = `%USERPROFILE%\.velox\worktrees`.
     #[serde(default)]
     pub worktree_root: String,
+}
+
+pub fn default_max_spawned() -> usize {
+    6
+}
+
+/// Agent orchestration settings (`[orchestration]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrationConfig {
+    /// Maximum number of live agent-spawned worker sessions allowed at the same time.
+    #[serde(default = "default_max_spawned")]
+    pub max_spawned: usize,
+}
+
+impl Default for OrchestrationConfig {
+    fn default() -> Self {
+        Self {
+            max_spawned: default_max_spawned(),
+        }
+    }
 }

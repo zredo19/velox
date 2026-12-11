@@ -207,6 +207,9 @@ function createDevMockApi() {
     git: {
       worktreeRoot: "",
     },
+    orchestration: {
+      maxSpawned: 6,
+    },
   };
 
   let sessions: SessionRecord[] = [

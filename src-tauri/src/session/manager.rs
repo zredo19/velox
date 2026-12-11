@@ -176,6 +176,44 @@ impl SessionManager {
         self.wake_session(&app, session_id, cols, rows)
     }
 
+    // == Lane I ==
+    /// Creates a new worktree-backed session using the stored `AppHandle` (used by MCP orchestration)
+    /// and immediately emits `session-updated` so the tab appears in the UI while spawning.
+    pub fn create_worktree_session_headless(
+        &self,
+        preset_id: &str,
+        worktree: WorktreeInfo,
+        title: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> VeloxResult<SessionRecord> {
+        let app = self
+            .app_handle
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                VeloxError::InvalidInput("Application handle is not initialized yet".to_string())
+            })?;
+        let path = worktree.path.clone();
+        let record = self.create_session_with_worktree(
+            &app,
+            preset_id,
+            Some(path),
+            title,
+            cols,
+            rows,
+            Some(worktree),
+        )?;
+        let _ = app.emit(
+            "session-updated",
+            SessionUpdatedEvent {
+                session: record.clone(),
+            },
+        );
+        Ok(record)
+    }
+
     fn bump_spawn_token(&self, session_id: &str) -> u64 {
         let token = self.next_spawn_token.fetch_add(1, Ordering::SeqCst);
         let mut tokens = self.spawn_tokens.lock().unwrap_or_else(|e| e.into_inner());

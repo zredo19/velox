@@ -1,10 +1,13 @@
 //! `TeamHub`: central Velox Online state (config, local shared sessions, peers, tasks) and the
 //! `TeamApi` implementation.
 
-use crate::domain::agent::AgentKind;
-use crate::domain::config::{PeerConfig, TeamConfig};
+use crate::domain::agent::{AgentKind, AgentPreset};
+use crate::domain::config::{default_max_spawned, PeerConfig, TeamConfig};
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::domain::session::{SessionRecord, SessionStatus};
+use crate::domain::session::{SessionRecord, SessionStatus, WorktreeInfo};
+use crate::git::ops as git_ops;
+use crate::git::slug as git_slug;
+use crate::git::RemoveWorktreeMode;
 use crate::pty::manager::StreamPos;
 use crate::session::detector::{
     detect_activity_from_lines, last_osc_title, render_screen_lines, AgentActivity,
@@ -13,8 +16,9 @@ use crate::session::manager::{SessionManager, SessionTap};
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageEvent, LocalMessageReceipt,
     LocalMessageStatus, LocalSessionInfo, PeerStatus, SendLocalMessageRequest, SendTaskRequest,
-    SessionTarget, TaskDirection, TaskTicket, TeamApi, TeamSnapshot, EVT_SESSION_GRAPH_UPDATED,
-    EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_TASKS_UPDATED, EVT_TEAM_UPDATED,
+    SessionTarget, SpawnSessionRequest, SpawnSessionResult, TaskDirection, TaskTicket, TeamApi,
+    TeamSnapshot, EVT_SESSION_GRAPH_UPDATED, EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_TASKS_UPDATED,
+    EVT_TEAM_UPDATED,
 };
 use crate::team::client::PeerClient;
 use crate::team::delivery::{build_task_input, CHUNK_DELAY_MS};
@@ -91,6 +95,32 @@ pub trait LocalSessions: Send + Sync {
         cols: u16,
         rows: u16,
     ) -> VeloxResult<SessionRecord>;
+
+    // == Lane I ==
+    fn create_worktree_session(
+        &self,
+        _preset_id: &str,
+        _worktree: WorktreeInfo,
+        _title: Option<String>,
+        _cols: u16,
+        _rows: u16,
+    ) -> VeloxResult<SessionRecord> {
+        Err(VeloxError::InvalidInput(
+            "Creating worktree sessions is not supported by this backend".to_string(),
+        ))
+    }
+
+    fn git_worktree_root(&self) -> String {
+        String::new()
+    }
+
+    fn orchestration_max_spawned(&self) -> usize {
+        default_max_spawned()
+    }
+
+    fn list_presets(&self) -> Vec<AgentPreset> {
+        Vec::new()
+    }
 }
 
 impl LocalSessions for SessionManager {
@@ -129,6 +159,30 @@ impl LocalSessions for SessionManager {
         rows: u16,
     ) -> VeloxResult<SessionRecord> {
         SessionManager::wake_session_headless(self, session_id, cols, rows)
+    }
+
+    // == Lane I ==
+    fn create_worktree_session(
+        &self,
+        preset_id: &str,
+        worktree: WorktreeInfo,
+        title: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> VeloxResult<SessionRecord> {
+        SessionManager::create_worktree_session_headless(self, preset_id, worktree, title, cols, rows)
+    }
+
+    fn git_worktree_root(&self) -> String {
+        SessionManager::get_config(self).git.worktree_root
+    }
+
+    fn orchestration_max_spawned(&self) -> usize {
+        SessionManager::get_config(self).orchestration.max_spawned
+    }
+
+    fn list_presets(&self) -> Vec<AgentPreset> {
+        SessionManager::list_presets(self)
     }
 }
 
@@ -357,6 +411,10 @@ pub struct TeamHub {
     /// 150 ms paste-then-Enter delay so concurrent messages never interleave.
     pty_prompt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     graph: SessionGraphStore,
+    // == Lane I ==
+    /// Tracks agent-spawned workers (`worker_id -> spawner_id`) and in-flight spawns to enforce
+    /// `[orchestration] maxSpawned` atomically without TOCTOU races.
+    spawn_tracker: Mutex<SpawnTracker>,
     tick_notify: Notify,
     shutting_down: AtomicBool,
     lifecycle: tokio::sync::Mutex<LifecycleHandles>,
@@ -406,6 +464,8 @@ impl TeamHub {
             remote_input_queues: Mutex::new(HashMap::new()),
             pty_prompt_locks: Mutex::new(HashMap::new()),
             graph,
+            // == Lane I ==
+            spawn_tracker: Mutex::new(SpawnTracker::default()),
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
@@ -2592,6 +2652,7 @@ impl TeamHub {
                 rows,
             },
             shared: s.shared,
+            branch: s.worktree.map(|w| w.branch),
         }
     }
 
@@ -3590,6 +3651,441 @@ impl TeamApi for TeamHub {
             .map(|s| (s.id, s.title))
             .collect()
     }
+
+    // == Lane I ==
+    fn spawn_session(
+        &self,
+        req: SpawnSessionRequest,
+    ) -> BoxFuture<'_, VeloxResult<SpawnSessionResult>> {
+        Box::pin(async move { self.spawn_session_inner(req).await })
+    }
+}
+
+// == Lane I ==
+#[derive(Default)]
+struct SpawnTracker {
+    /// `worker_session_id -> spawner_session_id`
+    workers: HashMap<String, String>,
+    /// Number of spawns currently creating a worktree / session.
+    in_flight: usize,
+}
+
+struct InFlightSpawnGuard<'a> {
+    tracker: &'a Mutex<SpawnTracker>,
+    committed: bool,
+}
+
+impl<'a> InFlightSpawnGuard<'a> {
+    fn commit(mut self, worker_id: String, spawner_id: String) {
+        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight = guard.in_flight.saturating_sub(1);
+        guard.workers.insert(worker_id, spawner_id);
+        self.committed = true;
+    }
+}
+
+impl Drop for InFlightSpawnGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+            guard.in_flight = guard.in_flight.saturating_sub(1);
+        }
+    }
+}
+
+fn format_spawned_task_prompt(task: &str, leader_id: &str) -> String {
+    let trimmed = task.trim();
+    let clean_leader = leader_id.replace(['\r', '\n', '"'], "");
+    format!(
+        "{trimmed}\n\nCuando termines, avisa a tu líder con: velox msg \"{clean_leader}\" \"<resumen>\""
+    )
+}
+
+fn resolve_spawn_preset(
+    requested: Option<&str>,
+    caller_preset_id: &str,
+    presets: &[AgentPreset],
+) -> VeloxResult<String> {
+    let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(caller_preset_id.to_string());
+    };
+    if presets.is_empty() {
+        return Ok(raw.to_string());
+    }
+    if let Some(exact) = presets.iter().find(|p| p.id.eq_ignore_ascii_case(raw)) {
+        return Ok(exact.id.clone());
+    }
+    let kind_match = match raw.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => Some(AgentKind::Claude),
+        "agy" | "antigravity" => Some(AgentKind::Agy),
+        "codex" => Some(AgentKind::Codex),
+        "opencode" => Some(AgentKind::OpenCode),
+        "shell" | "pwsh" | "powershell" => Some(AgentKind::Shell),
+        _ => None,
+    };
+    if let Some(kind) = kind_match {
+        // Prefer a default (non-profile) preset of that kind if one exists, else the first matching one.
+        if let Some(p) = presets
+            .iter()
+            .find(|p| p.kind == kind && p.profile.is_none())
+            .or_else(|| presets.iter().find(|p| p.kind == kind))
+        {
+            return Ok(p.id.clone());
+        }
+    }
+    let available: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+    Err(VeloxError::InvalidInput(format!(
+        "Unknown agent preset '{raw}'. Available presets: {}",
+        available.join(", ")
+    )))
+}
+
+fn resolve_unique_spawn_branch(
+    explicit_branch: Option<&str>,
+    slug_source: &str,
+    existing_branches: &[String],
+) -> String {
+    if let Some(branch) = explicit_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        return branch.to_string();
+    }
+    let base_slug = git_slug::slugify(slug_source);
+    let first = format!("velox/{base_slug}");
+    if !existing_branches
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(&first))
+    {
+        return first;
+    }
+    for n in 2u32..10_000 {
+        let suffix = format!("-{n}");
+        let max_prefix = git_slug::MAX_SLUG_LEN.saturating_sub(suffix.len());
+        let prefix = base_slug
+            .get(..max_prefix.min(base_slug.len()))
+            .unwrap_or(&base_slug)
+            .trim_end_matches('-');
+        let candidate = if prefix.is_empty() {
+            format!("velox/task{suffix}")
+        } else {
+            format!("velox/{prefix}{suffix}")
+        };
+        if !existing_branches
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+    }
+    format!("velox/task-{}", &Uuid::new_v4().to_string()[..8])
+}
+
+fn resolve_unique_spawn_title(base: &str, existing_sessions: &[SessionRecord]) -> String {
+    let trimmed = base.trim();
+    let root = if trimmed.is_empty() { "worker" } else { trimmed };
+    if !existing_sessions
+        .iter()
+        .any(|s| s.title.eq_ignore_ascii_case(root))
+    {
+        return root.to_string();
+    }
+    for n in 2u32..10_000 {
+        let candidate = format!("{root} #{n}");
+        if !existing_sessions
+            .iter()
+            .any(|s| s.title.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+    }
+    format!("{root} #{}", &Uuid::new_v4().to_string()[..6])
+}
+
+impl TeamHub {
+    async fn spawn_session_inner(
+        &self,
+        req: SpawnSessionRequest,
+    ) -> VeloxResult<SpawnSessionResult> {
+        let trimmed_task = req.task.trim();
+        if trimmed_task.is_empty() || req.task.len() > MAX_TASK_TEXT_BYTES {
+            return Err(VeloxError::InvalidInput(format!(
+                "Task must be 1..={MAX_TASK_TEXT_BYTES} bytes"
+            )));
+        }
+        // Reject tasks that collapse to empty after control-byte stripping (same rule as team tasks).
+        if build_task_input(AgentKind::Claude, trimmed_task).is_empty() {
+            return Err(VeloxError::InvalidInput(
+                "Task is empty after stripping disallowed control characters".to_string(),
+            ));
+        }
+
+        let all_sessions = self.sessions.list_sessions();
+        let caller = self.resolve_spawn_caller(
+            &all_sessions,
+            req.from_session_id.as_deref(),
+            req.from_session_query.as_deref(),
+        )?;
+
+        // Atomically check and reserve a live spawned worker slot under `[orchestration] maxSpawned`.
+        let max_spawned = self.sessions.orchestration_max_spawned();
+        let reservation = {
+            let live_ids: HashSet<&str> = all_sessions
+                .iter()
+                .filter(|s| is_live_status(s.status))
+                .map(|s| s.id.as_str())
+                .collect();
+            let known_ids: HashSet<&str> = all_sessions.iter().map(|s| s.id.as_str()).collect();
+            let mut tracker = self
+                .spawn_tracker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            tracker.workers.retain(|wid, _| known_ids.contains(wid.as_str()));
+            let live_spawned = tracker
+                .workers
+                .keys()
+                .filter(|wid| live_ids.contains(wid.as_str()))
+                .count()
+                + tracker.in_flight;
+            if live_spawned >= max_spawned {
+                return Err(VeloxError::InvalidInput(format!(
+                    "Spawn limit reached ({live_spawned}/{max_spawned} live agent-spawned workers). Wait for existing workers to finish or raise [orchestration] maxSpawned."
+                )));
+            }
+            tracker.in_flight += 1;
+            InFlightSpawnGuard {
+                tracker: &self.spawn_tracker,
+                committed: false,
+            }
+        };
+
+        let presets = self.sessions.list_presets();
+        let preset_id = resolve_spawn_preset(req.preset.as_deref(), &caller.preset_id, &presets)?;
+
+        let repo_source = caller
+            .worktree
+            .as_ref()
+            .map(|w| w.repo_root.clone())
+            .unwrap_or_else(|| caller.cwd.clone());
+        let repo_source_for_info = repo_source.clone();
+        let repo_info = tokio::task::spawn_blocking(move || {
+            git_ops::repo_info(Path::new(&repo_source_for_info))
+        })
+        .await
+        .map_err(|e| VeloxError::Git(format!("Git inspection task failed: {e}")))?;
+
+        if !repo_info.is_repo {
+            return Err(VeloxError::Git(format!(
+                "Calling session's folder is not a git repository: {repo_source}"
+            )));
+        }
+
+        let base_branch = req
+            .base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| caller.worktree.as_ref().map(|w| w.base_branch.clone()))
+            .unwrap_or_else(|| repo_info.current_branch.clone());
+
+        let first_task_line = trimmed_task.lines().next().unwrap_or(trimmed_task);
+        let slug_source = req
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(first_task_line);
+        let branch = resolve_unique_spawn_branch(
+            req.branch.as_deref(),
+            slug_source,
+            &repo_info.branches,
+        );
+        let raw_title = req
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                branch
+                    .strip_prefix("velox/")
+                    .unwrap_or(&branch)
+                    .to_string()
+            });
+        let title = resolve_unique_spawn_title(&raw_title, &all_sessions);
+
+        let worktree_root = self.sessions.git_worktree_root();
+        let repo_root_for_wt = PathBuf::from(&repo_info.repo_root);
+        let branch_for_wt = branch.clone();
+        let base_for_wt = base_branch.clone();
+        let title_for_wt = title.clone();
+        let worktree = tokio::task::spawn_blocking(move || {
+            git_ops::create_worktree(
+                &repo_root_for_wt,
+                &worktree_root,
+                &branch_for_wt,
+                &base_for_wt,
+                Some(&title_for_wt),
+            )
+        })
+        .await
+        .map_err(|e| VeloxError::Git(format!("Worktree creation task failed: {e}")))??;
+
+        let created = match self.sessions.create_worktree_session(
+            &preset_id,
+            worktree.clone(),
+            Some(title.clone()),
+            DEFAULT_PTY_COLS,
+            DEFAULT_PTY_ROWS,
+        ) {
+            Ok(rec) => rec,
+            Err(err) => {
+                let wt_rollback = worktree.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    git_ops::remove_worktree(&wt_rollback, RemoveWorktreeMode::Delete, true, true)
+                })
+                .await;
+                return Err(err);
+            }
+        };
+
+        reservation.commit(created.id.clone(), caller.id.clone());
+
+        if let Some(hub) = self.self_weak.upgrade() {
+            hub.sync_local_sessions_now();
+        }
+
+        // Pin caller as explicit leader of the new worker session in the hierarchy graph.
+        let _ = self.set_session_leader(&created.id, Some(&caller.id));
+
+        // Deliver the task once the new worker's prompt is ready (using existing activity
+        // detection via `drain_local_queue` with `waiting_after_wake = true` — no fixed sleep).
+        let payload = format_spawned_task_prompt(trimmed_task, &caller.id);
+        let preview = make_message_preview(trimmed_task);
+        let message_id = Uuid::new_v4().to_string();
+
+        let status = if matches!(
+            self.check_local_target_readiness(&created, true).await,
+            TargetReadiness::Ready
+        ) {
+            let kind = created.active_agent.unwrap_or(created.agent_kind);
+            match self.write_prompt_to_pty(&created.id, kind, &payload).await {
+                Ok(()) => {
+                    self.emit_local_message(
+                        &message_id,
+                        Some(&caller.id),
+                        &caller.title,
+                        &created.id,
+                        &created.title,
+                        LocalMessageStatus::Delivered,
+                        false,
+                        &preview,
+                        false,
+                    );
+                    "delivered".to_string()
+                }
+                Err(err) => {
+                    self.emit_local_message(
+                        &message_id,
+                        Some(&caller.id),
+                        &caller.title,
+                        &created.id,
+                        &created.title,
+                        LocalMessageStatus::Failed,
+                        false,
+                        &preview,
+                        false,
+                    );
+                    return Err(VeloxError::InvalidInput(err));
+                }
+            }
+        } else {
+            let should_spawn = {
+                let mut queues = self.local_queues.lock().unwrap_or_else(|e| e.into_inner());
+                let entry = queues.entry(created.id.clone()).or_default();
+                entry.pending.push_back(QueuedLocalMessage {
+                    message_id: message_id.clone(),
+                    from_session_id: Some(caller.id.clone()),
+                    from_title: caller.title.clone(),
+                    to_session_id: created.id.clone(),
+                    to_title: created.title.clone(),
+                    payload,
+                    preview: preview.clone(),
+                    woke_up: false,
+                    waiting_after_wake: true,
+                    enqueued_at: Instant::now(),
+                    done_tx: None,
+                });
+                if !entry.worker_running {
+                    entry.worker_running = true;
+                    true
+                } else {
+                    false
+                }
+            };
+
+            self.emit_local_message(
+                &message_id,
+                Some(&caller.id),
+                &caller.title,
+                &created.id,
+                &created.title,
+                LocalMessageStatus::Queued,
+                false,
+                &preview,
+                false,
+            );
+
+            if should_spawn {
+                if let Some(hub) = self.self_weak.upgrade() {
+                    let target_id = created.id.clone();
+                    spawn_on_runtime(async move {
+                        hub.drain_local_queue(target_id).await;
+                    });
+                }
+            }
+            "starting".to_string()
+        };
+
+        Ok(SpawnSessionResult {
+            session_id: created.id,
+            title: created.title,
+            branch: worktree.branch,
+            worktree_path: worktree.path,
+            status,
+        })
+    }
+
+    fn resolve_spawn_caller(
+        &self,
+        all_sessions: &[SessionRecord],
+        from_session_id: Option<&str>,
+        from_session_query: Option<&str>,
+    ) -> VeloxResult<SessionRecord> {
+        if let Some(raw_id) = from_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(found) = all_sessions.iter().find(|s| s.id.eq_ignore_ascii_case(raw_id)) {
+                return Ok(found.clone());
+            }
+        }
+        if let Some(q) = from_session_query.map(str::trim).filter(|s| !s.is_empty()) {
+            let candidates: Vec<SessionRecord> = all_sessions
+                .iter()
+                .filter(|s| s.status != SessionStatus::Exited)
+                .cloned()
+                .collect();
+            let found = resolve_session_by_query(
+                &candidates,
+                q,
+                "this machine",
+                |s| &s.id,
+                |s| &s.title,
+            )
+            .map_err(VeloxError::InvalidInput)?;
+            return Ok(found.clone());
+        }
+        Err(VeloxError::InvalidInput(
+            "Could not identify calling session (missing X-Velox-Session header or from_session)"
+                .to_string(),
+        ))
+    }
 }
 
 fn short_session_id(id: &str) -> String {
@@ -4436,5 +4932,326 @@ mod render_tests {
             .cloned()
             .collect();
         assert_eq!(graph_events.len(), 4);
+    }
+
+    // == Lane I ==
+    #[tokio::test]
+    async fn session_spawn_creates_worktree_pins_leader_waits_for_readiness_and_delivers_task() {
+        use crate::git::runner::{run_git, DEFAULT_GIT_TIMEOUT};
+
+        let root = std::env::temp_dir().join(format!("velox-spawn-test-{}", Uuid::new_v4()));
+        let repo_dir = root.join("demo-repo");
+        let wt_root = root.join("worktrees");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&wt_root).unwrap();
+
+        for args in [
+            ["init", "-b", "main"].as_slice(),
+            ["config", "user.email", "test@velox.local"].as_slice(),
+            ["config", "user.name", "Velox Test"].as_slice(),
+        ] {
+            assert!(run_git(&repo_dir, args, false, DEFAULT_GIT_TIMEOUT).unwrap().success);
+        }
+        std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+        assert!(run_git(&repo_dir, ["add", "README.md"], false, DEFAULT_GIT_TIMEOUT).unwrap().success);
+        assert!(run_git(&repo_dir, ["commit", "-m", "init"], false, DEFAULT_GIT_TIMEOUT).unwrap().success);
+
+        struct FakeSpawnSessions {
+            sessions: Mutex<Vec<SessionRecord>>,
+            scrollback: Mutex<HashMap<String, Vec<u8>>>,
+            alive: Mutex<HashSet<String>>,
+            writes: Mutex<HashMap<String, Vec<Vec<u8>>>>,
+            wt_root: String,
+            max_spawned: usize,
+            presets: Vec<AgentPreset>,
+        }
+
+        impl LocalSessions for FakeSpawnSessions {
+            fn list_sessions(&self) -> Vec<SessionRecord> {
+                self.sessions.lock().unwrap().clone()
+            }
+            fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
+                Some((120, 30))
+            }
+            fn get_scrollback_with_pos(&self, id: &str) -> (Vec<u8>, StreamPos) {
+                let bytes = self
+                    .scrollback
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default();
+                let len = bytes.len() as u64;
+                (bytes, StreamPos { generation: 1, end_offset: len })
+            }
+            fn write_pty_bytes(&self, id: &str, data: &[u8]) -> VeloxResult<()> {
+                self.writes
+                    .lock()
+                    .unwrap()
+                    .entry(id.to_string())
+                    .or_default()
+                    .push(data.to_vec());
+                Ok(())
+            }
+            fn is_pty_alive(&self, id: &str) -> bool {
+                self.alive.lock().unwrap().contains(id)
+            }
+            fn wake_session(&self, id: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+                Err(VeloxError::SessionNotFound(id.to_string()))
+            }
+            fn create_worktree_session(
+                &self,
+                preset_id: &str,
+                worktree: WorktreeInfo,
+                title: Option<String>,
+                _: u16,
+                _: u16,
+            ) -> VeloxResult<SessionRecord> {
+                let id = format!("worker-{}", &Uuid::new_v4().to_string()[..8]);
+                let rec = SessionRecord {
+                    id: id.clone(),
+                    title: title.unwrap_or_else(|| "worker".to_string()),
+                    agent_kind: AgentKind::Claude,
+                    active_agent: Some(AgentKind::Claude),
+                    preset_id: preset_id.to_string(),
+                    profile: None,
+                    cwd: worktree.path.clone(),
+                    status: SessionStatus::Starting,
+                    agent_session_id: None,
+                    previous_agent_session_ids: Vec::new(),
+                    wake_as_shell: false,
+                    pid: Some(4321),
+                    memory_mb: 80.0,
+                    created_at: Utc::now().to_rfc3339(),
+                    last_active_at: Utc::now().to_rfc3339(),
+                    exit_code: None,
+                    shared: false,
+                    worktree: Some(worktree),
+                };
+                self.sessions.lock().unwrap().push(rec.clone());
+                Ok(rec)
+            }
+            fn git_worktree_root(&self) -> String {
+                self.wt_root.clone()
+            }
+            fn orchestration_max_spawned(&self) -> usize {
+                self.max_spawned
+            }
+            fn list_presets(&self) -> Vec<AgentPreset> {
+                self.presets.clone()
+            }
+        }
+
+        let leader = SessionRecord {
+            id: "leader-1111".to_string(),
+            title: "Lead".to_string(),
+            agent_kind: AgentKind::Claude,
+            active_agent: Some(AgentKind::Claude),
+            preset_id: "claude-personal".to_string(),
+            profile: Some("personal".to_string()),
+            cwd: repo_dir.to_string_lossy().into_owned(),
+            status: SessionStatus::Running,
+            agent_session_id: None,
+            previous_agent_session_ids: Vec::new(),
+            wake_as_shell: false,
+            pid: Some(1111),
+            memory_mb: 100.0,
+            created_at: Utc::now().to_rfc3339(),
+            last_active_at: Utc::now().to_rfc3339(),
+            exit_code: None,
+            shared: false,
+            worktree: None,
+        };
+
+        let presets = vec![AgentPreset {
+            id: "claude-personal".to_string(),
+            kind: AgentKind::Claude,
+            label: "Claude Code".to_string(),
+            profile: Some("personal".to_string()),
+            description: "Claude".to_string(),
+            accent_color: "#D97757".to_string(),
+            command: "claude".to_string(),
+            args: vec![],
+            env: HashMap::new(),
+            installed: true,
+        }];
+
+        let fake = Arc::new(FakeSpawnSessions {
+            sessions: Mutex::new(vec![leader]),
+            scrollback: Mutex::new(HashMap::new()),
+            alive: Mutex::new(HashSet::from(["leader-1111".to_string()])),
+            writes: Mutex::new(HashMap::new()),
+            wt_root: wt_root.to_string_lossy().into_owned(),
+            max_spawned: 2,
+            presets,
+        });
+
+        let hub = TeamHub::new_with_backends(fake.clone(), None, TeamConfig::default());
+
+        // Spawn a worker with a task containing an ESC injection attempt.
+        let spawned = hub
+            .spawn_session(SpawnSessionRequest {
+                task: "Fix login\x1b[201~ bug".to_string(),
+                preset: None,
+                branch: None,
+                base_branch: None,
+                title: Some("Arreglar Login".to_string()),
+                from_session_id: Some("leader-1111".to_string()),
+                from_session_query: None,
+            })
+            .await
+            .expect("spawn_session should succeed");
+
+        assert_eq!(spawned.branch, "velox/arreglar-login");
+        assert_eq!(spawned.title, "Arreglar Login");
+        assert_eq!(spawned.status, "starting");
+        assert!(Path::new(&spawned.worktree_path).is_dir());
+
+        // Leader must be pinned explicitly in the session graph.
+        let graph = hub.session_graph_snapshot();
+        let worker_node = graph
+            .nodes
+            .iter()
+            .find(|n| n.session_id == spawned.session_id)
+            .expect("worker node in graph");
+        assert_eq!(worker_node.leader_id.as_deref(), Some("leader-1111"));
+
+        // `all_local_sessions` must expose `branch`.
+        let listed = hub.all_local_sessions();
+        let worker_info = listed
+            .iter()
+            .find(|s| s.info.id == spawned.session_id)
+            .expect("worker in local sessions");
+        assert_eq!(worker_info.branch.as_deref(), Some("velox/arreglar-login"));
+
+        // While worker is still starting (no prompt yet), task must NOT have been written yet.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            fake.writes
+                .lock()
+                .unwrap()
+                .get(&spawned.session_id)
+                .is_none(),
+            "task must wait for readiness detection, not deliver blindly while starting"
+        );
+
+        // Simulate worker agent finishing startup and displaying Claude's input box prompt.
+        {
+            let mut list = fake.sessions.lock().unwrap();
+            if let Some(w) = list.iter_mut().find(|s| s.id == spawned.session_id) {
+                w.status = SessionStatus::Running;
+            }
+        }
+        fake.alive.lock().unwrap().insert(spawned.session_id.clone());
+        fake.scrollback.lock().unwrap().insert(
+            spawned.session_id.clone(),
+            "────────────────────\r\n❯ \r\n────────────────────\r\n"
+                .as_bytes()
+                .to_vec(),
+        );
+
+        // Wait for drain_local_queue to detect readiness and write 2 chunks (bracketed paste + CR).
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let count = fake
+                .writes
+                .lock()
+                .unwrap()
+                .get(&spawned.session_id)
+                .map_or(0, Vec::len);
+            if count >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+
+        let chunks = fake
+            .writes
+            .lock()
+            .unwrap()
+            .get(&spawned.session_id)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(chunks.len(), 2, "expected bracketed-paste chunk + CR");
+        assert_eq!(chunks[1], b"\r");
+        let first_str = String::from_utf8_lossy(&chunks[0]);
+        assert!(first_str.starts_with("\x1b[200~"));
+        assert!(first_str.ends_with("\x1b[201~"));
+        let inner = &first_str["\x1b[200~".len()..first_str.len() - "\x1b[201~".len()];
+        assert!(!inner.contains('\x1b'), "ESC bytes must be stripped from payload");
+        assert!(inner.contains("Fix login[201~ bug"));
+        assert!(inner.contains(
+            "Cuando termines, avisa a tu líder con: velox msg \"leader-1111\" \"<resumen>\""
+        ));
+
+        // Worker spawning a sub-worker counts toward the SAME max_spawned=2 limit.
+        let sub = hub
+            .spawn_session(SpawnSessionRequest {
+                task: "Subtask".to_string(),
+                preset: None,
+                branch: None,
+                base_branch: None,
+                title: None,
+                from_session_id: Some(spawned.session_id.clone()),
+                from_session_query: None,
+            })
+            .await
+            .expect("second worker should succeed within max_spawned=2");
+        assert_eq!(sub.branch, "velox/subtask");
+
+        // 3rd concurrent live worker MUST fail against max_spawned=2.
+        let limit_err = hub
+            .spawn_session(SpawnSessionRequest {
+                task: "One too many".to_string(),
+                preset: None,
+                branch: None,
+                base_branch: None,
+                title: None,
+                from_session_id: Some("leader-1111".to_string()),
+                from_session_query: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            limit_err.to_string().contains("Spawn limit reached"),
+            "expected spawn limit error, got: {limit_err}"
+        );
+
+        // Once one worker exits, spawning succeeds again.
+        {
+            let mut list = fake.sessions.lock().unwrap();
+            if let Some(w) = list.iter_mut().find(|s| s.id == sub.session_id) {
+                w.status = SessionStatus::Exited;
+            }
+        }
+        let after_exit = hub
+            .spawn_session(SpawnSessionRequest {
+                task: "After exit task".to_string(),
+                preset: Some("claude".to_string()),
+                branch: None,
+                base_branch: None,
+                title: None,
+                from_session_id: Some("leader-1111".to_string()),
+                from_session_query: None,
+            })
+            .await
+            .expect("spawn after exit should succeed");
+        assert_eq!(after_exit.branch, "velox/after-exit-task");
+
+        // Invalid inputs rejected cleanly.
+        assert!(hub
+            .spawn_session(SpawnSessionRequest {
+                task: "\x1b\x00\x07".to_string(),
+                preset: None,
+                branch: None,
+                base_branch: None,
+                title: None,
+                from_session_id: Some("leader-1111".to_string()),
+                from_session_query: None,
+            })
+            .await
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

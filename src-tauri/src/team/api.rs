@@ -42,6 +42,10 @@ pub struct LocalSessionInfo {
     #[serde(flatten)]
     pub info: RemoteSessionInfo,
     pub shared: bool,
+    // == Lane I ==
+    /// Git branch when this session runs in a Velox-managed worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// Everything the UI and the MCP tools need to know about Velox Online, in one value.
@@ -174,6 +178,31 @@ pub struct LocalMessageReceipt {
     pub status: LocalMessageStatus,
     pub woke_up: bool,
     pub detail: Option<String>,
+}
+
+// == Lane I ==
+/// Request to spawn a new worker session in an isolated git worktree with an initial task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnSessionRequest {
+    pub task: String,
+    pub preset: Option<String>,
+    pub branch: Option<String>,
+    pub base_branch: Option<String>,
+    pub title: Option<String>,
+    pub from_session_id: Option<String>,
+    pub from_session_query: Option<String>,
+}
+
+/// Result returned by `session_spawn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnSessionResult {
+    pub session_id: String,
+    pub title: String,
+    pub branch: String,
+    pub worktree_path: String,
+    pub status: String,
 }
 
 /// Resolves a session by query: exact ID -> exact title -> unique ID/title prefix (case-insensitive).
@@ -357,5 +386,19 @@ pub trait TeamApi: Send + Sync {
             .into_iter()
             .map(|s| (s.info.id, s.info.title))
             .collect()
+    }
+
+    // == Lane I ==
+    /// Spawns a new worker session in an isolated git worktree, marks the caller as its leader,
+    /// and delivers the task once the worker agent is ready for input.
+    fn spawn_session(
+        &self,
+        _req: SpawnSessionRequest,
+    ) -> BoxFuture<'_, VeloxResult<SpawnSessionResult>> {
+        Box::pin(async {
+            Err(crate::domain::error::VeloxError::InvalidInput(
+                "Session spawning is not supported by this backend".to_string(),
+            ))
+        })
     }
 }

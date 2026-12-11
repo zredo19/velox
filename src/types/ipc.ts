@@ -161,6 +161,7 @@ export interface VeloxConfig {
   team: TeamConfig;
   // == Lane I ==
   git?: GitConfig;
+  orchestration?: OrchestrationConfig;
 }
 
 // ---------------------------------------------------------------------------
@@ -286,6 +287,8 @@ export interface RemoteSessionInfo {
 
 export interface LocalSessionInfo extends RemoteSessionInfo {
   shared: boolean;
+  // == Lane I ==
+  branch?: string | null;
 }
 
 export interface PeerStatus {
@@ -454,6 +457,11 @@ export interface SessionGraphSnapshot {
 export interface GitConfig {
   /** Root folder for Velox-created worktrees. Empty = `%USERPROFILE%\.velox\worktrees`. */
   worktreeRoot: string;
+}
+
+export interface OrchestrationConfig {
+  /** Maximum live agent-spawned worker sessions allowed at once (default: 6). */
+  maxSpawned: number;
 }
 
 export interface GitRepoInfo {

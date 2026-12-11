@@ -4,7 +4,7 @@
 use crate::mcp::builtin::BuiltinMcp;
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageStatus, PeerStatus, SendLocalMessageRequest,
-    SendTaskRequest, SessionTarget, TeamApi, TeamSnapshot,
+    SendTaskRequest, SessionTarget, SpawnSessionRequest, TeamApi, TeamSnapshot,
 };
 use crate::team::graph::{LeaderSource, SessionGraphNode, SessionGraphSnapshot};
 use crate::team::protocol::{RemoteSessionInfo, TaskState, MAX_READ_LINES, MAX_TASK_TEXT_BYTES};
@@ -104,6 +104,8 @@ impl TeamMcp {
             "session_send" => self.tool_session_send(&args, caller_session_id).await,
             "session_graph" => self.tool_session_graph(),
             "session_set_leader" => self.tool_session_set_leader(&args, caller_session_id),
+            // == Lane I ==
+            "session_spawn" => self.tool_session_spawn(&args, caller_session_id).await,
             "team_list" => self.tool_list(),
             "team_send_task" => self.tool_send_task(&args, caller_session_id).await,
             "team_task_status" => self.tool_task_status(&args),
@@ -139,15 +141,20 @@ impl TeamMcp {
                 let is_self = caller_session_id
                     .is_some_and(|cid| cid.eq_ignore_ascii_case(&s.info.id));
                 let tag = if is_self { Some("current session") } else { None };
-                let leader_note = node_by_id
+                let mut extras: Vec<String> = Vec::new();
+                if let Some(ref branch) = s.branch {
+                    extras.push(format!("branch={branch}"));
+                }
+                if let Some(lid) = node_by_id
                     .get(s.info.id.as_str())
                     .and_then(|n| n.leader_id.as_deref())
-                    .map(|lid| {
-                        let ltitle = session_display_title(&titles, lid);
-                        let lshort = short_id(lid);
-                        format!("leader=\"{ltitle}\" ({lshort})")
-                    });
-                write_session_line_with_extra(&mut out, tag, &s.info, leader_note.as_deref());
+                {
+                    let ltitle = session_display_title(&titles, lid);
+                    let lshort = short_id(lid);
+                    extras.push(format!("leader=\"{ltitle}\" ({lshort})"));
+                }
+                let extra_str = (!extras.is_empty()).then(|| extras.join(", "));
+                write_session_line_with_extra(&mut out, tag, &s.info, extra_str.as_deref());
             }
         }
 
@@ -161,12 +168,14 @@ impl TeamMcp {
                 let leader_source = node.and_then(|n| n.leader_source);
                 json!({
                     "id": s.info.id,
+                    "sessionId": s.info.id,
                     "shortId": short_id(&s.info.id),
                     "title": s.info.title,
                     "agentKind": s.info.agent_kind,
                     "activeAgent": s.info.active_agent,
                     "status": s.info.status,
                     "folder": s.info.folder,
+                    "branch": s.branch,
                     "shared": s.shared,
                     "summary": s.info.summary,
                     "lastActiveAt": s.info.last_active_at,
@@ -414,6 +423,74 @@ impl TeamMcp {
                 })
             }
             Err(err) => tool_error(format!("Failed to send message: {err}")),
+        }
+    }
+
+    // == Lane I ==
+    async fn tool_session_spawn(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        caller_session_id: Option<&str>,
+    ) -> Value {
+        let task = match args.get("task").and_then(Value::as_str) {
+            Some(t) if !t.trim().is_empty() => t.to_string(),
+            Some(_) => return tool_error("task must not be empty or whitespace-only"),
+            None => return tool_error("Missing required string argument: task"),
+        };
+        if task.len() > MAX_TASK_TEXT_BYTES {
+            return tool_error(format!(
+                "task is {} bytes, which exceeds the maximum of {MAX_TASK_TEXT_BYTES} bytes",
+                task.len()
+            ));
+        }
+        let preset = match optional_string_arg(args, "preset") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let branch = match optional_string_arg(args, "branch") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let base_branch = match optional_string_arg(args, "baseBranch") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let title = match optional_string_arg(args, "title") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let from_session = match optional_string_arg(args, "from_session") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+
+        let req = SpawnSessionRequest {
+            task,
+            preset,
+            branch,
+            base_branch,
+            title,
+            from_session_id: caller_session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            from_session_query: from_session,
+        };
+
+        match self.api.spawn_session(req).await {
+            Ok(res) => {
+                let text = format!(
+                    "Spawned worker \"{}\" (sessionId={}, branch={}, status={}) at {}.",
+                    res.title, res.session_id, res.branch, res.status, res.worktree_path
+                );
+                let structured = serde_json::to_value(&res).unwrap_or(Value::Null);
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": structured,
+                    "isError": false
+                })
+            }
+            Err(err) => tool_error(format!("Failed to spawn worker session: {err}")),
         }
     }
 
@@ -1219,6 +1296,40 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["session"]
             }
+        },
+        {
+            "name": "session_spawn",
+            "description": "Spawn a new worker agent session in a dedicated git worktree of your repository, assign yourself as its leader, and deliver the task once the worker agent is ready.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "Task instructions to deliver to the new worker agent once ready (non-empty, max 16384 bytes)."
+                    },
+                    "preset": {
+                        "type": "string",
+                        "description": "Optional agent preset ID or kind (claude, agy, codex, opencode, shell). Defaults to the calling session's agent."
+                    },
+                    "branch": {
+                        "type": "string",
+                        "description": "Optional git branch name for the new worktree. Defaults to velox/<slug>."
+                    },
+                    "baseBranch": {
+                        "type": "string",
+                        "description": "Optional base git branch to create the worktree from. Defaults to the repository's current branch."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional tab title for the spawned worker session."
+                    },
+                    "from_session": {
+                        "type": "string",
+                        "description": "Optional fallback caller session ID or title when X-Velox-Session header is absent."
+                    }
+                },
+                "required": ["task"]
+            }
         }
     ])
 }
@@ -1229,7 +1340,10 @@ mod tests {
     use crate::domain::agent::AgentKind;
     use crate::domain::error::VeloxError;
     use crate::domain::session::SessionStatus;
-    use crate::team::api::{LocalMessageReceipt, LocalSessionInfo, TaskDirection, TaskTicket};
+    use crate::team::api::{
+        LocalMessageReceipt, LocalSessionInfo, SpawnSessionRequest, SpawnSessionResult,
+        TaskDirection, TaskTicket,
+    };
     use crate::team::graph::{GraphMessageStatus, SessionGraphStore};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -1241,6 +1355,7 @@ mod tests {
         tickets: Mutex<HashMap<String, TaskTicket>>,
         sent_requests: Mutex<Vec<SendTaskRequest>>,
         sent_local: Mutex<Vec<SendLocalMessageRequest>>,
+        spawn_requests: Mutex<Vec<SpawnSessionRequest>>,
         read_replies: Mutex<HashMap<ReadReplyKey, String>>,
         graph: SessionGraphStore,
     }
@@ -1362,10 +1477,12 @@ mod tests {
                         LocalSessionInfo {
                             info: local_a,
                             shared: true,
+                            branch: Some("velox/api".into()),
                         },
                         LocalSessionInfo {
                             info: local_b,
                             shared: false,
+                            branch: None,
                         },
                     ],
                     watchers: vec!["Benjamin".into()],
@@ -1374,6 +1491,7 @@ mod tests {
                 tickets: Mutex::new(tickets),
                 sent_requests: Mutex::new(Vec::new()),
                 sent_local: Mutex::new(Vec::new()),
+                spawn_requests: Mutex::new(Vec::new()),
                 read_replies: Mutex::new(read_replies),
                 graph: SessionGraphStore::in_memory(),
             }
@@ -1490,6 +1608,27 @@ mod tests {
         ) -> crate::domain::error::VeloxResult<SessionGraphSnapshot> {
             Ok(self.graph.reset_leader(session_id, &self.local_ids()))
         }
+
+        fn spawn_session(
+            &self,
+            req: SpawnSessionRequest,
+        ) -> BoxFuture<'_, crate::domain::error::VeloxResult<SpawnSessionResult>> {
+            let branch = req
+                .branch
+                .clone()
+                .unwrap_or_else(|| "velox/mock-task".to_string());
+            let title = req.title.clone().unwrap_or_else(|| "mock-task".to_string());
+            self.spawn_requests.lock().unwrap().push(req);
+            Box::pin(async move {
+                Ok(SpawnSessionResult {
+                    session_id: "worker-9999".to_string(),
+                    title,
+                    branch,
+                    worktree_path: r"C:\tmp\wt\mock-task".to_string(),
+                    status: "starting".to_string(),
+                })
+            })
+        }
     }
 
     fn make_mcp() -> (TeamMcp, Arc<FakeTeam>) {
@@ -1557,7 +1696,7 @@ mod tests {
             .await
             .expect("tools/list");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
 
         let names: Vec<&str> = tools
             .iter()
@@ -1573,7 +1712,8 @@ mod tests {
                 "session_list",
                 "session_send",
                 "session_graph",
-                "session_set_leader"
+                "session_set_leader",
+                "session_spawn"
             ]
         );
         for tool in tools {
@@ -2098,5 +2238,87 @@ mod tests {
             reset_auto["result"]["structuredContent"]["nodes"][1]["leaderSource"],
             "inferred"
         );
+    }
+
+    // == Lane I ==
+    #[tokio::test]
+    async fn session_list_exposes_session_id_and_branch_and_session_spawn_validates_and_returns_fields() {
+        let (mcp, fake) = make_mcp();
+
+        let list_resp = mcp
+            .handle_jsonrpc_with_session(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 50,
+                    "method": "tools/call",
+                    "params": { "name": "session_list", "arguments": {} }
+                }),
+                Some("local-1111-aaaa".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp["result"]["isError"], false);
+        let first = &list_resp["result"]["structuredContent"]["sessions"][0];
+        assert_eq!(first["sessionId"], "local-1111-aaaa");
+        assert_eq!(first["branch"], "velox/api");
+        assert!(list_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("branch=velox/api"));
+
+        // Oversized task rejected (> 16 KB)
+        let too_big = "x".repeat(MAX_TASK_TEXT_BYTES + 1);
+        let err_resp = mcp
+            .handle_jsonrpc_with_session(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 51,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "session_spawn",
+                        "arguments": { "task": too_big }
+                    }
+                }),
+                Some("local-1111-aaaa".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(err_resp["result"]["isError"], true);
+
+        // Valid spawn passes X-Velox-Session and returns required structured fields.
+        let ok_resp = mcp
+            .handle_jsonrpc_with_session(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 52,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "session_spawn",
+                        "arguments": {
+                            "task": "Add unit tests",
+                            "preset": "claude",
+                            "branch": "velox/tests",
+                            "baseBranch": "main",
+                            "title": "Tests"
+                        }
+                    }
+                }),
+                Some("local-1111-aaaa".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp["result"]["isError"], false);
+        let sc = &ok_resp["result"]["structuredContent"];
+        assert_eq!(sc["sessionId"], "worker-9999");
+        assert_eq!(sc["title"], "Tests");
+        assert_eq!(sc["branch"], "velox/tests");
+        assert_eq!(sc["worktreePath"], r"C:\tmp\wt\mock-task");
+        assert_eq!(sc["status"], "starting");
+
+        let recorded = fake.spawn_requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].from_session_id.as_deref(), Some("local-1111-aaaa"));
+        assert_eq!(recorded[0].preset.as_deref(), Some("claude"));
+        assert_eq!(recorded[0].base_branch.as_deref(), Some("main"));
     }
 }
