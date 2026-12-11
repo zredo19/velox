@@ -39,6 +39,17 @@ export interface SessionRecord {
   exitCode: number | null;
   /** Velox Online: teammates can watch this session (read-only) and send it task requests. */
   shared: boolean;
+  // == Lane I ==
+  /** Git worktree Velox created for this session (absent/null: plain folder). */
+  worktree?: WorktreeInfo | null;
+}
+
+// == Lane I ==
+export interface WorktreeInfo {
+  repoRoot: string;
+  path: string;
+  branch: string;
+  baseBranch: string;
 }
 
 /** `pty-output` event (wire format). `veloxApi.subscribePtyOutput` hands panes a decoded `PtyChunk`. */
@@ -148,6 +159,8 @@ export interface VeloxConfig {
   workspaces: WorkspaceConfig[];
   usage: UsageConfig;
   team: TeamConfig;
+  // == Lane I ==
+  git?: GitConfig;
 }
 
 // ---------------------------------------------------------------------------
@@ -433,4 +446,113 @@ export interface SessionGraphSnapshot {
   recent: SessionGraphMessage[];
   /** RFC 3339. */
   updatedAt: string;
+}
+
+// == Lane I ==
+// Git worktrees, Changes panel, review comments, merge & PR.
+
+export interface GitConfig {
+  /** Root folder for Velox-created worktrees. Empty = `%USERPROFILE%\.velox\worktrees`. */
+  worktreeRoot: string;
+}
+
+export interface GitRepoInfo {
+  isRepo: boolean;
+  repoRoot: string;
+  currentBranch: string;
+  branches: string[];
+  dirtyFiles: number;
+}
+
+export type GitFileStatus = "A" | "M" | "D" | "R";
+
+export interface GitFileChange {
+  path: string;
+  oldPath?: string;
+  status: GitFileStatus;
+  additions: number;
+  deletions: number;
+  untracked: boolean;
+  isBinary: boolean;
+}
+
+export interface GitChangesSnapshot {
+  isRepo: boolean;
+  repoRoot: string;
+  branch: string;
+  files: GitFileChange[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export type GitDiffLineKind = "context" | "add" | "delete" | "meta";
+
+export interface GitDiffLine {
+  kind: GitDiffLineKind;
+  oldLine: number | null;
+  newLine: number | null;
+  content: string;
+}
+
+export interface GitDiffHunk {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: GitDiffLine[];
+}
+
+export interface GitFileDiff {
+  path: string;
+  oldPath?: string;
+  isBinary: boolean;
+  truncated: boolean;
+  additions: number;
+  deletions: number;
+  hunks: GitDiffHunk[];
+}
+
+export interface GitCommitResult {
+  commitHash: string;
+  summary: string;
+  stdout: string;
+}
+
+export type RemoveWorktreeMode = "keep" | "delete";
+
+export interface RemoveWorktreeResult {
+  removedWorktree: boolean;
+  deletedBranch: boolean;
+  branchDeleteNote?: string;
+}
+
+export interface CreateWorktreeSessionRequest {
+  presetId: string;
+  repoPath: string;
+  branchName: string;
+  baseBranch: string;
+  title?: string;
+  cols: number;
+  rows: number;
+}
+
+export interface GitMergeResult {
+  merged: boolean;
+  branch: string;
+  baseBranch: string;
+  stdout: string;
+}
+
+export interface GitPrInfo {
+  hasGh: boolean;
+  hasGithubRemote: boolean;
+  remoteName?: string;
+  remoteUrl?: string;
+  currentBranch: string;
+}
+
+export interface GitPrResult {
+  url: string;
+  stdout: string;
 }

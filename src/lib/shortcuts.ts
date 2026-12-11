@@ -1,5 +1,5 @@
-// "f" (flow music) must be here too: otherwise xterm also sends Ctrl+F to the agent.
-const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "g", "tab"]);
+// "f" (flow music) and "d" (changes panel) must be here too: otherwise xterm sends them to the agent.
+const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "g", "d", "tab"]);
 const VELOX_CTRL_KEYS = new Set([
   "tab",
   "n",
@@ -27,6 +27,9 @@ export const FIND_IN_TERMINAL_SHORTCUT = "Ctrl+Alt+F";
 export const TOGGLE_SPLIT_SHORTCUT = "Ctrl+Shift+S";
 /** Toggle the interactive session graph view. */
 export const TOGGLE_GRAPH_SHORTCUT = "Ctrl+Shift+G";
+// == Lane I ==
+/** Toggle the right-hand Git Changes & review panel. */
+export const TOGGLE_CHANGES_SHORTCUT = "Ctrl+Shift+D";
 
 /**
  * Ctrl+Alt+F. Uses `key` (not `code`) so an AltGr layout where AltGr+F types a character

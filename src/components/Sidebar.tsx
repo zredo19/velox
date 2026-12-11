@@ -64,6 +64,8 @@ import {
   TeamSidebarSection,
   type SelectedRemoteTarget,
 } from "./team/TeamSidebarSection";
+// == Lane I ==
+import { WorktreeBranchChip } from "./changes/WorktreeBranchChip";
 
 const DRAG_THRESHOLD_PX = 5;
 const SLEEPING_CLICK_DELAY_MS = 220;
@@ -2333,6 +2335,7 @@ const SessionRow = memo(function SessionRow({
           {crossGroupLeader && leaderTitle && (
             <CrossGroupLeaderChip leaderTitle={leaderTitle} leaderSource={leaderSource} />
           )}
+          {session.worktree && <WorktreeBranchChip worktree={session.worktree} />}
         </div>
       </div>
 
