@@ -89,6 +89,10 @@ export function requestMobilePairing(): void {
   pendingPairing = true;
 }
 
+export function hasMobilePairingRequest(): boolean {
+  return pendingPairing;
+}
+
 export function takeMobilePairingRequest(): boolean {
   const pending = pendingPairing;
   pendingPairing = false;

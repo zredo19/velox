@@ -80,6 +80,8 @@ export interface TeamSettingsSectionProps {
   savedPeerNames?: string[];
   onTogglePeerFullControl?: (peerName: string, enabled: boolean) => Promise<void>;
   onChange: (next: TeamConfig) => void;
+  /** Omits top divider when rendered inside its own dedicated Settings tab. */
+  embedded?: boolean;
 }
 
 export function TeamSettingsSection({
@@ -89,6 +91,7 @@ export function TeamSettingsSection({
   savedPeerNames = [],
   onTogglePeerFullControl,
   onChange,
+  embedded = false,
 }: TeamSettingsSectionProps) {
   useT();
   const [showToken, setShowToken] = useState(false);
@@ -180,7 +183,7 @@ export function TeamSettingsSection({
   };
 
   return (
-    <section className="space-y-3.5 pt-4 border-t border-[var(--velox-border-subtle)]">
+    <section className={embedded ? "space-y-3.5" : "space-y-3.5 pt-4 border-t border-[var(--velox-border-subtle)]"}>
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
           {t("team.title")}
@@ -205,22 +208,34 @@ export function TeamSettingsSection({
         </div>
       )}
 
-      <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
+      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
         <div>
-          <div className="text-[12.5px] text-[var(--velox-ink)]">
+          <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">
             {t("team.enable")}
           </div>
-          <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
+          <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)]">
             {t("team.enable.hint")}
           </div>
         </div>
-        <input
-          type="checkbox"
-          checked={value.enabled}
-          onChange={(e) => onChange({ ...value, enabled: e.target.checked })}
-          className="w-4 h-4 accent-[var(--velox-accent)] cursor-pointer"
-        />
-      </label>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={value.enabled}
+          aria-label={t("team.enable")}
+          onClick={() => onChange({ ...value, enabled: !value.enabled })}
+          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-[var(--velox-dur-base)] cursor-pointer ${
+            value.enabled
+              ? "bg-[var(--velox-accent)] border-[var(--velox-accent)]"
+              : "bg-[var(--velox-elevated)] border-[var(--velox-border-strong)]"
+          }`}
+        >
+          <span
+            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-[var(--velox-dur-base)] ${
+              value.enabled ? "translate-x-[18px]" : "translate-x-[2px]"
+            }`}
+          />
+        </button>
+      </div>
 
       <div className="grid grid-cols-3 gap-2.5">
         <div>
@@ -339,24 +354,36 @@ export function TeamSettingsSection({
         )}
       </div>
 
-      <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
+      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
         <div>
-          <div className="text-[12.5px] text-[var(--velox-ink)]">
+          <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">
             {t("team.autoApprove")}
           </div>
-          <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
+          <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)]">
             {t("team.autoApprove.hint")}
           </div>
         </div>
-        <input
-          type="checkbox"
-          checked={value.autoApproveLocal}
-          onChange={(e) =>
-            onChange({ ...value, autoApproveLocal: e.target.checked })
+        <button
+          type="button"
+          role="switch"
+          aria-checked={value.autoApproveLocal}
+          aria-label={t("team.autoApprove")}
+          onClick={() =>
+            onChange({ ...value, autoApproveLocal: !value.autoApproveLocal })
           }
-          className="w-4 h-4 accent-[var(--velox-accent)] cursor-pointer"
-        />
-      </label>
+          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-[var(--velox-dur-base)] cursor-pointer ${
+            value.autoApproveLocal
+              ? "bg-[var(--velox-accent)] border-[var(--velox-accent)]"
+              : "bg-[var(--velox-elevated)] border-[var(--velox-border-strong)]"
+          }`}
+        >
+          <span
+            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-[var(--velox-dur-base)] ${
+              value.autoApproveLocal ? "translate-x-[18px]" : "translate-x-[2px]"
+            }`}
+          />
+        </button>
+      </div>
 
       {/* Peers editor */}
       <div className="space-y-2">

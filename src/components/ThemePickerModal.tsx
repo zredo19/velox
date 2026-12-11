@@ -144,6 +144,176 @@ function ThemeCard({
   );
 }
 
+export interface ThemeGalleryContentProps {
+  selected: ThemePreference;
+  colorMode: ColorMode;
+  animatedBackgrounds: boolean;
+  onSelectTheme: (pref: ThemePreference) => void;
+  onChangeColorMode: (mode: ColorMode) => void;
+  onToggleAnimated: () => void;
+  sceneIntensity: SceneIntensity;
+  onChangeSceneIntensity: (value: SceneIntensity) => void;
+  /** When true, renders color mode & animation controls inline at the top (for embedded Settings tab). */
+  showHeaderControls?: boolean;
+}
+
+export function ThemeGalleryContent({
+  selected,
+  colorMode,
+  animatedBackgrounds,
+  onSelectTheme,
+  onChangeColorMode,
+  onToggleAnimated,
+  sceneIntensity,
+  onChangeSceneIntensity,
+  showHeaderControls = false,
+}: ThemeGalleryContentProps) {
+  const t = useT();
+  const autoOpt = THEME_OPTIONS.find((opt) => opt.category === "auto");
+  const customOpts = THEME_OPTIONS.filter((opt) => opt.category === "custom");
+  const agentOpts = THEME_OPTIONS.filter((opt) => opt.category === "agent");
+
+  return (
+    <div className="space-y-5">
+      {showHeaderControls && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
+          <div
+            role="group"
+            aria-label={t("themes.colorMode")}
+            className={`h-7 p-0.5 rounded-[var(--velox-radius-md)] border border-[var(--velox-border)] inline-flex items-center ${
+              colorMode === "light" ? "bg-[var(--velox-surface)]" : "bg-[var(--velox-canvas)]"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeColorMode("dark")}
+              aria-pressed={colorMode === "dark"}
+              className={`h-full px-2.5 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] font-medium inline-flex items-center gap-1 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+                colorMode === "dark"
+                  ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
+                  : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
+              }`}
+            >
+              <Moon className="w-3 h-3" />
+              <span>{t("themes.dark")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeColorMode("light")}
+              aria-pressed={colorMode === "light"}
+              className={`h-full px-2.5 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] font-medium inline-flex items-center gap-1 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+                colorMode === "light"
+                  ? "bg-white text-[var(--velox-ink)] shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+                  : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
+              }`}
+            >
+              <Sun className="w-3 h-3" />
+              <span>{t("themes.light")}</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleAnimated}
+            className={`h-7 px-2.5 rounded-[var(--velox-radius-md)] border text-[length:var(--velox-text-xs)] font-medium inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+              animatedBackgrounds
+                ? "velox-accent-btn bg-[var(--velox-accent)]/15 border-[var(--velox-accent)]/35 text-[var(--velox-accent-soft)]"
+                : "bg-[var(--velox-canvas)] border-[var(--velox-border)] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
+            }`}
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>{animatedBackgrounds ? t("themes.animatedOn") : t("themes.animatedOff")}</span>
+          </button>
+        </div>
+      )}
+
+      {animatedBackgrounds && (
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink)]">
+              {t("themes.intensity.title")}
+            </div>
+            <p className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)]">
+              {t("themes.intensity.hint")}
+            </p>
+          </div>
+          <div
+            role="group"
+            aria-label={t("themes.intensity.title")}
+            className="h-7 p-0.5 shrink-0 rounded-[var(--velox-radius-md)] border border-[var(--velox-border)] bg-[var(--velox-canvas)] inline-flex items-center"
+          >
+            {SCENE_INTENSITY_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChangeSceneIntensity(opt.id)}
+                aria-pressed={sceneIntensity === opt.id}
+                className={`h-full px-2.5 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] font-medium transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+                  sceneIntensity === opt.id
+                    ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
+                    : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
+                }`}
+              >
+                {t(`themes.intensity.${opt.id}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {autoOpt && (
+        <section>
+          <h3 className="text-[length:var(--velox-text-xs)] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
+            {t("themes.section.dynamic")}
+          </h3>
+          <div className="grid grid-cols-1">
+            <ThemeCard
+              meta={autoOpt}
+              colorMode={colorMode}
+              active={selected === autoOpt.id}
+              onClick={() => onSelectTheme(autoOpt.id)}
+            />
+          </div>
+        </section>
+      )}
+
+      <section>
+        <h3 className="text-[length:var(--velox-text-xs)] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
+          {t("themes.section.custom")}
+        </h3>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          {customOpts.map((meta) => (
+            <ThemeCard
+              key={meta.id}
+              meta={meta}
+              colorMode={colorMode}
+              active={selected === meta.id}
+              onClick={() => onSelectTheme(meta.id)}
+            />
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h3 className="text-[length:var(--velox-text-xs)] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
+          {t("themes.section.agents")}
+        </h3>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {agentOpts.map((meta) => (
+            <ThemeCard
+              key={meta.id}
+              meta={meta}
+              colorMode={colorMode}
+              active={selected === meta.id}
+              onClick={() => onSelectTheme(meta.id)}
+            />
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export function ThemePickerModal({
   open,
   onClose,
@@ -173,10 +343,6 @@ export function ThemePickerModal({
   }, [open, onClose]);
 
   if (!open) return null;
-
-  const autoOpt = THEME_OPTIONS.find((t) => t.category === "auto");
-  const customOpts = THEME_OPTIONS.filter((t) => t.category === "custom");
-  const agentOpts = THEME_OPTIONS.filter((t) => t.category === "agent");
 
   return (
     <div
@@ -266,87 +432,17 @@ export function ThemePickerModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {animatedBackgrounds && (
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[12px] font-medium text-[var(--velox-ink)]">{t("themes.intensity.title")}</div>
-                <p className="text-[11px] text-[var(--velox-ink-soft)]">
-                  {t("themes.intensity.hint")}
-                </p>
-              </div>
-              <div
-                role="group"
-                aria-label={t("themes.intensity.title")}
-                className="h-7 p-0.5 shrink-0 rounded-lg border border-[var(--velox-border)] bg-[var(--velox-canvas)] inline-flex items-center"
-              >
-                {SCENE_INTENSITY_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChangeSceneIntensity(opt.id)}
-                    aria-pressed={sceneIntensity === opt.id}
-                    className={`h-full px-2.5 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
-                      sceneIntensity === opt.id
-                        ? "bg-[var(--velox-active)] text-[var(--velox-ink)] shadow-xs"
-                        : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
-                    }`}
-                  >
-                    {t(`themes.intensity.${opt.id}`)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {autoOpt && (
-            <section>
-              <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-                {t("themes.section.dynamic")}
-              </h3>
-              <div className="grid grid-cols-1">
-                <ThemeCard
-                  meta={autoOpt}
-                  colorMode={colorMode}
-                  active={selected === autoOpt.id}
-                  onClick={() => onSelectTheme(autoOpt.id)}
-                />
-              </div>
-            </section>
-          )}
-
-          <section>
-            <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-              {t("themes.section.custom")}
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {customOpts.map((meta) => (
-                <ThemeCard
-                  key={meta.id}
-                  meta={meta}
-                  colorMode={colorMode}
-                  active={selected === meta.id}
-                  onClick={() => onSelectTheme(meta.id)}
-                />
-              ))}
-            </div>
-          </section>
-
-          <section>
-            <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-              {t("themes.section.agents")}
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {agentOpts.map((meta) => (
-                <ThemeCard
-                  key={meta.id}
-                  meta={meta}
-                  colorMode={colorMode}
-                  active={selected === meta.id}
-                  onClick={() => onSelectTheme(meta.id)}
-                />
-              ))}
-            </div>
-          </section>
+        <div className="flex-1 overflow-y-auto p-5">
+          <ThemeGalleryContent
+            selected={selected}
+            colorMode={colorMode}
+            animatedBackgrounds={animatedBackgrounds}
+            onSelectTheme={onSelectTheme}
+            onChangeColorMode={onChangeColorMode}
+            onToggleAnimated={onToggleAnimated}
+            sceneIntensity={sceneIntensity}
+            onChangeSceneIntensity={onChangeSceneIntensity}
+          />
         </div>
       </div>
     </div>

@@ -45,6 +45,8 @@ import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
+import { openConnectorsPanel } from "./lib/connectors"; // == Lane K ==
+import type { SettingsSectionId } from "./components/SettingsModal"; // == Lane J ==
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
   AgentKind,
@@ -163,6 +165,7 @@ export function App() {
   } | null>(null);
   const [mcpDrawerOpen, setMcpDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("general");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [themesOpen, setThemesOpen] = useState(false);
@@ -594,7 +597,14 @@ export function App() {
 
   const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
   const handleToggleMcpDrawer = useCallback(() => setMcpDrawerOpen((v) => !v), []);
-  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenSettings = useCallback(() => {
+    setSettingsSection("general");
+    setSettingsOpen(true);
+  }, []);
+  const handleOpenMobileSettings = useCallback(() => {
+    setSettingsSection("mobile");
+    setSettingsOpen(true);
+  }, []);
   const handleOpenPalette = useCallback(() => setPaletteOpen(true), []);
   const handleOpenShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const handleOpenThemes = useCallback(() => setThemesOpen(true), []);
@@ -1096,6 +1106,10 @@ export function App() {
         onToggleMcpDrawer={handleToggleMcpDrawer}
         graphOpen={graphOpen}
         onToggleGraph={handleToggleGraph}
+        changesOpen={changesOpen}
+        onToggleChanges={handleToggleChanges}
+        onOpenConnectors={openConnectorsPanel}
+        onOpenMobileSettings={handleOpenMobileSettings}
         onOpenSettings={handleOpenSettings}
         team={team}
         tasks={tasks}
@@ -1345,6 +1359,12 @@ export function App() {
             onTogglePeerFullControl={handleTogglePeerFullControl}
             onToggleCompletionSound={handleSetCompletionSound}
             onSave={handleSaveConfig}
+            // == Lane J ==
+            sceneIntensity={sceneIntensity}
+            onChangeSceneIntensity={handleChangeSceneIntensity}
+            onOpenMcpDrawer={handleToggleMcpDrawer}
+            onOpenUsage={handleOpenUsage}
+            initialSection={settingsSection}
           />
         )}
 

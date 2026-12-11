@@ -94,13 +94,21 @@ export interface CommandPaletteProps {
   onZoomReset: () => void;
 }
 
-type PaletteSection = "sessions" | "launch" | "themes" | "actions";
+type PaletteSection =
+  | "sessions"
+  | "launch"
+  | "session"
+  | "views"
+  | "preferences"
+  | "themes";
 
 const SECTION_KEYS: Record<PaletteSection, MessageKey> = {
   sessions: "palette.section.sessions",
   launch: "palette.section.launch",
+  session: "palette.section.session",
+  views: "palette.section.views",
+  preferences: "palette.section.preferences",
   themes: "palette.section.themes",
-  actions: "palette.section.actions",
 };
 
 interface PaletteItem {
@@ -186,6 +194,7 @@ export function CommandPalette({
   const items = useMemo<PaletteItem[]>(() => {
     const out: PaletteItem[] = [];
 
+    // 1. Sessions
     for (const session of sessions) {
       const kind = session.activeAgent ?? session.agentKind;
       const isSleeping = session.status === "sleeping";
@@ -211,6 +220,18 @@ export function CommandPalette({
       });
     }
 
+    // 2. Launch agents
+    out.push({
+      id: "action:launcher",
+      section: "launch",
+      label: t("palette.action.launcher"),
+      subtitle: t("palette.action.launcher.sub"),
+      keywords: "new session launcher folder agent nueva sesion carpeta agente",
+      shortcut: "Ctrl+N",
+      icon: <Plus className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+      run: onOpenLauncher,
+    });
+
     for (const preset of presets) {
       out.push({
         id: `launch:${preset.id}`,
@@ -223,21 +244,11 @@ export function CommandPalette({
       });
     }
 
-    out.push({
-      id: "action:launcher",
-      section: "actions",
-      label: t("palette.action.launcher"),
-      subtitle: t("palette.action.launcher.sub"),
-      keywords: "new session launcher folder agent nueva sesion carpeta agente",
-      shortcut: "Ctrl+N",
-      icon: <Plus className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
-      run: onOpenLauncher,
-    });
-
+    // 3. Active session actions
     if (activeSession && activeSession.status !== "sleeping") {
       out.push({
         id: "action:sleep-active",
-        section: "actions",
+        section: "session",
         label: t("palette.action.sleepActive", { title: activeSession.title }),
         subtitle: t("palette.action.sleepActive.sub"),
         keywords: "sleep hibernate pause ram current session dormir hibernar",
@@ -245,9 +256,21 @@ export function CommandPalette({
         icon: <Moon className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onSleepActive,
       });
+      if (onFindInTerminal) {
+        out.push({
+          id: "action:find",
+          section: "session",
+          label: t("palette.action.find"),
+          subtitle: t("palette.action.find.sub"),
+          keywords: "find search buscar text output scrollback regex terminal",
+          shortcut: FIND_IN_TERMINAL_SHORTCUT,
+          icon: <TextSearch className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+          run: onFindInTerminal,
+        });
+      }
       out.push({
         id: "action:clear",
-        section: "actions",
+        section: "session",
         label: t("palette.action.clear"),
         subtitle: t("palette.action.clear.sub"),
         keywords: "clear reset terminal screen limpiar historial pantalla",
@@ -257,7 +280,7 @@ export function CommandPalette({
     } else if (activeSession && activeSession.status === "sleeping") {
       out.push({
         id: "action:wake-active",
-        section: "actions",
+        section: "session",
         label: t("palette.action.wakeActive", { title: activeSession.title }),
         subtitle: t("palette.action.wakeActive.sub"),
         keywords: "wake resume start sleeping session despertar retomar",
@@ -266,23 +289,21 @@ export function CommandPalette({
       });
     }
 
-    if (onFindInTerminal) {
-      out.push({
-        id: "action:find",
-        section: "actions",
-        label: t("palette.action.find"),
-        subtitle: t("palette.action.find.sub"),
-        keywords: "find search buscar text output scrollback regex terminal",
-        shortcut: FIND_IN_TERMINAL_SHORTCUT,
-        icon: <TextSearch className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
-        run: onFindInTerminal,
-      });
-    }
+    out.push({
+      id: "action:sleep-idle",
+      section: "session",
+      label: t("palette.action.sleepIdle"),
+      subtitle: t("palette.action.sleepIdle.sub"),
+      keywords: "sleep idle hibernate all tabs memory ram dormir hibernar inactivas",
+      icon: <Moon className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+      run: onSleepIdle,
+    });
 
+    // 4. Views & panels
     if (onToggleSplit) {
       out.push({
         id: "action:split",
-        section: "actions",
+        section: "views",
         label: splitShown ? t("palette.action.splitExit") : t("palette.action.splitEnter"),
         subtitle: splitShown
           ? t("palette.action.splitExit.sub")
@@ -297,7 +318,7 @@ export function CommandPalette({
     if (onToggleGraph) {
       out.push({
         id: "action:graph",
-        section: "actions",
+        section: "views",
         label: graphOpen ? t("palette.action.graphClose") : t("palette.action.graphOpen"),
         subtitle: t("palette.action.graph.sub"),
         keywords:
@@ -312,7 +333,7 @@ export function CommandPalette({
     if (onToggleChanges) {
       out.push({
         id: "action:changes",
-        section: "actions",
+        section: "views",
         label: changesOpen ? t("palette.action.changesClose") : t("palette.action.changesOpen"),
         subtitle: t("palette.action.changes.sub"),
         keywords:
@@ -325,17 +346,8 @@ export function CommandPalette({
 
     out.push(
       {
-        id: "action:sleep-idle",
-        section: "actions",
-        label: t("palette.action.sleepIdle"),
-        subtitle: t("palette.action.sleepIdle.sub"),
-        keywords: "sleep idle hibernate all tabs memory ram dormir hibernar inactivas",
-        icon: <Moon className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
-        run: onSleepIdle,
-      },
-      {
         id: "action:sidebar",
-        section: "actions",
+        section: "views",
         label: t("palette.action.sidebar"),
         subtitle: t("palette.action.sidebar.sub"),
         keywords: "sidebar panel toggle hide show barra lateral ocultar mostrar",
@@ -345,7 +357,7 @@ export function CommandPalette({
       },
       {
         id: "action:mcp",
-        section: "actions",
+        section: "views",
         label: t("palette.action.mcp"),
         subtitle: t("palette.action.mcp.sub"),
         keywords: "mcp gateway drawer backends memory panel memoria",
@@ -353,20 +365,98 @@ export function CommandPalette({
         icon: <Server className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onToggleMcpDrawer,
       },
+    );
+
+    if (onOpenUsage) {
+      out.push({
+        id: "action:usage",
+        section: "views",
+        label: t("usage.title"),
+        subtitle: t("palette.action.usage.sub"),
+        keywords: "usage uso limite limit plan cuota quota porcentaje percent claude codex agy meters medidores",
+        icon: <Gauge className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onOpenUsage,
+      });
+    }
+
+    if (onToggleMusic) {
+      out.push({
+        id: "action:music",
+        section: "views",
+        label: t("palette.action.music"),
+        subtitle: t("palette.action.music.sub"),
+        keywords: "music musica lofi lo-fi radio ambient lluvia rain play pause focus flow",
+        shortcut: "Ctrl+Shift+F",
+        icon: <Headphones className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onToggleMusic,
+      });
+    }
+
+    if (onToggleFocus) {
+      out.push({
+        id: "action:flow",
+        section: "views",
+        label: t("palette.action.flow"),
+        subtitle: t("palette.action.flow.sub"),
+        keywords: "flow focus pomodoro timer temporizador concentracion musica enfoque",
+        icon: <Timer className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onToggleFocus,
+      });
+    }
+
+    // == Lane I / K / L palette commands go here ==
+    out.push(
       // == Lane K ==
       {
         id: "action:connectors",
-        section: "actions",
+        section: "views",
         label: t("palette.action.connectors"),
         subtitle: t("palette.action.connectors.sub"),
         keywords: "connectors conectores integrations integraciones mcp github linear notion supabase sentry",
         shortcut: "Ctrl+Shift+K",
-        icon: <Plug className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        icon: <Plug className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: openConnectorsPanel,
+      },
+      // == Lane L ==
+      {
+        id: "action:pair-phone",
+        section: "views",
+        label: t("palette.action.pairPhone"),
+        subtitle: t("palette.action.pairPhone.sub"),
+        keywords: "phone mobile movil telefono celular qr tailscale pair emparejar",
+        icon: <Smartphone className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: () => {
+          requestMobilePairing();
+          onOpenSettings();
+        },
+      },
+    );
+
+    // 5. Preferences & appearance controls
+    out.push(
+      {
+        id: "action:settings",
+        section: "preferences",
+        label: t("palette.action.settings"),
+        subtitle: t("palette.action.settings.sub"),
+        keywords: "settings preferences config options ajustes configuracion",
+        shortcut: "Ctrl+,",
+        icon: <Settings className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onOpenSettings,
+      },
+      {
+        id: "action:shortcuts",
+        section: "preferences",
+        label: t("palette.action.shortcuts"),
+        subtitle: t("palette.action.shortcuts.sub"),
+        keywords: "shortcuts hotkeys keys help cheat sheet atajos teclado",
+        shortcut: "Ctrl+/",
+        icon: <Keyboard className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: onOpenShortcuts,
       },
       {
         id: "action:themes",
-        section: "actions",
+        section: "preferences",
         label: t("palette.action.themes"),
         subtitle: t("palette.action.themes.sub"),
         keywords: "theme palette wallpaper color appearance custom tema fondo galeria",
@@ -376,7 +466,7 @@ export function CommandPalette({
       },
       {
         id: "action:color-mode",
-        section: "actions",
+        section: "preferences",
         label: colorMode === "dark" ? t("titlebar.toLight.aria") : t("titlebar.toDark.aria"),
         subtitle: t("palette.action.colorMode.sub"),
         keywords: "light dark mode theme white claro oscuro appearance modo",
@@ -391,7 +481,7 @@ export function CommandPalette({
       },
       {
         id: "action:animated",
-        section: "actions",
+        section: "preferences",
         label: animatedBackgrounds
           ? t("palette.action.animatedDisable")
           : t("palette.action.animatedEnable"),
@@ -402,20 +492,20 @@ export function CommandPalette({
       },
       {
         id: "action:sound",
-        section: "actions",
+        section: "preferences",
         label: completionSound ? t("palette.action.soundMute") : t("palette.action.soundEnable"),
         subtitle: t("palette.action.sound.sub"),
         keywords: "sound audio mute chime notification silence volumen sonido silenciar",
         icon: completionSound ? (
           <VolumeX className="w-4 h-4 text-[var(--velox-ink-secondary)]" />
         ) : (
-          <Volume2 className="w-4 h-4 text-emerald-400" />
+          <Volume2 className="w-4 h-4 text-[var(--velox-success-text)]" />
         ),
         run: onToggleCompletionSound,
       },
       {
         id: "action:zoom-in",
-        section: "actions",
+        section: "preferences",
         label: t("palette.action.zoomIn"),
         keywords: "font size larger zoom in bigger fuente aumentar",
         shortcut: "Ctrl+=",
@@ -424,7 +514,7 @@ export function CommandPalette({
       },
       {
         id: "action:zoom-out",
-        section: "actions",
+        section: "preferences",
         label: t("palette.action.zoomOut"),
         keywords: "font size smaller zoom out fuente reducir",
         shortcut: "Ctrl+-",
@@ -433,7 +523,7 @@ export function CommandPalette({
       },
       {
         id: "action:zoom-reset",
-        section: "actions",
+        section: "preferences",
         label: t("palette.action.zoomReset"),
         keywords: "font size reset default 13 fuente restablecer",
         shortcut: "Ctrl+0",
@@ -441,30 +531,8 @@ export function CommandPalette({
         run: onZoomReset,
       },
       {
-        id: "action:settings",
-        section: "actions",
-        label: t("palette.action.settings"),
-        subtitle: t("palette.action.settings.sub"),
-        keywords: "settings preferences config options ajustes configuracion",
-        shortcut: "Ctrl+,",
-        icon: <Settings className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
-        run: onOpenSettings,
-      },
-      // Lane L: opens settings and starts pairing in the Mobile section.
-      { id: "action:pair-phone", section: "actions", label: t("palette.action.pairPhone"), subtitle: t("palette.action.pairPhone.sub"), keywords: "phone mobile movil telefono celular qr tailscale pair emparejar", icon: <Smartphone className="w-4 h-4 text-[var(--velox-ink-secondary)]" />, run: () => { requestMobilePairing(); onOpenSettings(); } },
-      {
-        id: "action:shortcuts",
-        section: "actions",
-        label: t("palette.action.shortcuts"),
-        subtitle: t("palette.action.shortcuts.sub"),
-        keywords: "shortcuts hotkeys keys help cheat sheet atajos teclado",
-        shortcut: "Ctrl+/",
-        icon: <Keyboard className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
-        run: onOpenShortcuts,
-      },
-      {
         id: "action:lang-en",
-        section: "actions",
+        section: "preferences",
         label: t("palette.action.langEn"),
         subtitle: t("palette.action.langEn.sub"),
         keywords: "language idioma english ingles locale",
@@ -474,7 +542,7 @@ export function CommandPalette({
       },
       {
         id: "action:lang-es",
-        section: "actions",
+        section: "preferences",
         label: t("palette.action.langEs"),
         subtitle: t("palette.action.langEs.sub"),
         keywords: "language idioma spanish espanol español locale",
@@ -483,41 +551,8 @@ export function CommandPalette({
         run: () => setLocalePreference("es"),
       },
     );
-    if (onOpenUsage) {
-      out.push({
-        id: "action:usage",
-        section: "actions",
-        label: t("usage.title"),
-        subtitle: t("palette.action.usage.sub"),
-        keywords: "usage uso limite limit plan cuota quota porcentaje percent claude codex agy meters medidores",
-        icon: <Gauge className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
-        run: onOpenUsage,
-      });
-    }
-    if (onToggleMusic) {
-      out.push({
-        id: "action:music",
-        section: "actions",
-        label: t("palette.action.music"),
-        subtitle: t("palette.action.music.sub"),
-        keywords: "music musica lofi lo-fi radio ambient lluvia rain play pause focus flow",
-        shortcut: "Ctrl+Shift+F",
-        icon: <Headphones className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
-        run: onToggleMusic,
-      });
-    }
-    if (onToggleFocus) {
-      out.push({
-        id: "action:flow",
-        section: "actions",
-        label: t("palette.action.flow"),
-        subtitle: t("palette.action.flow.sub"),
-        keywords: "flow focus pomodoro timer temporizador concentracion musica enfoque",
-        icon: <Timer className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
-        run: onToggleFocus,
-      });
-    }
 
+    // 6. Themes
     for (const meta of THEME_OPTIONS) {
       const swatches = colorMode === "light" ? meta.lightSwatches : meta.swatches;
       const label =
@@ -589,18 +624,19 @@ export function CommandPalette({
     onZoomReset,
   ]);
 
+  const trimmedQuery = query.trim();
+
   const filtered = useMemo(() => {
-    const q = query.trim();
-    if (!q) return items;
+    if (!trimmedQuery) return items;
     return items
       .map((item) => ({
         item,
-        score: Math.max(scoreMatch(q, item.label) * 2, scoreMatch(q, item.keywords)),
+        score: Math.max(scoreMatch(trimmedQuery, item.label) * 2, scoreMatch(trimmedQuery, item.keywords)),
       }))
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((entry) => entry.item);
-  }, [items, query]);
+  }, [items, trimmedQuery]);
 
   useEffect(() => {
     if (open) {
@@ -642,7 +678,6 @@ export function CommandPalette({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, filtered, selectedIndex, onClose]);
 
-  // Keep selected item scrolled into view
   useEffect(() => {
     if (!open) return;
     const activeEl = listRef.current?.querySelector<HTMLElement>(
@@ -657,13 +692,13 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-[var(--velox-backdrop)] backdrop-blur-[5px] p-4 animate-velox-fade-in"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[11vh] bg-[var(--velox-backdrop)] backdrop-blur-[5px] p-4 animate-velox-fade-in"
       {...backdropClose}
       role="dialog"
       aria-modal="true"
       aria-label={t("empty.palette")}
     >
-      <div className="w-full max-w-[540px] rounded-xl bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
+      <div className="w-full max-w-[560px] rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
         {/* Search input */}
         <div className="flex items-center gap-2.5 px-4 h-12 border-b border-[var(--velox-border)]">
           <Search className="w-4 h-4 text-[var(--velox-ink-muted)] shrink-0" />
@@ -676,27 +711,27 @@ export function CommandPalette({
               setSelectedIndex(0);
             }}
             placeholder={t("palette.placeholder")}
-            className="flex-1 bg-transparent text-[13.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] outline-none"
+            className="flex-1 bg-transparent text-[length:var(--velox-text-md)] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] outline-none focus-visible:outline-none"
           />
           <span className="velox-kbd">Esc</span>
         </div>
 
-        {/* Results */}
-        <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1.5">
+        {/* Grouped results */}
+        <div ref={listRef} className="max-h-[410px] overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-[12.5px] text-[var(--velox-ink-muted)]">
+            <div className="py-10 text-center text-[length:var(--velox-text-md)] text-[var(--velox-ink-muted)]">
               {t("palette.noMatches")}
             </div>
           ) : (
             filtered.map((item, idx) => {
-              const showHeader = !query.trim() && item.section !== lastSection;
+              const showHeader = !trimmedQuery && item.section !== lastSection;
               lastSection = item.section;
               const selected = idx === selectedIndex;
 
               return (
                 <div key={item.id}>
                   {showHeader && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
+                    <div className="px-2.5 pt-2.5 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
                       {t(SECTION_KEYS[item.section])}
                     </div>
                   )}
@@ -708,32 +743,37 @@ export function CommandPalette({
                       onClose();
                       item.run();
                     }}
-                    className={`w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                    className={`w-full px-2.5 py-2 rounded-[var(--velox-radius-md)] flex items-center gap-2.5 text-left transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
                       selected
                         ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
                         : "text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-hover)]"
                     }`}
                   >
-                    <div className="w-6 h-6 rounded-md bg-[var(--velox-canvas)] border border-[var(--velox-border-subtle)] flex items-center justify-center shrink-0">
+                    <div className="w-6 h-6 rounded-[var(--velox-radius-sm)] bg-[var(--velox-canvas)] border border-[var(--velox-border-subtle)] flex items-center justify-center shrink-0">
                       {item.icon}
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-[12.5px] font-medium text-[var(--velox-ink)] truncate">
+                        <span className="text-[length:var(--velox-text-md)] font-medium text-[var(--velox-ink)] truncate">
                           {item.label}
                         </span>
                         {item.badge && (
-                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[var(--velox-tint)] text-[var(--velox-ink-soft)] shrink-0">
+                          <span className="text-[10px] font-mono px-1.5 py-[1px] rounded-[var(--velox-radius-sm)] bg-[var(--velox-tint)] text-[var(--velox-ink-soft)] shrink-0">
                             {item.badge}
                           </span>
                         )}
                       </div>
                       {item.subtitle && (
-                        <div className="text-[11px] text-[var(--velox-ink-muted)] truncate">
+                        <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)] truncate">
                           {item.subtitle}
                         </div>
                       )}
                     </div>
+                    {trimmedQuery && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-tint-subtle)] text-[var(--velox-ink-muted)] shrink-0">
+                        {t(SECTION_KEYS[item.section])}
+                      </span>
+                    )}
                     {item.shortcut && <span className="velox-kbd shrink-0">{item.shortcut}</span>}
                   </button>
                 </div>
@@ -743,7 +783,7 @@ export function CommandPalette({
         </div>
 
         {/* Footer hints */}
-        <div className="px-3.5 py-2 border-t border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/55 flex items-center justify-between text-[11px] text-[var(--velox-ink-muted)]">
+        <div className="px-3.5 py-2 border-t border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/55 flex items-center justify-between text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <span className="velox-kbd">↑↓</span> {t("palette.footer.navigate")}

@@ -1,27 +1,15 @@
-import type { UsageAccount, UsageConfig, UsageDisplay, UsageWindow } from "../types/ipc";
+import type { UsageAccount, UsageConfig } from "../types/ipc";
 import { t } from "../i18n";
-
-/** The window a meter shows for the chosen display mode (falls back to the fullest one). */
-export function pickWindow(account: UsageAccount, display: UsageDisplay): UsageWindow | null {
-  if (account.windows.length === 0) return null;
-  const fullest = account.windows.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a));
-  if (display === "max") return fullest;
-  return account.windows.find((w) => w.scope === display) ?? fullest;
-}
-
-export type UsageLevel = "ok" | "warn" | "critical";
-
-export function usageLevel(percent: number, cfg: UsageConfig): UsageLevel {
-  if (percent >= cfg.criticalPercent) return "critical";
-  if (percent >= cfg.warnPercent) return "warn";
-  return "ok";
-}
-
-export const LEVEL_COLORS: Record<UsageLevel, string> = {
-  ok: "#22C55E",
-  warn: "#F59E0B",
-  critical: "#F43F5E",
-};
+export {
+  LEVEL_COLORS,
+  pickHighestUsageAccount,
+  pickWindow,
+  sortAccounts,
+  usageLevel,
+  visibleAccounts,
+  type HighestUsageEntry,
+  type UsageLevel,
+} from "./usageCore";
 
 export function formatPercent(percent: number): string {
   return `${Math.round(percent)}%`;
@@ -57,25 +45,6 @@ export function formatAgo(iso: string | null, now = Date.now()): string {
   const hours = Math.floor(mins / 60);
   if (hours < 48) return t("time.agoHours", { n: hours });
   return t("time.agoDays", { n: Math.floor(hours / 24) });
-}
-
-/** Accounts in the user's order (unlisted ones keep detection order, after the listed ones). */
-export function sortAccounts(accounts: UsageAccount[], cfg: UsageConfig): UsageAccount[] {
-  const rank = new Map(cfg.order.map((id, i) => [id, i]));
-  return accounts
-    .map((a, i) => ({ a, i }))
-    .sort((x, y) => {
-      const rx = rank.get(x.a.id) ?? cfg.order.length + x.i;
-      const ry = rank.get(y.a.id) ?? cfg.order.length + y.i;
-      return rx - ry;
-    })
-    .map(({ a }) => a);
-}
-
-/** Meters drawn in the title bar: accounts with numbers that the user did not hide. */
-export function visibleAccounts(accounts: UsageAccount[], cfg: UsageConfig): UsageAccount[] {
-  const hidden = new Set(cfg.hidden);
-  return sortAccounts(accounts, cfg).filter((a) => a.windows.length > 0 && !hidden.has(a.id));
 }
 
 /** Multi-line tooltip with every window of the account. */
