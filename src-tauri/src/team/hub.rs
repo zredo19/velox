@@ -4180,6 +4180,7 @@ mod render_tests {
                 last_active_at: Utc::now().to_rfc3339(),
                 exit_code: None,
                 shared: true,
+                worktree: None,
             },
             writes: Mutex::new(Vec::new()),
         });
@@ -4233,6 +4234,7 @@ mod render_tests {
                     last_active_at: Utc::now().to_rfc3339(),
                     exit_code: None,
                     shared: true,
+                    worktree: None,
                 }]
             }
             fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
@@ -4363,6 +4365,7 @@ mod render_tests {
             last_active_at: Utc::now().to_rfc3339(),
             exit_code: None,
             shared: false,
+            worktree: None,
         };
 
         let sessions = Arc::new(StaticSessions(vec![

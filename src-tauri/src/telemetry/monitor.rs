@@ -444,6 +444,7 @@ mod tests {
                 last_active_at: "2026-11-24T00:00:00Z".to_string(),
                 exit_code: None,
                 shared: false,
+                worktree: None,
             },
             SessionRecord {
                 id: "asleep".to_string(),
@@ -463,6 +464,7 @@ mod tests {
                 last_active_at: "2026-11-24T00:00:00Z".to_string(),
                 exit_code: None,
                 shared: false,
+                worktree: None,
             },
         ];
 
@@ -600,6 +602,7 @@ mod tests {
             last_active_at: "2026-01-01T00:00:00Z".to_string(),
             exit_code: None,
             shared: false,
+            worktree: None,
         };
 
         let sample = monitor.sample_with_agents(&[sleeping], 12.0);

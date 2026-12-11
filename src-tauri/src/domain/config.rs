@@ -84,6 +84,10 @@ pub struct VeloxConfig {
     /// Use Velox from the phone (`[mobile]` table). Must stay after plain values.
     #[serde(default)]
     pub mobile: MobileConfig,
+    // == Lane I ==
+    /// Git worktree settings (`[git]` table in config.toml).
+    #[serde(default)]
+    pub git: GitConfig,
 }
 
 /// One pinned project folder ("Workspace") in the sidebar.
@@ -337,6 +341,8 @@ impl Default for VeloxConfig {
             usage: UsageConfig::default(),
             team: TeamConfig::default(),
             mobile: MobileConfig::default(),
+            // == Lane I ==
+            git: GitConfig::default(),
         }
     }
 }
@@ -646,4 +652,32 @@ mod tests {
         assert_eq!(reloaded.team.peers, cfg.team.peers);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    // == Lane I ==
+    #[test]
+    fn git_config_defaults_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-git-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(legacy.git, GitConfig::default());
+
+        let mut cfg = VeloxConfig::default();
+        cfg.git.worktree_root = r"C:\worktrees".into();
+        cfg.save_to(&path).unwrap();
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(reloaded.git.worktree_root, r"C:\worktrees");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// == Lane I ==
+/// Git worktree settings (`[git]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitConfig {
+    /// Root folder for Velox-created git worktrees. Empty = `%USERPROFILE%\.velox\worktrees`.
+    #[serde(default)]
+    pub worktree_root: String,
 }

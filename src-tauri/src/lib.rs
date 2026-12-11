@@ -7,6 +7,8 @@ pub mod session;
 pub mod team;
 pub mod telemetry;
 pub mod usage;
+// == Lane I ==
+pub mod git;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -123,6 +125,18 @@ pub fn run() {
             commands::mobile::get_mobile_status,
             commands::mobile::start_mobile_pairing,
             commands::mobile::revoke_mobile_device,
+            // == Lane I ==
+            commands::git::git_repo_info,
+            commands::git::create_worktree_session,
+            commands::git::git_changes,
+            commands::git::git_file_diff,
+            commands::git::git_commit,
+            commands::git::git_worktree_removal_preview,
+            commands::git::remove_session_worktree,
+            commands::git::send_review_to_session,
+            commands::git::git_merge_into_base,
+            commands::git::git_pr_info,
+            commands::git::git_create_pr,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

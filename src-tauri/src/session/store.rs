@@ -335,6 +335,7 @@ mod tests {
             last_active_at: "2026-11-24T00:00:00Z".to_string(),
             exit_code: Some(0),
             shared: false,
+            worktree: None,
         }
     }
 

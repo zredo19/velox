@@ -7,6 +7,11 @@ import { normalizeWorkspacePath } from "../lib/workspaces";
 import type { AgentKind, AgentPreset, WorkspaceConfig } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
 import { useT } from "../i18n";
+// == Lane I ==
+import {
+  WorktreeLauncherSection,
+  type WorktreeLaunchConfig,
+} from "./changes/WorktreeLauncherSection";
 
 export interface AgentLauncherModalProps {
   open: boolean;
@@ -17,7 +22,12 @@ export interface AgentLauncherModalProps {
   defaultCwd: string;
   workspaceName?: string | null;
   initialKind?: AgentKind | null;
-  onLaunch: (presetId: string, cwd: string, title?: string) => void;
+  onLaunch: (
+    presetId: string,
+    cwd: string,
+    title?: string,
+    worktree?: { repoRoot: string; branchName: string; baseBranch: string },
+  ) => void;
 }
 
 const AGENT_ORDER: AgentKind[] = [
@@ -50,6 +60,8 @@ export function AgentLauncherModal({
   const [title, setTitle] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
+  // == Lane I ==
+  const [worktreeConfig, setWorktreeConfig] = useState<WorktreeLaunchConfig | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
   const t = useT();
@@ -72,6 +84,7 @@ export function AgentLauncherModal({
       setCwd(defaultCwd);
       setTitle("");
       setBrowseError(null);
+      setWorktreeConfig(null);
       // Move focus off xterm's hidden helper textarea so keys never leak into the terminal behind.
       requestAnimationFrame(() => dialogRef.current?.focus());
     }
@@ -94,15 +107,29 @@ export function AgentLauncherModal({
       const inTextInput =
         !isXtermHelper &&
         (e.target instanceof HTMLInputElement ||
-          e.target instanceof HTMLTextAreaElement);
+          e.target instanceof HTMLTextAreaElement ||
+          e.target instanceof HTMLSelectElement);
+
+      const triggerLaunch = (presetId: string) => {
+        if (worktreeConfig?.enabled) {
+          if (!worktreeConfig.valid) return;
+          onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined, {
+            repoRoot: worktreeConfig.repoRoot,
+            branchName: worktreeConfig.branchName,
+            baseBranch: worktreeConfig.baseBranch,
+          });
+        } else {
+          onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined);
+        }
+      };
 
       if (e.key === "Enter" && !e.shiftKey) {
-        if (e.target instanceof HTMLButtonElement) return;
+        if (e.target instanceof HTMLButtonElement || e.target instanceof HTMLSelectElement) return;
         const chosen = sortedPresets[selectedIndex];
         if (chosen) {
           e.preventDefault();
           e.stopPropagation();
-          onLaunch(chosen.id, cwd.trim() || defaultCwd, title.trim() || undefined);
+          triggerLaunch(chosen.id);
         }
         return;
       }
@@ -123,14 +150,14 @@ export function AgentLauncherModal({
         if (chosen) {
           e.preventDefault();
           e.stopPropagation();
-          onLaunch(chosen.id, cwd.trim() || defaultCwd, title.trim() || undefined);
+          triggerLaunch(chosen.id);
         }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, sortedPresets, selectedIndex, cwd, defaultCwd, title, onClose, onLaunch]);
+  }, [open, sortedPresets, selectedIndex, cwd, defaultCwd, title, worktreeConfig, onClose, onLaunch]);
 
   const handleBrowse = async () => {
     setBrowsing(true);
@@ -149,6 +176,19 @@ export function AgentLauncherModal({
   if (!open) return null;
 
   const activePreset = sortedPresets[selectedIndex];
+  const worktreeInvalid = Boolean(worktreeConfig?.enabled && !worktreeConfig.valid);
+  const submitLaunch = (presetId: string) => {
+    if (worktreeConfig?.enabled) {
+      if (!worktreeConfig.valid) return;
+      onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined, {
+        repoRoot: worktreeConfig.repoRoot,
+        branchName: worktreeConfig.branchName,
+        baseBranch: worktreeConfig.baseBranch,
+      });
+    } else {
+      onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined);
+    }
+  };
 
   return (
     <div
@@ -205,13 +245,7 @@ export function AgentLauncherModal({
                   key={preset.id}
                   type="button"
                   onMouseEnter={() => setSelectedIndex(index)}
-                  onClick={() =>
-                    onLaunch(
-                      preset.id,
-                      cwd.trim() || defaultCwd,
-                      title.trim() || undefined,
-                    )
-                  }
+                  onClick={() => submitLaunch(preset.id)}
                   style={{
                     borderColor: selected
                       ? preset.accentColor
@@ -370,6 +404,13 @@ export function AgentLauncherModal({
               className="w-full h-9 px-3 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] focus:border-[var(--velox-accent)]/60 text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none transition-colors"
             />
           </div>
+
+          {/* == Lane I == Optional isolated git worktree */}
+          <WorktreeLauncherSection
+            cwd={cwd.trim() || defaultCwd}
+            title={title}
+            onChange={setWorktreeConfig}
+          />
         </div>
 
         {/* Footer */}
@@ -383,14 +424,10 @@ export function AgentLauncherModal({
           </button>
           <button
             type="button"
-            disabled={!activePreset}
+            disabled={!activePreset || worktreeInvalid}
             onClick={() => {
               if (activePreset) {
-                onLaunch(
-                  activePreset.id,
-                  cwd.trim() || defaultCwd,
-                  title.trim() || undefined,
-                );
+                submitLaunch(activePreset.id);
               }
             }}
             style={

@@ -3,6 +3,7 @@ import {
   Columns2,
   Command,
   Eraser,
+  FileDiff,
   Gauge,
   Globe,
   Headphones,
@@ -42,6 +43,7 @@ import { requestMobilePairing } from "./mobile/mobileSettings"; // Lane L
 import { Smartphone } from "lucide-react"; // Lane L
 import {
   FIND_IN_TERMINAL_SHORTCUT,
+  TOGGLE_CHANGES_SHORTCUT,
   TOGGLE_GRAPH_SHORTCUT,
   TOGGLE_SPLIT_SHORTCUT,
 } from "../lib/shortcuts";
@@ -81,6 +83,9 @@ export interface CommandPaletteProps {
   onToggleSplit?: () => void;
   graphOpen?: boolean;
   onToggleGraph?: () => void;
+  // == Lane I ==
+  changesOpen?: boolean;
+  onToggleChanges?: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
@@ -159,6 +164,9 @@ export function CommandPalette({
   onToggleSplit,
   graphOpen = false,
   onToggleGraph,
+  // == Lane I ==
+  changesOpen = false,
+  onToggleChanges,
   onZoomIn,
   onZoomOut,
   onZoomReset,
@@ -294,6 +302,21 @@ export function CommandPalette({
         shortcut: TOGGLE_GRAPH_SHORTCUT,
         icon: <Network className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: onToggleGraph,
+      });
+    }
+
+    // == Lane I ==
+    if (onToggleChanges) {
+      out.push({
+        id: "action:changes",
+        section: "actions",
+        label: changesOpen ? t("palette.action.changesClose") : t("palette.action.changesOpen"),
+        subtitle: t("palette.action.changes.sub"),
+        keywords:
+          "changes cambios git diff review revision commit branch worktree pr merge",
+        shortcut: TOGGLE_CHANGES_SHORTCUT,
+        icon: <FileDiff className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: onToggleChanges,
       });
     }
 
@@ -545,6 +568,8 @@ export function CommandPalette({
     onToggleSplit,
     graphOpen,
     onToggleGraph,
+    changesOpen,
+    onToggleChanges,
     onZoomIn,
     onZoomOut,
     onZoomReset,

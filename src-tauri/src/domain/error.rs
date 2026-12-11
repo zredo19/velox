@@ -23,6 +23,10 @@ pub enum VeloxError {
 
     #[error("Serialization error: {0}")]
     Json(#[from] serde_json::Error),
+
+    // == Lane I ==
+    #[error("{0}")]
+    Git(String),
 }
 
 impl Serialize for VeloxError {
