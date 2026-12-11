@@ -116,6 +116,10 @@ pub fn run() {
             commands::connectors::disable_connector,
             commands::connectors::test_connector,
             commands::connectors::open_connector_link,
+            commands::connectors::add_custom_connector,
+            commands::connectors::remove_custom_connector,
+            commands::connectors::list_import_candidates,
+            commands::connectors::import_claude_mcp,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// One enable/disable at a time: each is a read-modify-write of several files.
-static CONNECTORS_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static CONNECTORS_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone)]
 pub struct ConnectorPaths {
@@ -87,7 +87,7 @@ pub fn load_registry(path: &Path) -> VeloxResult<ConnectorRegistry> {
     Ok(serde_json::from_str(&raw)?)
 }
 
-fn save_registry(path: &Path, registry: &ConnectorRegistry) -> VeloxResult<()> {
+pub(crate) fn save_registry(path: &Path, registry: &ConnectorRegistry) -> VeloxResult<()> {
     write_json_atomic(path, &serde_json::to_value(registry)?, true)
 }
 

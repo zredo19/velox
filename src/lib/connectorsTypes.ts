@@ -82,6 +82,31 @@ export interface DisableConnectorResult {
   overview: ConnectorsOverview;
 }
 
+export interface CustomEnvVar {
+  name: string;
+  secret: boolean;
+}
+
+/** The "custom connector" form: a local command, or a remote URL. */
+export interface CustomConnectorDef {
+  name: string;
+  description: string;
+  url: string | null;
+  command: string | null;
+  args: string[];
+  env: CustomEnvVar[];
+}
+
+/** An MCP server in a Claude Code config that can become a connector (no env values). */
+export interface ImportCandidate {
+  name: string;
+  configPath: string;
+  profile: string | null;
+  summary: string;
+  envNames: string[];
+  alreadyImported: boolean;
+}
+
 export interface ConnectorTestResult {
   toolCount: number;
   tools: string[];

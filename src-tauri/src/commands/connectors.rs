@@ -183,6 +183,64 @@ pub async fn test_connector(
     parse_tools(response)
 }
 
+/// Phase 2: adds a user-defined connector (disconnected). Returns its id.
+#[tauri::command]
+pub async fn add_custom_connector(
+    state: State<'_, AppState>,
+    def: crate::connectors::custom::CustomConnectorDef,
+) -> VeloxResult<String> {
+    let paths = connector_paths(&state)?;
+    tokio::task::spawn_blocking(move || crate::connectors::custom::add_custom(&paths, &def))
+        .await
+        .map_err(|e| VeloxError::Mcp(e.to_string()))?
+}
+
+/// Removes a custom connector that is not connected (and its saved secrets).
+#[tauri::command]
+pub async fn remove_custom_connector(
+    state: State<'_, AppState>,
+    id: String,
+) -> VeloxResult<ConnectorsOverview> {
+    let paths = connector_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        crate::connectors::custom::remove_custom(&paths, system_store(), &id)
+    })
+    .await
+    .map_err(|e| VeloxError::Mcp(e.to_string()))??;
+    overview(&state).await
+}
+
+/// MCP servers already in the Claude Code configs (names and commands, never env values).
+#[tauri::command]
+pub async fn list_import_candidates(
+    state: State<'_, AppState>,
+) -> VeloxResult<Vec<crate::connectors::custom::ImportCandidate>> {
+    let paths = connector_paths(&state)?;
+    tokio::task::spawn_blocking(move || crate::connectors::custom::import_candidates(&paths))
+        .await
+        .map_err(|e| VeloxError::Mcp(e.to_string()))?
+}
+
+/// Explicit user action: turn a Claude Code MCP entry into a connector. Returns its id.
+#[tauri::command]
+pub async fn import_claude_mcp(
+    state: State<'_, AppState>,
+    config_path: String,
+    name: String,
+) -> VeloxResult<String> {
+    let paths = connector_paths(&state)?;
+    tokio::task::spawn_blocking(move || {
+        crate::connectors::custom::import_from_claude(
+            &paths,
+            system_store(),
+            std::path::Path::new(&config_path),
+            &name,
+        )
+    })
+    .await
+    .map_err(|e| VeloxError::Mcp(e.to_string()))?
+}
+
 /// Opens a connector's documentation (`link` = "docs") or a field's "where do I get it?" page
 /// (`link` = field key) in the default browser. Only https URLs from the catalog are opened.
 #[tauri::command]

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  categoryChips,
+  commandLineOf,
+  inCategory,
+  isDarkColor,
+  splitArgs,
   connectedCount,
   defaultTargets,
   downloadsPackage,
@@ -102,6 +107,31 @@ test("command preview fills folders and never shows secrets", () => {
     previewCommand(c, { folder: "C:\\My Projects", token: "s3cret" }),
     'npx -y @modelcontextprotocol/server-filesystem "C:\\My Projects"',
   );
+});
+
+test("chips list only categories with connectors; 'all' keeps category order", () => {
+  const list = [
+    connector({ id: "a", category: "web" }),
+    connector({ id: "b", category: "code" }),
+    connector({ id: "c", category: "custom" }),
+  ];
+  assert.deepEqual(categoryChips(list), ["all", "code", "web", "custom"]);
+  assert.deepEqual(inCategory(list, "all").map((c) => c.id), ["b", "a", "c"]);
+  assert.deepEqual(inCategory(list, "web").map((c) => c.id), ["a"]);
+});
+
+test("near-black brand colors are detected (GitHub, Notion), others are not", () => {
+  assert.equal(isDarkColor("#181717"), true);
+  assert.equal(isDarkColor("#000000"), true);
+  assert.equal(isDarkColor("#5E6AD2"), false);
+  assert.equal(isDarkColor("#3FCF8E"), false);
+  assert.equal(isDarkColor("not a color"), false);
+});
+
+test("argument splitting and command line quoting", () => {
+  assert.deepEqual(splitArgs(`-y  "my pkg" 'a b' --flag=1`), ["-y", "my pkg", "a b", "--flag=1"]);
+  assert.deepEqual(splitArgs("   "), []);
+  assert.equal(commandLineOf("npx", ["-y", "my pkg"]), 'npx -y "my pkg"');
 });
 
 test("misc", () => {

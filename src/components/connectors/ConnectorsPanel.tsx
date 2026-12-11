@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Plug, Search, X } from "lucide-react";
+import { Download, Plug, Plus, Search, X } from "lucide-react";
 import { getLocale, t, useT, type MessageKey } from "../../i18n";
 import { veloxApi } from "../../lib/tauri";
 import { errorText, formatMemory } from "../../lib/sharedMcp";
 import { useBackdropClose } from "../../lib/useBackdropClose";
 import {
+  categoryChips,
   connectedCount,
   filterConnectors,
-  groupByCategory,
+  inCategory,
   localized,
 } from "../../lib/connectors";
 import type { ConnectorInfo, ConnectorsOverview } from "../../lib/connectorsTypes";
 import { ConnectorTile } from "./ConnectorTile";
 import { ConnectorDialog } from "./ConnectorDialog";
+import { CustomConnectorForm } from "./CustomConnectorForm";
+import { ImportFromClaude } from "./ImportFromClaude";
+import { secondaryButton } from "./styles";
 
 export function categoryLabel(category: string): string {
   const key = `connectors.category.${category}` as MessageKey;
@@ -61,7 +65,7 @@ function ConnectorCard({
       className="group text-left rounded-xl border border-[var(--velox-border-subtle)] bg-[var(--velox-elevated)] hover:border-[var(--velox-border-strong)] hover:bg-[var(--velox-hover)] transition-colors p-3 flex flex-col gap-2 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--velox-accent)]"
     >
       <div className="flex items-start gap-2.5">
-        <ConnectorTile icon={connector.icon} />
+        <ConnectorTile connector={connector} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-[var(--velox-ink)] truncate">
@@ -74,7 +78,11 @@ function ConnectorCard({
           </p>
         </div>
       </div>
-      <div className="text-[10.5px] text-[var(--velox-ink-faint)] truncate">{footer}</div>
+      <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--velox-ink-faint)] min-w-0">
+        <span className="uppercase tracking-wide shrink-0">{categoryLabel(connector.category)}</span>
+        <span aria-hidden="true">·</span>
+        <span className="truncate">{footer}</span>
+      </div>
     </button>
   );
 }
@@ -85,6 +93,8 @@ export function ConnectorsPanel({ onClose }: { onClose: () => void }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [chip, setChip] = useState("all");
+  const [view, setView] = useState<"grid" | "custom" | "import">("grid");
   const searchRef = useRef<HTMLInputElement | null>(null);
   const backdropClose = useBackdropClose(onClose);
 
@@ -109,16 +119,29 @@ export function ConnectorsPanel({ onClose }: { onClose: () => void }) {
       e.preventDefault();
       e.stopPropagation();
       if (selectedId) setSelectedId(null);
+      else if (view !== "grid") setView("grid");
       else onClose();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [selectedId, onClose]);
+  }, [selectedId, view, onClose]);
 
-  const groups = useMemo(() => {
+  // A new custom/imported connector opens straight in its connect dialog.
+  const openNew = useCallback(
+    async (id: string) => {
+      await refresh();
+      setView("grid");
+      setChip("all");
+      setSelectedId(id);
+    },
+    [refresh],
+  );
+
+  const chips = useMemo(() => (overview ? categoryChips(overview.connectors) : []), [overview]);
+  const shown = useMemo(() => {
     if (!overview) return [];
-    return groupByCategory(filterConnectors(overview.connectors, query, categoryLabel));
-  }, [overview, query]);
+    return inCategory(filterConnectors(overview.connectors, query, categoryLabel), chip);
+  }, [overview, query, chip]);
 
   const selected = overview?.connectors.find((c) => c.id === selectedId) ?? null;
   const connected = overview ? connectedCount(overview.connectors) : 0;
@@ -152,6 +175,15 @@ export function ConnectorsPanel({ onClose }: { onClose: () => void }) {
                 {t("connectors.subtitle")}
               </p>
             </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button type="button" onClick={() => setView("import")} className={secondaryButton}>
+                <Download className="w-3.5 h-3.5" />
+                {t("connectors.import.button")}
+              </button>
+              <button type="button" onClick={() => setView("custom")} className={secondaryButton}>
+                <Plus className="w-3.5 h-3.5" />
+                {t("connectors.custom.add")}
+              </button>
             <button
               type="button"
               onClick={onClose}
@@ -161,6 +193,7 @@ export function ConnectorsPanel({ onClose }: { onClose: () => void }) {
             >
               <X className="w-4 h-4" />
             </button>
+            </div>
           </div>
           <label className="flex items-center gap-2 h-8 px-2.5 rounded-lg border border-[var(--velox-border)] bg-[var(--velox-canvas)] focus-within:border-[var(--velox-accent)]">
             <Search className="w-3.5 h-3.5 text-[var(--velox-ink-faint)]" />
@@ -172,6 +205,29 @@ export function ConnectorsPanel({ onClose }: { onClose: () => void }) {
               className="flex-1 bg-transparent outline-none text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)]"
             />
           </label>
+          {chips.length > 2 && (
+            <div role="tablist" className="flex flex-wrap gap-1.5">
+              {chips.map((c) => {
+                const active = c === chip;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setChip(c)}
+                    className={`h-6 px-2.5 rounded-full border text-[11.5px] transition-colors cursor-pointer ${
+                      active
+                        ? "border-[var(--velox-accent)] bg-[var(--velox-tint)] text-[var(--velox-ink)]"
+                        : "border-[var(--velox-border-subtle)] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+                    }`}
+                  >
+                    {c === "all" ? t("connectors.category.all") : categoryLabel(c)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </header>
 
         <div className="flex-1 overflow-y-auto px-5 py-4">
@@ -188,31 +244,31 @@ export function ConnectorsPanel({ onClose }: { onClose: () => void }) {
               {t("connectors.noAgents")}
             </p>
           )}
-          {overview && groups.length === 0 && (
+          {overview && shown.length === 0 && (
             <p className="text-[12px] text-[var(--velox-ink-muted)]">
               {t("connectors.empty", { query })}
             </p>
           )}
-          {groups.map((group) => (
-            <section key={group.category} className="mb-5 last:mb-0">
-              <h3 className="mb-2 text-[11px] uppercase tracking-wide text-[var(--velox-ink-faint)]">
-                {categoryLabel(group.category)}
-              </h3>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-2.5">
-                {group.items.map((c) => (
-                  <ConnectorCard key={c.id} connector={c} onOpen={setSelectedId} />
-                ))}
-              </div>
-            </section>
-          ))}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+            {shown.map((c) => (
+              <ConnectorCard key={c.id} connector={c} onOpen={setSelectedId} />
+            ))}
+          </div>
         </div>
 
+        {view === "custom" && !selected && (
+          <CustomConnectorForm onClose={() => setView("grid")} onCreated={(id) => void openNew(id)} />
+        )}
+        {view === "import" && !selected && (
+          <ImportFromClaude onClose={() => setView("grid")} onImported={(id) => void openNew(id)} />
+        )}
         {selected && overview && (
           <ConnectorDialog
             connector={selected}
             targets={overview.targets}
             onClose={() => setSelectedId(null)}
             onOverview={setOverview}
+            onRemoved={() => setSelectedId(null)}
           />
         )}
       </section>

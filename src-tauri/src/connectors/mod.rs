@@ -2,6 +2,7 @@
 //! Velox gateway and are registered in every chosen agent and account.
 
 pub mod catalog;
+pub mod custom;
 pub mod manager;
 pub mod secrets;
 pub mod targets;

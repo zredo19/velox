@@ -28,8 +28,9 @@ import type {
   ConnectorsOverview,
 } from "../../lib/connectorsTypes";
 import { ConnectorTile } from "./ConnectorTile";
+import { inputClass, primaryButton, secondaryButton } from "./styles";
 
-type Busy = null | "test" | "connect" | "disconnect";
+type Busy = null | "test" | "connect" | "disconnect" | "remove";
 type Notice = { tone: "ok" | "error" | "info"; lines: string[] };
 
 export function targetLabel(target: ConnectorTarget): string {
@@ -58,23 +59,18 @@ function connectedMessage(agents: number, tools: number | null): string {
     : t("connectors.result.connectedToolsMany", { tools, count: agents });
 }
 
-const inputClass =
-  "w-full h-8 px-2.5 rounded-lg border border-[var(--velox-border)] bg-[var(--velox-canvas)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]";
-const secondaryButton =
-  "h-8 px-3 rounded-lg border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5";
-const primaryButton =
-  "h-8 px-3.5 rounded-lg bg-[var(--velox-accent)] text-white text-[12px] font-medium hover:brightness-110 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5";
-
 export function ConnectorDialog({
   connector,
   targets,
   onClose,
   onOverview,
+  onRemoved,
 }: {
   connector: ConnectorInfo;
   targets: ConnectorTarget[];
   onClose: () => void;
   onOverview: (next: ConnectorsOverview) => void;
+  onRemoved: () => void;
 }) {
   useT();
   const locale = getLocale();
@@ -178,6 +174,12 @@ export function ConnectorDialog({
       });
     });
 
+  const remove = () =>
+    run("remove", async () => {
+      onOverview(await veloxApi.removeCustomConnector(connector.id));
+      onRemoved();
+    });
+
   const pickFolder = async (key: string) => {
     const picked = await veloxApi.pickDirectory(values[key] || undefined);
     if (picked) setValue(key, picked);
@@ -196,7 +198,7 @@ export function ConnectorDialog({
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <ConnectorTile icon={connector.icon} size={40} />
+        <ConnectorTile connector={connector} size={40} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h3 className="text-[15px] font-medium text-[var(--velox-ink)]">{connector.name}</h3>
@@ -394,6 +396,17 @@ export function ConnectorDialog({
               </label>
             )}
           </>
+        )}
+        {!connected && connector.custom && (
+          <button
+            type="button"
+            onClick={() => void remove()}
+            disabled={busy !== null}
+            className={` hover:text-[var(--velox-danger-text)]`}
+          >
+            {busy === "remove" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {t("connectors.custom.remove")}
+          </button>
         )}
         <div className="flex-1" />
         {missing.length > 0 && (

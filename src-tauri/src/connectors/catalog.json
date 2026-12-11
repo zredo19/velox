@@ -8,7 +8,7 @@
         "en": "Repositories, issues, pull requests and Actions through GitHub's official remote MCP server.",
         "es": "Repositorios, issues, pull requests y Actions con el servidor MCP remoto oficial de GitHub."
       },
-      "icon": { "letter": "GH", "color": "#24292f" },
+      "icon": { "letter": "GH", "color": "#181717" },
       "docsUrl": "https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server",
       "auth": "token",
       "command": "npx",
@@ -33,7 +33,7 @@
         "en": "Issues, projects and cycles from Linear. You sign in with your browser the first time.",
         "es": "Issues, proyectos y ciclos de Linear. La primera vez inicias sesión en el navegador."
       },
-      "icon": { "letter": "Li", "color": "#5e6ad2" },
+      "icon": { "letter": "Li", "color": "#5E6AD2" },
       "docsUrl": "https://linear.app/docs/mcp",
       "auth": "oauth",
       "command": "npx",
@@ -49,7 +49,7 @@
         "en": "Search, read and edit your Notion pages and databases. You sign in with your browser the first time.",
         "es": "Busca, lee y edita tus páginas y bases de datos de Notion. La primera vez inicias sesión en el navegador."
       },
-      "icon": { "letter": "N", "color": "#37352f" },
+      "icon": { "letter": "N", "color": "#000000" },
       "docsUrl": "https://developers.notion.com/docs/get-started-with-mcp",
       "auth": "oauth",
       "command": "npx",
@@ -65,7 +65,7 @@
         "en": "Projects, tables, migrations and logs of your Supabase account. You sign in with your browser the first time.",
         "es": "Proyectos, tablas, migraciones y logs de tu cuenta de Supabase. La primera vez inicias sesión en el navegador."
       },
-      "icon": { "letter": "Sb", "color": "#3ecf8e" },
+      "icon": { "letter": "Sb", "color": "#3FCF8E" },
       "docsUrl": "https://supabase.com/docs/guides/ai-tools/mcp",
       "auth": "oauth",
       "command": "npx",
@@ -113,7 +113,7 @@
         "en": "Up-to-date, version-specific documentation for the libraries in your code.",
         "es": "Documentación actualizada y por versión de las librerías que usa tu código."
       },
-      "icon": { "letter": "C7", "color": "#059669" },
+      "icon": { "letter": "C7", "color": "#00E9A3" },
       "docsUrl": "https://github.com/upstash/context7",
       "auth": "token",
       "command": "npx",
@@ -154,7 +154,7 @@
         "en": "Read-only SQL, schema and query health for a PostgreSQL database (Postgres MCP Pro). Needs uv (uvx).",
         "es": "SQL de solo lectura, esquema y salud de consultas de una base PostgreSQL (Postgres MCP Pro). Necesita uv (uvx)."
       },
-      "icon": { "letter": "Pg", "color": "#336791" },
+      "icon": { "letter": "Pg", "color": "#4169E1" },
       "docsUrl": "https://github.com/crystaldba/postgres-mcp",
       "auth": "token",
       "command": "uvx",

@@ -102,10 +102,51 @@ export function previewCommand(connector: ConnectorInfo, values: Record<string, 
   return line;
 }
 
+/** Mirrors the backend's `display_command`: args joined, quoted when they contain spaces. */
+export function commandLineOf(
+  command: string,
+  args: readonly string[],
+  _fields: readonly { key: string }[] = [],
+): string {
+  return [command, ...args].map((part) => (part.includes(" ") ? `"${part}"` : part)).join(" ");
+}
+
+/** Splits an arguments line like a shell would for simple quoting: `-y "my pkg" x`. */
+export function splitArgs(line: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  for (let m = re.exec(line); m; m = re.exec(line)) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
 /** Whether installing pulls a package from the internet the first time. */
 export function downloadsPackage(connector: Pick<ConnectorInfo, "command">): boolean {
   const program = connector.command.split(/[\\/]/).pop()?.toLowerCase().replace(/\.(cmd|exe)$/, "");
   return program === "npx" || program === "uvx";
+}
+
+/** Relative luminance below ~0.08 (near black): such brand colors vanish on dark themes. */
+export function isDarkColor(hex: string): boolean {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = Number.parseInt(m[1], 16);
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const l = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  return l < 0.08;
+}
+
+/** Chips above the grid: "all" plus the categories that have connectors, in order. */
+export function categoryChips(list: readonly ConnectorInfo[]): string[] {
+  return ["all", ...groupByCategory(list).map((g) => g.category)];
+}
+
+/** Connectors of one chip ("all" keeps everything), in category order then catalog order. */
+export function inCategory(list: readonly ConnectorInfo[], chip: string): ConnectorInfo[] {
+  const ordered = groupByCategory(list).flatMap((g) => g.items);
+  return chip === "all" ? ordered : ordered.filter((c) => c.category === chip);
 }
 
 /** Counts for the panel header. */
