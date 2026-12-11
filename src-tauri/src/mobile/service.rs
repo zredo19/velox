@@ -8,7 +8,6 @@ use crate::mobile::backend::MobileBackend;
 use crate::mobile::devices::{DeviceInfo, DeviceStore, PairError, Pairing};
 use crate::mobile::mirror::MobileMirror;
 use crate::mobile::protocol::{MobileSession, ServerMsg};
-use crate::mobile::serve::{SystemTailscale, TailscaleCli};
 use crate::mobile::server::{spawn_server, AssetSource};
 use crate::team::hub::LocalSessions;
 use chrono::Utc;
@@ -34,8 +33,11 @@ pub struct MobileStatus {
     /// `http://<ip>:<port>/mobile` once listening.
     pub url: Option<String>,
     pub listen_addr: Option<String>,
-    pub tailscale_ip: Option<String>,
-    /// e.g. "Tailscale not detected".
+    /// The PC's LAN address the server listens on (when bound to one).
+    pub lan_ip: Option<String>,
+    /// State of the remote (iroh) endpoint.
+    pub remote: RemoteStatus,
+    /// e.g. "No local network detected".
     pub error: Option<String>,
     pub machine_name: String,
     /// False when the build has no `mobile.html` (dev build without assets).
@@ -43,6 +45,28 @@ pub struct MobileStatus {
     pub devices: Vec<DeviceInfo>,
     /// Ids of the devices connected right now.
     pub connected_device_ids: Vec<String>,
+}
+
+/// State of the remote (iroh) endpoint, shown in the desktop settings.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteStatus {
+    /// "off" | "starting" | "online" | "error".
+    pub state: &'static str,
+    pub endpoint_id: Option<String>,
+    pub home_relay: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for RemoteStatus {
+    fn default() -> Self {
+        Self {
+            state: "off",
+            endpoint_id: None,
+            home_relay: None,
+            error: None,
+        }
+    }
 }
 
 /// Reply of `start_mobile_pairing`.
@@ -59,12 +83,9 @@ pub struct PairingInfo {
 #[derive(Default)]
 struct Runtime {
     listen_addr: Option<SocketAddr>,
-    /// `https://machine.tailnet.ts.net[:port]` while Tailscale Serve publishes the server.
-    public_base: Option<String>,
-    /// HTTPS port Velox turned on with `tailscale serve` (turned off on restart/disable).
-    serve_port_active: Option<u16>,
     error: Option<String>,
-    tailscale_ip: Option<Ipv4Addr>,
+    lan_ip: Option<Ipv4Addr>,
+    remote: RemoteStatus,
 }
 
 struct Conn {
@@ -97,7 +118,6 @@ pub struct MobileService {
     watcher_running: AtomicBool,
     nudge: Notify,
     listener: RwLock<Option<StatusListener>>,
-    tailscale: RwLock<Arc<dyn TailscaleCli>>,
     last_status: Mutex<Option<MobileStatus>>,
     shutting_down: AtomicBool,
 }
@@ -154,7 +174,6 @@ impl MobileService {
             watcher_running: AtomicBool::new(false),
             nudge: Notify::new(),
             listener: RwLock::new(None),
-            tailscale: RwLock::new(Arc::new(SystemTailscale)),
             last_status: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
         })
@@ -212,7 +231,6 @@ impl MobileService {
         }
         self.close_all_connections();
         self.pairing.cancel();
-        self.turn_off_serve().await;
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
@@ -253,72 +271,20 @@ impl MobileService {
         &self,
         listen_addr: Option<SocketAddr>,
         error: Option<String>,
-        tailscale_ip: Option<Ipv4Addr>,
+        lan_ip: Option<Ipv4Addr>,
     ) {
         {
             let mut rt = self.runtime.write().unwrap_or_else(|e| e.into_inner());
             rt.listen_addr = listen_addr;
             rt.error = error;
-            rt.tailscale_ip = tailscale_ip;
+            rt.lan_ip = lan_ip;
         }
         self.notify_status();
     }
 
-    pub fn tailscale_cli(&self) -> Arc<dyn TailscaleCli> {
-        Arc::clone(&self.tailscale.read().unwrap_or_else(|e| e.into_inner()))
-    }
-
-    /// Replaces the `tailscale` CLI (tests).
-    pub fn set_tailscale_cli(&self, cli: Arc<dyn TailscaleCli>) {
-        *self.tailscale.write().unwrap_or_else(|e| e.into_inner()) = cli;
-    }
-
-    /// Records the result of `tailscale serve` for the running server.
-    pub(crate) fn set_serve_state(&self, https_port: u16, result: Result<String, String>) {
-        {
-            let mut rt = self.runtime.write().unwrap_or_else(|e| e.into_inner());
-            match result {
-                Ok(base) => {
-                    rt.public_base = Some(base);
-                    rt.serve_port_active = Some(https_port);
-                    rt.error = None;
-                }
-                Err(err) => {
-                    rt.public_base = None;
-                    rt.error = Some(err);
-                }
-            }
-        }
-        self.notify_status();
-    }
-
-    /// Removes the Serve entry Velox created, if any.
-    async fn turn_off_serve(&self) {
-        let port = {
-            let mut rt = self.runtime.write().unwrap_or_else(|e| e.into_inner());
-            rt.public_base = None;
-            rt.serve_port_active.take()
-        };
-        if let Some(port) = port {
-            let cli = self.tailscale_cli();
-            let res = tokio::task::spawn_blocking(move || crate::mobile::serve::disable(&*cli, port))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            if let Err(err) = res {
-                tracing::warn!(%err, port, "Failed to turn off tailscale serve");
-            }
-        }
-    }
-
-    /// Base URL the phone uses: the Serve HTTPS URL in that mode, else `http://ip:port`.
+    /// Base URL the phone uses on the LAN: `http://ip:port`.
     pub fn public_base(&self) -> Option<String> {
-        let serve = self.config_snapshot().tailscale_serve;
-        let rt = self.runtime.read().unwrap_or_else(|e| e.into_inner());
-        if serve {
-            rt.public_base.clone()
-        } else {
-            rt.listen_addr.map(base_url)
-        }
+        self.listen_addr().map(base_url)
     }
 
     pub fn listen_addr(&self) -> Option<SocketAddr> {
@@ -350,7 +316,8 @@ impl MobileService {
             running: public.is_some(),
             url: public.as_ref().map(|b| format!("{b}/mobile")),
             listen_addr: rt.listen_addr.map(|a| a.to_string()),
-            tailscale_ip: rt.tailscale_ip.map(|ip| ip.to_string()),
+            lan_ip: rt.lan_ip.map(|ip| ip.to_string()),
+            remote: rt.remote.clone(),
             error: rt.error.clone(),
             machine_name: self.machine_name(),
             assets_available,

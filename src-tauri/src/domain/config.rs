@@ -348,7 +348,7 @@ pub struct MobileConfig {
     #[serde(default = "default_mobile_port")]
     pub port: u16,
 
-    /// Address to bind. Empty = the Tailscale IPv4 (100.x.y.z). "127.0.0.1" for local testing.
+    /// Address to bind. Empty = the PC's LAN IPv4. "127.0.0.1" for local testing.
     /// Never 0.0.0.0.
     #[serde(default)]
     pub bind_host: String,
@@ -357,22 +357,21 @@ pub struct MobileConfig {
     #[serde(default)]
     pub machine_name: String,
 
-    /// HTTPS through Tailscale Serve: listen on 127.0.0.1 and publish it at
-    /// `https://<machine>.<tailnet>.ts.net[:serveHttpsPort]` (tailnet only).
-    #[serde(default)]
-    pub tailscale_serve: bool,
+    /// Accept remote (outside the LAN) phone connections over iroh.
+    #[serde(default = "default_true")]
+    pub remote: bool,
 
-    /// HTTPS port Tailscale Serve uses for Velox (8443 avoids clashing with other Serve configs).
-    #[serde(default = "default_mobile_serve_https_port")]
-    pub serve_https_port: u16,
+    /// HTTPS URL of the published PWA. Empty = the LAN URL served by this PC.
+    #[serde(default)]
+    pub web_app_url: String,
+
+    /// Custom iroh relay URL. Empty = the public n0 relays.
+    #[serde(default)]
+    pub relay_url: String,
 }
 
 fn default_mobile_port() -> u16 {
     43140
-}
-
-fn default_mobile_serve_https_port() -> u16 {
-    8443
 }
 
 impl Default for MobileConfig {
@@ -382,8 +381,9 @@ impl Default for MobileConfig {
             port: default_mobile_port(),
             bind_host: String::new(),
             machine_name: String::new(),
-            tailscale_serve: false,
-            serve_https_port: default_mobile_serve_https_port(),
+            remote: true,
+            web_app_url: String::new(),
+            relay_url: String::new(),
         }
     }
 }
@@ -687,6 +687,20 @@ fullControl = true
         assert_eq!(legacy.mobile, MobileConfig::default());
         assert!(!legacy.mobile.enabled);
         assert_eq!(legacy.mobile.port, 43140);
+        assert!(legacy.mobile.remote);
+        assert!(legacy.mobile.web_app_url.is_empty());
+        assert!(legacy.mobile.relay_url.is_empty());
+
+        // Configs written while Tailscale Serve existed still load; the old keys are ignored.
+        std::fs::write(
+            &path,
+            "[mobile]\nenabled = true\nport = 43150\ntailscaleServe = true\nserveHttpsPort = 9443\n",
+        )
+        .unwrap();
+        let old = VeloxConfig::load_or_default_from(&path);
+        assert!(old.mobile.enabled);
+        assert_eq!(old.mobile.port, 43150);
+        assert!(old.mobile.remote);
 
         let mut cfg = VeloxConfig::default();
         cfg.team.peers.push(PeerConfig {

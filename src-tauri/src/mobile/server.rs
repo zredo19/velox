@@ -1,6 +1,6 @@
 //! Mobile HTTP + WebSocket server (axum), modeled on `team/server.rs`.
 //!
-//! Binds only to the Tailscale IPv4 or an explicit `bindHost` (never 0.0.0.0 / ::). Serves:
+//! Binds only to the PC's LAN IPv4 or an explicit `bindHost` (never 0.0.0.0 / ::). Serves:
 //! `GET /` (-> `/mobile`), `GET /mobile` (`mobile.html`), `GET /assets/*`, `GET /mobile/*`,
 //! `POST /api/mobile/pair` and `GET /api/mobile/ws`. Nothing else.
 
@@ -94,11 +94,8 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
                 return;
             }
 
-            let (target_ip, tailscale_ip): (IpAddr, Option<Ipv4Addr>) =
-                if cfg.tailscale_serve {
-                    // Tailscale Serve proxies to localhost: never listen on a network here.
-                    (IpAddr::V4(Ipv4Addr::LOCALHOST), None)
-                } else if !cfg.bind_host.trim().is_empty() {
+            let (target_ip, lan_ip): (IpAddr, Option<Ipv4Addr>) =
+                if !cfg.bind_host.trim().is_empty() {
                     let raw = cfg.bind_host.trim();
                     match raw.parse::<IpAddr>() {
                         Ok(ip) if !ip.is_unspecified() => (ip, None),
@@ -125,13 +122,13 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
                         }
                     }
                 } else {
-                    // Upstream removed Tailscale: default to the PC's LAN address.
+                    // Default to the PC's LAN address.
                     let lan_ip = tokio::task::spawn_blocking(detect_lan_ipv4)
                         .await
                         .ok()
                         .flatten();
                     match lan_ip {
-                        Some(ip) => (IpAddr::V4(ip), None),
+                        Some(ip) => (IpAddr::V4(ip), Some(ip)),
                         None => {
                             svc.set_server_state(
                                 None,
@@ -153,7 +150,7 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
                     svc.set_server_state(
                         None,
                         Some(format!("Failed to bind {bind_addr}: {err}")),
-                        tailscale_ip,
+                        lan_ip,
                     );
                     tokio::select! {
                         _ = &mut shutdown_rx => return,
@@ -164,17 +161,7 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
 
             let local_addr = listener.local_addr().ok();
             tracing::info!(?local_addr, "Mobile server listening");
-            svc.set_server_state(local_addr, None, tailscale_ip);
-            if let (true, Some(addr)) = (cfg.tailscale_serve, local_addr) {
-                let cli = svc.tailscale_cli();
-                let https_port = cfg.serve_https_port;
-                let res = tokio::task::spawn_blocking(move || {
-                    crate::mobile::serve::enable(&*cli, https_port, addr.port())
-                })
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-                svc.set_serve_state(https_port, res);
-            }
+            svc.set_server_state(local_addr, None, lan_ip);
 
             let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
             let router = build_router(ServerState {
@@ -193,7 +180,7 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
             if let Err(err) = serve_res {
                 tracing::warn!(%err, "Mobile server exited with error");
             }
-            svc.set_server_state(None, None, tailscale_ip);
+            svc.set_server_state(None, None, lan_ip);
             return;
         }
     })

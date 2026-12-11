@@ -1,4 +1,4 @@
-//! Velox from the phone: a small web app served by Velox itself and opened over Tailscale.
+//! Velox from the phone: a small web app served by Velox itself and opened on the LAN or remotely over iroh.
 //!
 //! - `protocol`: wire contract with the mobile app (`src/mobile/protocol.ts`). Leader-owned.
 //! - `devices`: paired phones, hashed device tokens, one-time pairing codes, rate limit.
@@ -15,4 +15,3 @@ pub mod mirror;
 pub mod protocol;
 pub mod server;
 pub mod service;
-pub mod serve;

@@ -171,14 +171,16 @@ export interface VeloxConfig {
 export interface MobileConfig {
   enabled: boolean;
   port: number;
-  /** "" = the Tailscale IP. Never 0.0.0.0. */
+  /** "" = the PC's LAN IP. Never 0.0.0.0 / ::. */
   bindHost: string;
   /** "" = this PC's name. */
   machineName: string;
-  /** HTTPS through Tailscale Serve (listens on 127.0.0.1 only). */
-  tailscaleServe: boolean;
-  /** HTTPS port Serve uses for Velox (default 8443). */
-  serveHttpsPort: number;
+  /** Accept remote connections over iroh (default true). */
+  remote: boolean;
+  /** HTTPS URL of the published PWA. "" = the LAN URL served by this PC. */
+  webAppUrl: string;
+  /** Custom iroh relay URL. "" = the public n0 relays. */
+  relayUrl: string;
 }
 
 export interface MobileDeviceInfo {
@@ -188,12 +190,20 @@ export interface MobileDeviceInfo {
   lastSeenAt: string;
 }
 
+export interface MobileRemoteStatus {
+  state: "off" | "starting" | "online" | "error";
+  endpointId: string | null;
+  homeRelay: string | null;
+  error: string | null;
+}
+
 export interface MobileStatus {
   enabled: boolean;
   running: boolean;
   url: string | null;
   listenAddr: string | null;
-  tailscaleIp: string | null;
+  lanIp: string | null;
+  remote: MobileRemoteStatus;
   error: string | null;
   machineName: string;
   /** False when this build has no mobile app (dev build). */
