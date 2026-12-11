@@ -237,7 +237,7 @@ export const SessionsView = memo(function SessionsView({
                 )}
               </div>
               <div className="mt-1">
-                <ConnectionBadge state={conn.state} />
+                <ConnectionBadge state={conn.state} transport={conn.transport} />
               </div>
             </div>
           </button>

@@ -7,9 +7,17 @@ export const mobileEn = {
   "app.title": "Velox",
   "app.mockBadge": "Demo",
   "conn.connected": "Connected",
+  "conn.connectedLocal": "Connected · Local",
+  "conn.connectedRemote": "Connected · Remote",
   "conn.connecting": "Connecting…",
+  "conn.connectingLocal": "Connecting (local)…",
+  "conn.connectingRemote": "Connecting (remote)…",
   "conn.authenticating": "Authorizing…",
   "conn.reconnecting": "Reconnecting…",
+  "conn.reconnectingLocal": "Reconnecting (local)…",
+  "conn.reconnectingRemote": "Reconnecting (remote)…",
+  "conn.transportLocal": "Local Wi-Fi",
+  "conn.transportRemote": "Remote (P2P)",
   "conn.disconnected": "Offline",
   "conn.authFailed": "Session expired",
   "conn.retry": "Retry",
@@ -19,6 +27,7 @@ export const mobileEn = {
   "settings.title": "Mobile settings",
   "settings.open": "Settings",
   "settings.machineLabel": "Connected computer",
+  "settings.connectionLabel": "Connection",
 
   // Pairing screen
   "pair.title": "Pair with Velox",
@@ -37,6 +46,10 @@ export const mobileEn = {
   "pair.errRateLimited": "Too many attempts, wait a minute.",
   "pair.errNetwork": "Could not reach Velox. Check that your PC is on and connected to the network.",
   "pair.errEmpty": "Enter the pairing code shown on your PC.",
+  "pair.errNoPcId": "Scan the QR code or paste the full pairing link from Velox on your PC to pair remotely.",
+  "pair.remoteNeedsLink": "Scan the QR code or paste the pairing link from Velox on your PC.",
+  "pair.linkDetected": "Pairing link detected for {machine}",
+  "pair.linkDetectedGeneric": "Pairing link detected",
   "pair.authExpiredBanner": "This phone was unpaired or the token expired. Pair again below.",
 
   // Sessions list
@@ -140,9 +153,17 @@ export const mobileEs: Record<MobileMessageKey, string> = {
   "app.title": "Velox",
   "app.mockBadge": "Demo",
   "conn.connected": "Conectado",
+  "conn.connectedLocal": "Conectado · Local",
+  "conn.connectedRemote": "Conectado · Remoto",
   "conn.connecting": "Conectando…",
+  "conn.connectingLocal": "Conectando (local)…",
+  "conn.connectingRemote": "Conectando (remoto)…",
   "conn.authenticating": "Verificando…",
   "conn.reconnecting": "Reconectando…",
+  "conn.reconnectingLocal": "Reconectando (local)…",
+  "conn.reconnectingRemote": "Reconectando (remoto)…",
+  "conn.transportLocal": "Wi-Fi local",
+  "conn.transportRemote": "Remoto (P2P)",
   "conn.disconnected": "Sin conexión",
   "conn.authFailed": "Sesión expirada",
   "conn.retry": "Reintentar",
@@ -152,6 +173,7 @@ export const mobileEs: Record<MobileMessageKey, string> = {
   "settings.title": "Ajustes del móvil",
   "settings.open": "Ajustes",
   "settings.machineLabel": "Computador conectado",
+  "settings.connectionLabel": "Conexión",
 
   // Pairing screen
   "pair.title": "Emparejar con Velox",
@@ -170,6 +192,10 @@ export const mobileEs: Record<MobileMessageKey, string> = {
   "pair.errRateLimited": "Demasiados intentos, espera un minuto.",
   "pair.errNetwork": "No se pudo conectar a Velox. Revisa que tu PC esté encendido y conectado a la red.",
   "pair.errEmpty": "Escribe el código que aparece en tu PC.",
+  "pair.errNoPcId": "Escanea el código QR o pega el enlace completo desde Velox en tu PC para emparejar en remoto.",
+  "pair.remoteNeedsLink": "Escanea el código QR o pega el enlace de emparejamiento desde Velox en tu PC.",
+  "pair.linkDetected": "Enlace de emparejamiento detectado para {machine}",
+  "pair.linkDetectedGeneric": "Enlace de emparejamiento detectado",
   "pair.authExpiredBanner": "Este teléfono fue desvinculado o el token venció. Empareja de nuevo.",
 
   // Sessions list

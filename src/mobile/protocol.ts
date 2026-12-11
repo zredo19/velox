@@ -50,6 +50,36 @@ export interface PairResponse {
   machineName: string;
 }
 
+/** Parameters carried in the QR / pairing link fragment: `#pair=&pc=&relay=&name=`. */
+export interface ParsedPairParams {
+  code: string;
+  pcEndpointId: string | null;
+  relayUrl: string | null;
+  machineName: string | null;
+}
+
+export type IrohPairErrorCode = "badCode" | "expired" | "rateLimited" | "noPairing";
+
+export interface IrohPairRequest {
+  type: "pair";
+  code: string;
+  deviceName: string;
+}
+
+export interface IrohPairedMessage {
+  type: "paired";
+  token: string;
+  machineName: string;
+}
+
+export interface IrohPairErrorMessage {
+  type: "pairError";
+  code: IrohPairErrorCode;
+  message: string;
+}
+
+export type IrohPairResponse = IrohPairedMessage | IrohPairErrorMessage;
+
 /* ---- Client -> Server messages ------------------------------------------------------- */
 
 export type ClientMessage =
@@ -226,20 +256,77 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   return msg as unknown as ServerMessage;
 }
 
+const KNOWN_IROH_PAIR_ERRORS = new Set<IrohPairErrorCode>([
+  "badCode",
+  "expired",
+  "rateLimited",
+  "noPairing",
+]);
+
+/** Parses the single response frame sent by the PC during iroh pairing (`paired` | `pairError`). */
+export function parseIrohPairResponse(raw: string): IrohPairResponse | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const msg = parsed as Record<string, unknown>;
+  if (msg.type === "paired") {
+    if (typeof msg.token !== "string" || !msg.token) return null;
+    return {
+      type: "paired",
+      token: msg.token,
+      machineName:
+        typeof msg.machineName === "string" && msg.machineName.trim()
+          ? msg.machineName
+          : "Velox",
+    };
+  }
+  if (msg.type === "pairError") {
+    const code =
+      typeof msg.code === "string" && KNOWN_IROH_PAIR_ERRORS.has(msg.code as IrohPairErrorCode)
+        ? (msg.code as IrohPairErrorCode)
+        : "badCode";
+    return {
+      type: "pairError",
+      code,
+      message: typeof msg.message === "string" ? msg.message : "",
+    };
+  }
+  return null;
+}
+
 /** Normalizes user-typed or QR pairing codes (uppercase alphanumeric). */
 export function normalizePairCode(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
 }
 
+/**
+ * Extracts `#pair=<CODE>&pc=<ENDPOINT_ID>&relay=<RELAY>&name=<MACHINE>` from either a URL hash
+ * fragment or a full pairing link. Returns null when `pair` is absent or empty.
+ */
+export function parsePairParams(input: string): ParsedPairParams | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const hashIdx = trimmed.indexOf("#");
+  const fragment = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : trimmed;
+  if (!fragment) return null;
+  const params = new URLSearchParams(fragment);
+  const rawCode = params.get("pair");
+  if (!rawCode) return null;
+  const code = normalizePairCode(rawCode);
+  if (!code) return null;
+  const pcEndpointId = params.get("pc")?.trim() || null;
+  const relayUrl = params.get("relay")?.trim() || null;
+  const machineName = params.get("name")?.trim() || null;
+  return { code, pcEndpointId, relayUrl, machineName };
+}
+
 /** Extracts `#pair=<CODE>` from a URL hash string. Returns null when absent or empty. */
 export function parsePairHash(hash: string): string | null {
-  const trimmed = hash.startsWith("#") ? hash.slice(1) : hash;
-  if (!trimmed) return null;
-  const params = new URLSearchParams(trimmed);
-  const raw = params.get("pair");
-  if (!raw) return null;
-  const code = normalizePairCode(raw);
-  return code.length > 0 ? code : null;
+  return parsePairParams(hash)?.code ?? null;
 }
 
 export function buildWsUrl(loc: { protocol: string; host: string }): string {

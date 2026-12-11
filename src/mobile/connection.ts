@@ -19,8 +19,11 @@ export type ConnectionState =
   | "reconnecting"
   | "authFailed";
 
+export type TransportKind = "local" | "remote";
+
 export interface ConnectionSnapshot {
   state: ConnectionState;
+  transport: TransportKind;
   machineName: string;
   lastError: string | null;
   protocol: number | null;
@@ -30,10 +33,15 @@ export interface ConnectionSnapshot {
 export interface StoredAuth {
   token: string;
   machineName: string;
+  /** PC iroh EndpointId saved from the QR/pairing link (enables remote iroh access). */
+  pcEndpointId?: string | null;
+  /** Optional PC home relay URL hint saved from the QR/pairing link. */
+  relayUrl?: string | null;
 }
 
 const AUTH_STORAGE_KEY = "velox.mobile.auth";
 const REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_LOCAL_FALLBACK_TIMEOUT_MS = 3_000;
 
 export function loadStoredAuth(): StoredAuth | null {
   try {
@@ -41,9 +49,19 @@ export function loadStoredAuth(): StoredAuth | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredAuth>;
     if (typeof parsed.token === "string" && parsed.token.length > 0) {
+      const pcEndpointId =
+        typeof parsed.pcEndpointId === "string" && parsed.pcEndpointId.trim()
+          ? parsed.pcEndpointId.trim()
+          : null;
+      const relayUrl =
+        typeof parsed.relayUrl === "string" && parsed.relayUrl.trim()
+          ? parsed.relayUrl.trim()
+          : null;
       return {
         token: parsed.token,
         machineName: typeof parsed.machineName === "string" ? parsed.machineName : "Velox",
+        ...(pcEndpointId ? { pcEndpointId } : {}),
+        ...(relayUrl ? { relayUrl } : {}),
       };
     }
   } catch {
@@ -147,16 +165,25 @@ export class MobileConnection {
   private intentionalClose = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private authTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private subscribedSessionId: string | null = null;
   private reqCounter = 0;
+  private usingFallback = false;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly stateListeners = new Set<(snap: ConnectionSnapshot) => void>();
   private readonly messageListeners = new Set<(msg: ServerMessage) => void>();
   private readonly createSocket: SocketFactory;
   private readonly wsUrlProvider: () => string;
+  private readonly primaryTransport: TransportKind;
+  private readonly fallbackTransport: {
+    transport: TransportKind;
+    createSocket: SocketFactory;
+  } | null;
+  private readonly localConnectTimeoutMs: number;
 
   private snapshot: ConnectionSnapshot = {
     state: "disconnected",
+    transport: "local",
     machineName: "Velox",
     lastError: null,
     protocol: null,
@@ -185,6 +212,12 @@ export class MobileConnection {
     createSocket?: SocketFactory;
     wsUrl?: () => string;
     initialMachineName?: string;
+    initialTransport?: TransportKind;
+    fallbackTransport?: {
+      transport: TransportKind;
+      createSocket: SocketFactory;
+    };
+    localConnectTimeoutMs?: number;
   }) {
     this.createSocket =
       options?.createSocket ??
@@ -195,9 +228,15 @@ export class MobileConnection {
         typeof window !== "undefined"
           ? buildWsUrl(window.location)
           : "ws://127.0.0.1:43140/api/mobile/ws");
-    if (options?.initialMachineName) {
-      this.snapshot = { ...this.snapshot, machineName: options.initialMachineName };
-    }
+    this.primaryTransport = options?.initialTransport ?? "local";
+    this.fallbackTransport = options?.fallbackTransport ?? null;
+    this.localConnectTimeoutMs =
+      options?.localConnectTimeoutMs ?? DEFAULT_LOCAL_FALLBACK_TIMEOUT_MS;
+    this.snapshot = {
+      ...this.snapshot,
+      transport: this.primaryTransport,
+      ...(options?.initialMachineName ? { machineName: options.initialMachineName } : {}),
+    };
 
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.handleOnline);
@@ -228,10 +267,12 @@ export class MobileConnection {
   connect(token: string, machineName?: string): void {
     this.token = token;
     this.intentionalClose = false;
+    this.usingFallback = false;
     this.clearTimers();
     this.closeSocketOnly();
     this.updateSnapshot({
       state: "connecting",
+      transport: this.primaryTransport,
       machineName: machineName || this.snapshot.machineName,
       lastError: null,
       reconnectAttempt: 0,
@@ -242,10 +283,12 @@ export class MobileConnection {
   forceReconnect(): void {
     if (this.disposed || !this.token) return;
     this.intentionalClose = false;
+    this.usingFallback = false;
     this.clearTimers();
     this.closeSocketOnly();
     this.updateSnapshot({
       state: "connecting",
+      transport: this.primaryTransport,
       lastError: null,
       reconnectAttempt: 0,
     });
@@ -387,21 +430,45 @@ export class MobileConnection {
   private openSocket(): void {
     if (this.disposed || !this.token) return;
 
+    const activeFallback = this.usingFallback ? this.fallbackTransport : null;
+    const activeTransport: TransportKind = activeFallback
+      ? activeFallback.transport
+      : this.primaryTransport;
+    const factory = activeFallback ? activeFallback.createSocket : this.createSocket;
+
+    if (this.snapshot.transport !== activeTransport) {
+      this.updateSnapshot({ transport: activeTransport });
+    }
+
     let ws: SocketLike;
     try {
-      ws = this.createSocket(this.wsUrlProvider());
+      ws = factory(this.wsUrlProvider());
     } catch {
-      this.scheduleReconnect("Unable to open WebSocket");
+      if (this.trySwitchToFallback()) return;
+      this.scheduleReconnect("Unable to open connection");
       return;
     }
 
     this.socket = ws;
 
+    // When trying local WS with an iroh fallback available, cap the TCP connect wait so
+    // phones away from home switch to remote quickly instead of hanging on a private LAN IP.
+    if (!this.usingFallback && this.fallbackTransport && this.localConnectTimeoutMs > 0) {
+      this.connectTimer = setTimeout(() => {
+        this.connectTimer = null;
+        if (this.socket === ws && ws.readyState === 0 && !this.disposed && !this.intentionalClose) {
+          this.closeSocketOnly();
+          this.trySwitchToFallback();
+        }
+      }, this.localConnectTimeoutMs);
+    }
+
     ws.onopen = () => {
       if (this.socket !== ws || this.disposed || !this.token) return;
+      this.clearConnectTimer();
       this.updateSnapshot({ state: "authenticating", lastError: null });
       try {
-        // First frame MUST be `auth` within 5 s per CONTRATO-RONDA3.md.
+        // First frame MUST be `auth` within 5 s per contract.
         ws.send(JSON.stringify({ type: "auth", token: this.token } satisfies ClientMessage));
       } catch {
         ws.close();
@@ -423,23 +490,25 @@ export class MobileConnection {
     };
 
     ws.onerror = () => {
-      // `onclose` follows and owns reconnect scheduling.
+      // `onclose` follows and owns fallback / reconnect scheduling.
     };
 
     ws.onclose = (ev) => {
       if (this.socket !== ws) return;
+      const prevState = this.snapshot.state;
       this.socket = null;
+      this.clearConnectTimer();
       this.clearAuthTimer();
       this.rejectAllPending("Connection closed");
 
       if (this.disposed || this.intentionalClose) return;
 
-      if (this.snapshot.state === "authFailed") {
+      if (prevState === "authFailed") {
         return;
       }
       // Explicit auth rejection codes while authenticating stop the reconnect loop.
       if (
-        this.snapshot.state === "authenticating" &&
+        prevState === "authenticating" &&
         (ev.code === 4001 || ev.code === 4003 || ev.code === 1008)
       ) {
         this.updateSnapshot({
@@ -449,8 +518,28 @@ export class MobileConnection {
         return;
       }
 
+      // If the primary local WS could not establish a session, switch immediately to remote iroh.
+      if (prevState !== "connected" && this.trySwitchToFallback()) {
+        return;
+      }
+
       this.scheduleReconnect(ev.reason || null);
     };
+  }
+
+  private trySwitchToFallback(): boolean {
+    if (this.usingFallback || !this.fallbackTransport || this.disposed || this.intentionalClose) {
+      return false;
+    }
+    this.usingFallback = true;
+    this.clearTimers();
+    this.updateSnapshot({
+      state: "connecting",
+      transport: this.fallbackTransport.transport,
+      lastError: null,
+    });
+    this.openSocket();
+    return true;
   }
 
   private handleServerMessage(msg: ServerMessage, ws: SocketLike): void {
@@ -529,6 +618,13 @@ export class MobileConnection {
     }
   }
 
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
   private clearAuthTimer(): void {
     if (this.authTimer !== null) {
       clearTimeout(this.authTimer);
@@ -537,6 +633,7 @@ export class MobileConnection {
   }
 
   private clearTimers(): void {
+    this.clearConnectTimer();
     this.clearAuthTimer();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
