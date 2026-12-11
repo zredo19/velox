@@ -6,7 +6,7 @@ use crate::domain::session::{SessionRecord, SessionStatus};
 use crate::git::ops;
 use crate::git::{
     GitChangesSnapshot, GitCommitResult, GitFileDiff, GitMergeResult, GitPrInfo, GitPrResult,
-    GitRepoInfo, RemoveWorktreeMode, RemoveWorktreeResult,
+    GitRepoInfo, RemoveWorktreeMode, RemoveWorktreeResult, WorktreeRemovalPreview,
 };
 use crate::team::delivery::{build_task_input, CHUNK_DELAY_MS};
 use crate::AppState;
@@ -64,7 +64,7 @@ pub fn create_worktree_session(
         }
         Err(err) => {
             // Roll back the brand-new worktree if session creation failed before spawning.
-            let _ = ops::remove_worktree(&worktree, RemoveWorktreeMode::Delete, true);
+            let _ = ops::remove_worktree(&worktree, RemoveWorktreeMode::Delete, true, true);
             Err(err)
         }
     }
@@ -90,14 +90,31 @@ pub fn git_commit(
 }
 
 #[tauri::command(async)]
+pub fn git_worktree_removal_preview(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> VeloxResult<WorktreeRemovalPreview> {
+    let session = state
+        .sessions
+        .get_session(&session_id)
+        .ok_or_else(|| VeloxError::SessionNotFound(session_id.clone()))?;
+    let worktree = session.worktree.ok_or_else(|| {
+        VeloxError::InvalidInput("Session does not have an attached worktree".to_string())
+    })?;
+    ops::worktree_removal_preview(&worktree)
+}
+
+#[tauri::command(async)]
 pub fn remove_session_worktree(
     app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     mode: RemoveWorktreeMode,
-    force: Option<bool>,
+    discard_uncommitted: Option<bool>,
+    delete_unmerged_branch: Option<bool>,
 ) -> VeloxResult<RemoveWorktreeResult> {
-    let force = force.unwrap_or(false);
+    let discard_uncommitted = discard_uncommitted.unwrap_or(false);
+    let delete_unmerged_branch = delete_unmerged_branch.unwrap_or(false);
     let session = state
         .sessions
         .get_session(&session_id)
@@ -123,23 +140,26 @@ pub fn remove_session_worktree(
         });
     }
 
-    // Refuse BEFORE closing the session when uncommitted changes exist and force is false,
-    // so the user never loses their running tab on a rejected delete.
-    if !force {
-        let info = ops::repo_info(Path::new(&worktree.path));
-        if info.is_repo && info.dirty_files > 0 {
-            return Err(VeloxError::Git(format!(
-                "Worktree has {} uncommitted change(s). Confirm force delete to discard them.",
-                info.dirty_files
-            )));
-        }
+    // Validate BEFORE closing the session so the user never loses their running tab on a rejected delete.
+    // Propagates status errors instead of assuming 0 dirty files.
+    let preview = ops::worktree_removal_preview(&worktree)?;
+    if preview.dirty_files > 0 && !discard_uncommitted {
+        return Err(VeloxError::Git(format!(
+            "Worktree has {} uncommitted change(s). Confirm discarding uncommitted changes to remove it.",
+            preview.dirty_files
+        )));
     }
 
     // Close the session first so the PTY releases its CWD handle on Windows before `git worktree remove`.
     state.sessions.close_session(&app, &session_id)?;
     state.team.sync_local_sessions_now();
 
-    ops::remove_worktree(&worktree, RemoveWorktreeMode::Delete, force)
+    ops::remove_worktree(
+        &worktree,
+        RemoveWorktreeMode::Delete,
+        discard_uncommitted,
+        delete_unmerged_branch,
+    )
 }
 
 /// Sends a code review summary to a live session using the exact same bracketed-paste +

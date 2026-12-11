@@ -117,6 +117,17 @@ pub enum RemoveWorktreeMode {
     Delete,
 }
 
+/// Preview of potential data loss before removing a session's git worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRemovalPreview {
+    pub dirty_files: usize,
+    pub unmerged_commits: usize,
+    pub branch: String,
+    pub base_branch: String,
+    pub worktree_exists: bool,
+}
+
 /// Outcome of `remove_session_worktree`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

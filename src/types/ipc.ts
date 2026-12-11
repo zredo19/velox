@@ -521,6 +521,14 @@ export interface GitCommitResult {
 
 export type RemoveWorktreeMode = "keep" | "delete";
 
+export interface WorktreeRemovalPreview {
+  dirtyFiles: number;
+  unmergedCommits: number;
+  branch: string;
+  baseBranch: string;
+  worktreeExists: boolean;
+}
+
 export interface RemoveWorktreeResult {
   removedWorktree: boolean;
   deletedBranch: boolean;

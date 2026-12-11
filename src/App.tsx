@@ -615,9 +615,19 @@ export function App() {
   const handleCloseChanges = useCallback(() => setChangesOpen(false), []);
   const handleCancelCloseWorktree = useCallback(() => setClosingWorktreeSession(null), []);
   const handleConfirmCloseWorktree = useCallback(
-    async (sessionId: string, mode: RemoveWorktreeMode, force: boolean) => {
+    async (
+      sessionId: string,
+      mode: RemoveWorktreeMode,
+      discardUncommitted: boolean,
+      deleteUnmergedBranch: boolean,
+    ) => {
       const target = sessionsLatestRef.current.find((s) => s.id === sessionId);
-      const res = await closeWorktreeSession(sessionId, mode, force);
+      const res = await closeWorktreeSession(
+        sessionId,
+        mode,
+        discardUncommitted,
+        deleteUnmergedBranch,
+      );
       setClosingWorktreeSession(null);
       if (mode === "delete" && res.removedWorktree) {
         if (!res.deletedBranch && res.branchDeleteNote) {

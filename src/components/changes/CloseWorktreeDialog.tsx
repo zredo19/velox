@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, GitBranch, Trash2, X } from "lucide-react";
+import { AlertTriangle, GitBranch, GitCommitHorizontal, Trash2, X } from "lucide-react";
 import { useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import { veloxApi } from "../../lib/tauri";
 import { useBackdropClose } from "../../lib/useBackdropClose";
-import type { RemoveWorktreeMode, RemoveWorktreeResult, SessionRecord } from "../../types/ipc";
+import type {
+  RemoveWorktreeMode,
+  RemoveWorktreeResult,
+  SessionRecord,
+  WorktreeRemovalPreview,
+} from "../../types/ipc";
 
 export interface CloseWorktreeDialogProps {
   session: SessionRecord | null;
@@ -12,7 +17,8 @@ export interface CloseWorktreeDialogProps {
   onConfirm: (
     sessionId: string,
     mode: RemoveWorktreeMode,
-    force: boolean,
+    discardUncommitted: boolean,
+    deleteUnmergedBranch: boolean,
   ) => Promise<RemoveWorktreeResult>;
 }
 
@@ -24,8 +30,11 @@ export function CloseWorktreeDialog({
   const t = useT();
   const backdropClose = useBackdropClose(onCancel);
   const [mode, setMode] = useState<RemoveWorktreeMode>("keep");
-  const [dirtyFiles, setDirtyFiles] = useState<number>(0);
-  const [forceChecked, setForceChecked] = useState(false);
+  const [preview, setPreview] = useState<WorktreeRemovalPreview | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [discardUncommitted, setDiscardUncommitted] = useState(false);
+  const [deleteUnmergedBranch, setDeleteUnmergedBranch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,20 +43,29 @@ export function CloseWorktreeDialog({
   useEffect(() => {
     if (!session || !worktree) return;
     setMode("keep");
-    setForceChecked(false);
+    setPreview(null);
+    setLoadingPreview(true);
+    setPreviewError(null);
+    setDiscardUncommitted(false);
+    setDeleteUnmergedBranch(false);
     setSubmitting(false);
     setError(null);
-    setDirtyFiles(0);
 
     let cancelled = false;
     void veloxApi
-      .gitRepoInfo(worktree.path)
+      .gitWorktreeRemovalPreview(session.id)
       .then((info) => {
-        if (!cancelled && info.isRepo) {
-          setDirtyFiles(info.dirtyFiles);
+        if (!cancelled) {
+          setPreview(info);
+          setLoadingPreview(false);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) {
+          setPreviewError(getErrorMessage(err, "Failed to inspect worktree"));
+          setLoadingPreview(false);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -69,15 +87,27 @@ export function CloseWorktreeDialog({
 
   if (!session || !worktree) return null;
 
-  const needsForce = mode === "delete" && dirtyFiles > 0;
-  const canSubmit = !submitting && (!needsForce || forceChecked);
+  const dirtyFiles = preview?.dirtyFiles ?? 0;
+  const unmergedCommits = preview?.unmergedCommits ?? 0;
+  const needsDiscardConfirm = mode === "delete" && dirtyFiles > 0;
+  const deleteBlockedByPreview =
+    mode === "delete" && (loadingPreview || previewError !== null || preview === null);
+  const canSubmit =
+    !submitting &&
+    !deleteBlockedByPreview &&
+    (!needsDiscardConfirm || discardUncommitted);
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
-      await onConfirm(session.id, mode, needsForce && forceChecked);
+      await onConfirm(
+        session.id,
+        mode,
+        needsDiscardConfirm && discardUncommitted,
+        mode === "delete" && unmergedCommits > 0 && deleteUnmergedBranch,
+      );
     } catch (err) {
       setError(getErrorMessage(err, "Failed to close worktree session"));
       setSubmitting(false);
@@ -92,7 +122,7 @@ export function CloseWorktreeDialog({
       aria-modal="true"
       aria-labelledby="velox-close-wt-title"
     >
-      <div className="w-full max-w-[460px] rounded-xl bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
+      <div className="w-full max-w-[476px] rounded-xl bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
         <div className="px-5 py-3.5 border-b border-[var(--velox-border-subtle)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <GitBranch className="w-4 h-4 text-[var(--velox-accent-soft)] shrink-0" />
@@ -187,7 +217,22 @@ export function CloseWorktreeDialog({
             </button>
           </div>
 
-          {needsForce && (
+          {mode === "delete" && loadingPreview && (
+            <div className="rounded-lg bg-[var(--velox-canvas)]/70 border border-[var(--velox-border)] px-3 py-2 text-[12px] text-[var(--velox-ink-muted)]">
+              {t("worktree.close.checking")}
+            </div>
+          )}
+
+          {mode === "delete" && previewError && (
+            <div
+              role="alert"
+              className="rounded-lg bg-rose-500/12 border border-rose-500/30 px-3 py-2 text-[11.5px] text-[var(--velox-danger-text)] whitespace-pre-wrap"
+            >
+              {t("worktree.close.previewError", { error: previewError })}
+            </div>
+          )}
+
+          {needsDiscardConfirm && (
             <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 p-3 space-y-2">
               <div className="flex items-start gap-2 text-[12px] text-[var(--velox-warning-text)]">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -196,11 +241,40 @@ export function CloseWorktreeDialog({
               <label className="flex items-center gap-2 text-[12px] text-[var(--velox-ink)] cursor-pointer select-none pl-6">
                 <input
                   type="checkbox"
-                  checked={forceChecked}
-                  onChange={(e) => setForceChecked(e.target.checked)}
+                  checked={discardUncommitted}
+                  onChange={(e) => setDiscardUncommitted(e.target.checked)}
                   className="accent-rose-500 cursor-pointer"
                 />
-                <span>{t("worktree.close.confirmForce", { count: dirtyFiles })}</span>
+                <span>{t("worktree.close.confirmDiscard", { count: dirtyFiles })}</span>
+              </label>
+            </div>
+          )}
+
+          {mode === "delete" && preview && unmergedCommits > 0 && (
+            <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 p-3 space-y-2">
+              <div className="flex items-start gap-2 text-[12px] text-[var(--velox-info-text)]">
+                <GitCommitHorizontal className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  {t("worktree.close.unmergedInfo", {
+                    branch: worktree.branch,
+                    base: worktree.baseBranch,
+                    count: unmergedCommits,
+                  })}
+                </span>
+              </div>
+              <label className="flex items-center gap-2 text-[12px] text-[var(--velox-ink-secondary)] cursor-pointer select-none pl-6">
+                <input
+                  type="checkbox"
+                  checked={deleteUnmergedBranch}
+                  onChange={(e) => setDeleteUnmergedBranch(e.target.checked)}
+                  className="accent-rose-500 cursor-pointer"
+                />
+                <span>
+                  {t("worktree.close.confirmDeleteBranch", {
+                    branch: worktree.branch,
+                    count: unmergedCommits,
+                  })}
+                </span>
               </label>
             </div>
           )}

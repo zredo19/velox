@@ -116,6 +116,7 @@ pub fn run() {
             commands::git::git_changes,
             commands::git::git_file_diff,
             commands::git::git_commit,
+            commands::git::git_worktree_removal_preview,
             commands::git::remove_session_worktree,
             commands::git::send_review_to_session,
             commands::git::git_merge_into_base,

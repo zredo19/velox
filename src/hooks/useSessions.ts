@@ -241,9 +241,19 @@ export function useSessions() {
   );
 
   const closeWorktreeSession = useCallback(
-    async (id: string, mode: RemoveWorktreeMode, force = false) => {
+    async (
+      id: string,
+      mode: RemoveWorktreeMode,
+      discardUncommitted = false,
+      deleteUnmergedBranch = false,
+    ) => {
       setError(null);
-      const result = await veloxApi.removeSessionWorktree(id, mode, force);
+      const result = await veloxApi.removeSessionWorktree(
+        id,
+        mode,
+        discardUncommitted,
+        deleteUnmergedBranch,
+      );
       setSessions((prev) => {
         const next = prev.filter((s) => s.id !== id);
         if (activeIdRef.current === id) {

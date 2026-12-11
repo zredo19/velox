@@ -9,7 +9,7 @@ use crate::git::runner::{
 use crate::git::slug::{allocate_unique_worktree_path, resolve_worktree_root};
 use crate::git::{
     GitChangesSnapshot, GitCommitResult, GitFileChange, GitFileDiff, GitFileStatus, GitMergeResult,
-    GitPrInfo, GitPrResult, RemoveWorktreeMode, RemoveWorktreeResult,
+    GitPrInfo, GitPrResult, RemoveWorktreeMode, RemoveWorktreeResult, WorktreeRemovalPreview,
 };
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -596,13 +596,80 @@ pub fn commit_changes(
     })
 }
 
+fn count_unmerged_commits(
+    repo_root: &Path,
+    base_branch: &str,
+    branch: &str,
+) -> VeloxResult<usize> {
+    let branch = branch.trim();
+    let base = base_branch.trim();
+    if branch.is_empty() || base.is_empty() || !repo_root.is_dir() {
+        return Ok(0);
+    }
+
+    // If the branch ref no longer exists, there are no unmerged commits to lose.
+    let branch_ref = format!("refs/heads/{branch}");
+    let exists = run_git(
+        repo_root,
+        ["show-ref", "--verify", "--quiet", branch_ref.as_str()],
+        true,
+        DEFAULT_GIT_TIMEOUT,
+    )?;
+    if !exists.success {
+        return Ok(0);
+    }
+
+    let range = format!("{base}..{branch}");
+    let out = run_git(
+        repo_root,
+        ["rev-list", "--count", range.as_str()],
+        true,
+        DEFAULT_GIT_TIMEOUT,
+    )?;
+    if !out.success {
+        return Err(VeloxError::Git(out.error_text()));
+    }
+    let count = out
+        .stdout_lossy()
+        .trim()
+        .parse::<usize>()
+        .map_err(|e| VeloxError::Git(format!("Failed to parse rev-list count: {e}")))?;
+    Ok(count)
+}
+
+/// Computes uncommitted file count and unmerged commit count (`base..branch`) before removing
+/// a session's worktree. Propagates git status errors instead of assuming 0.
+pub fn worktree_removal_preview(worktree: &WorktreeInfo) -> VeloxResult<WorktreeRemovalPreview> {
+    let repo_root = Path::new(&worktree.repo_root);
+    let wt_path = Path::new(&worktree.path);
+    let worktree_exists = wt_path.is_dir();
+
+    let dirty_files = if worktree_exists {
+        read_status_entries(wt_path)?.len()
+    } else {
+        0
+    };
+    let unmerged_commits =
+        count_unmerged_commits(repo_root, &worktree.base_branch, &worktree.branch)?;
+
+    Ok(WorktreeRemovalPreview {
+        dirty_files,
+        unmerged_commits,
+        branch: worktree.branch.clone(),
+        base_branch: worktree.base_branch.clone(),
+        worktree_exists,
+    })
+}
+
 /// Removes a Velox-created worktree (or keeps it when `mode == Keep`).
-/// Refuses deletion when uncommitted changes exist unless `force` is true.
-/// Deletes the branch only with `-d` (merged) unless `force` is true (`-D`).
+/// - Refuses deletion when uncommitted changes exist unless `discard_uncommitted` is true.
+/// - Propagates `git status` errors instead of treating them as 0 dirty files.
+/// - Deletes the branch with `-d` (merged only) unless `delete_unmerged_branch` is explicitly true (`-D`).
 pub fn remove_worktree(
     worktree: &WorktreeInfo,
     mode: RemoveWorktreeMode,
-    force: bool,
+    discard_uncommitted: bool,
+    delete_unmerged_branch: bool,
 ) -> VeloxResult<RemoveWorktreeResult> {
     if mode == RemoveWorktreeMode::Keep {
         return Ok(RemoveWorktreeResult {
@@ -616,10 +683,10 @@ pub fn remove_worktree(
     let wt_path = Path::new(&worktree.path);
 
     if wt_path.is_dir() {
-        let dirty = read_status_entries(wt_path).map(|v| v.len()).unwrap_or(0);
-        if dirty > 0 && !force {
+        let dirty = read_status_entries(wt_path)?.len();
+        if dirty > 0 && !discard_uncommitted {
             return Err(VeloxError::Git(format!(
-                "Worktree has {dirty} uncommitted change(s). Confirm force delete to discard them."
+                "Worktree has {dirty} uncommitted change(s). Confirm discarding uncommitted changes to remove it."
             )));
         }
 
@@ -628,7 +695,7 @@ pub fn remove_worktree(
         let mut removed = false;
         for attempt in 0..5 {
             let mut args = vec!["worktree", "remove"];
-            if force {
+            if discard_uncommitted {
                 args.push("--force");
             }
             args.push(worktree.path.as_str());
@@ -651,13 +718,13 @@ pub fn remove_worktree(
         let _ = run_git(repo_root, ["worktree", "prune"], false, DEFAULT_GIT_TIMEOUT);
     }
 
-    // Remove the branch only if merged (`-d`), or force-delete (`-D`) when explicitly forced.
+    // Remove the branch only if merged (`-d`), or force-delete (`-D`) ONLY when explicitly confirmed.
     let mut deleted_branch = false;
     let mut branch_delete_note = None;
 
     let branch = worktree.branch.trim();
     if !branch.is_empty() && repo_root.is_dir() {
-        let flag = if force { "-D" } else { "-d" };
+        let flag = if delete_unmerged_branch { "-D" } else { "-d" };
         let br_out = run_git(
             repo_root,
             ["branch", flag, branch],
@@ -682,8 +749,9 @@ pub fn remove_worktree(
     })
 }
 
-/// Phase 2: Merges `branch` into `base_branch` with `--no-ff` from `repo_root`, only when
-/// `repo_root` is clean. Aborts the merge immediately if any conflict occurs.
+/// Phase 2: Merges `branch` into `base_branch` with `--no-ff` from `repo_root`, ONLY when
+/// `repo_root` is already checked out on `base_branch` and has a clean working tree.
+/// Never runs `git checkout` on the user's main checkout. Aborts immediately on conflict.
 pub fn merge_into_base(
     repo_root: &Path,
     branch: &str,
@@ -704,19 +772,18 @@ pub fn merge_into_base(
         ));
     }
 
+    let current = current_branch_name(&top);
+    if current != base_branch {
+        return Err(VeloxError::Git(format!(
+            "Main checkout is currently on '{current}'. Switch it to '{base_branch}' to merge."
+        )));
+    }
+
     let dirty = read_status_entries(&top)?.len();
     if dirty > 0 {
         return Err(VeloxError::Git(format!(
             "Main checkout has {dirty} uncommitted change(s). Clean or commit them before merging."
         )));
-    }
-
-    let current = current_branch_name(&top);
-    if current != base_branch {
-        let checkout = run_git(&top, ["checkout", base_branch], false, DEFAULT_GIT_TIMEOUT)?;
-        if !checkout.success {
-            return Err(VeloxError::Git(checkout.error_text()));
-        }
     }
 
     let merge_msg = format!("Merge branch '{branch}' into {base_branch}");
@@ -912,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn worktree_lifecycle_enforces_uncommitted_guard_and_safe_branch_delete() {
+    fn worktree_lifecycle_separates_discard_uncommitted_from_delete_unmerged_branch() {
         let repo = init_temp_repo("wt-life");
         let wt_root = TempDirGuard::new("wt-root");
 
@@ -927,12 +994,23 @@ mod tests {
 
         assert_eq!(wt.branch, "velox/fix-login");
         assert_eq!(wt.base_branch, "main");
-        assert!(Path::new(&wt.path).is_dir());
-
-        // Add an uncommitted file inside the worktree: non-force delete MUST refuse.
         let wt_dir = PathBuf::from(&wt.path);
-        std::fs::write(wt_dir.join("dirty.txt"), "unsaved\n").unwrap();
-        let err = remove_worktree(&wt, RemoveWorktreeMode::Delete, false).unwrap_err();
+        assert!(wt_dir.is_dir());
+
+        // Make 1 unmerged commit AND leave 2 uncommitted files.
+        std::fs::write(wt_dir.join("committed.txt"), "saved commit\n").unwrap();
+        commit_changes(&wt_dir, "add committed file", None).expect("commit in worktree");
+        std::fs::write(wt_dir.join("dirty1.txt"), "unsaved 1\n").unwrap();
+        std::fs::write(wt_dir.join("dirty2.txt"), "unsaved 2\n").unwrap();
+
+        // Preview must report BOTH dirty_files=2 and unmerged_commits=1.
+        let preview = worktree_removal_preview(&wt).expect("preview");
+        assert_eq!(preview.dirty_files, 2);
+        assert_eq!(preview.unmerged_commits, 1);
+        assert!(preview.worktree_exists);
+
+        // Refuses without discard_uncommitted.
+        let err = remove_worktree(&wt, RemoveWorktreeMode::Delete, false, false).unwrap_err();
         assert!(
             err.to_string().contains("uncommitted"),
             "expected uncommitted guard error, got: {err}"
@@ -940,19 +1018,44 @@ mod tests {
         assert!(wt_dir.is_dir());
 
         // Keep mode is a safe no-op.
-        let kept = remove_worktree(&wt, RemoveWorktreeMode::Keep, false).unwrap();
+        let kept = remove_worktree(&wt, RemoveWorktreeMode::Keep, false, false).unwrap();
         assert!(!kept.removed_worktree);
         assert!(wt_dir.is_dir());
 
-        // Commit the file -> branch is now unmerged; non-force delete removes worktree but keeps unmerged branch.
-        commit_changes(&wt_dir, "add dirty file", None).expect("commit in worktree");
-        let removed = remove_worktree(&wt, RemoveWorktreeMode::Delete, false).unwrap();
+        // Discarding uncommitted changes (discard_uncommitted=true) with delete_unmerged_branch=false
+        // MUST remove the worktree while PRESERVING the unmerged branch!
+        let removed = remove_worktree(&wt, RemoveWorktreeMode::Delete, true, false).unwrap();
         assert!(removed.removed_worktree);
         assert!(!removed.deleted_branch);
         assert!(removed.branch_delete_note.is_some());
         assert!(!wt_dir.exists());
+        let branches_after = repo_info(&repo.0).branches;
+        assert!(
+            branches_after.contains(&"velox/fix-login".to_string()),
+            "unmerged branch must be preserved when delete_unmerged_branch=false"
+        );
 
-        // Second worktree with no extra commits: non-force delete removes both worktree AND branch.
+        // Second worktree with an unmerged commit: explicit delete_unmerged_branch=true deletes branch too.
+        let wt_unmerged = create_worktree(
+            &repo.0,
+            wt_root.0.to_str().unwrap(),
+            "velox/drop-me",
+            "main",
+            None,
+        )
+        .expect("create wt_unmerged");
+        let wt_u_dir = PathBuf::from(&wt_unmerged.path);
+        std::fs::write(wt_u_dir.join("extra.txt"), "extra\n").unwrap();
+        commit_changes(&wt_u_dir, "unmerged work", None).unwrap();
+        let removed_u =
+            remove_worktree(&wt_unmerged, RemoveWorktreeMode::Delete, false, true).unwrap();
+        assert!(removed_u.removed_worktree);
+        assert!(removed_u.deleted_branch);
+        assert!(!repo_info(&repo.0)
+            .branches
+            .contains(&"velox/drop-me".to_string()));
+
+        // Third worktree with no extra commits: non-force delete removes both worktree AND branch.
         let wt2 = create_worktree(
             &repo.0,
             wt_root.0.to_str().unwrap(),
@@ -961,10 +1064,26 @@ mod tests {
             None,
         )
         .expect("create second worktree");
-        let removed2 = remove_worktree(&wt2, RemoveWorktreeMode::Delete, false).unwrap();
+        let removed2 = remove_worktree(&wt2, RemoveWorktreeMode::Delete, false, false).unwrap();
         assert!(removed2.removed_worktree);
         assert!(removed2.deleted_branch);
         assert!(removed2.branch_delete_note.is_none());
+    }
+
+    #[test]
+    fn remove_worktree_propagates_status_error_instead_of_treating_as_zero_dirty() {
+        let repo = init_temp_repo("wt-status-err");
+        let non_git_dir = TempDirGuard::new("not-a-repo");
+        let bogus_wt = WorktreeInfo {
+            repo_root: repo.0.to_string_lossy().into_owned(),
+            path: non_git_dir.0.to_string_lossy().into_owned(),
+            branch: "velox/bogus".to_string(),
+            base_branch: "main".to_string(),
+        };
+
+        assert!(worktree_removal_preview(&bogus_wt).is_err());
+        assert!(remove_worktree(&bogus_wt, RemoveWorktreeMode::Delete, false, false).is_err());
+        assert!(non_git_dir.0.is_dir());
     }
 
     #[test]
@@ -1026,6 +1145,18 @@ mod tests {
         std::fs::write(wt_dir.join("feature.txt"), "hello feature\n").unwrap();
         commit_changes(&wt_dir, "add feature", None).unwrap();
 
+        // Refuses merge when main checkout is NOT on base_branch (never runs git checkout).
+        git_ok(&repo.0, ["checkout", "-b", "other-branch"].as_slice());
+        let wrong_branch_err = merge_into_base(&repo.0, "velox/feature-ok", "main").unwrap_err();
+        assert!(
+            wrong_branch_err.to_string().contains("other-branch")
+                && wrong_branch_err.to_string().contains("main"),
+            "expected wrong-branch refusal, got: {wrong_branch_err}"
+        );
+        // Main checkout must still be on other-branch!
+        assert_eq!(current_branch_name(&repo.0), "other-branch");
+        git_ok(&repo.0, ["checkout", "main"].as_slice());
+
         // Dirty main checkout must refuse merge.
         std::fs::write(repo.0.join("temp.txt"), "dirty\n").unwrap();
         let dirty_err = merge_into_base(&repo.0, "velox/feature-ok", "main").unwrap_err();
@@ -1059,7 +1190,7 @@ mod tests {
         let after_abort = list_changes(&repo.0).unwrap();
         assert!(after_abort.files.is_empty());
 
-        let _ = remove_worktree(&wt, RemoveWorktreeMode::Delete, true);
-        let _ = remove_worktree(&wt_conflict, RemoveWorktreeMode::Delete, true);
+        let _ = remove_worktree(&wt, RemoveWorktreeMode::Delete, true, true);
+        let _ = remove_worktree(&wt_conflict, RemoveWorktreeMode::Delete, true, true);
     }
 }

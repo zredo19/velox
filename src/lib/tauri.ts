@@ -35,6 +35,7 @@ import type {
   GitRepoInfo,
   RemoveWorktreeMode,
   RemoveWorktreeResult,
+  WorktreeRemovalPreview,
 } from "../types/ipc";
 
 export const DEFAULT_USAGE_CONFIG: UsageConfig = {
@@ -879,15 +880,30 @@ function createDevMockApi() {
       summary: `[velox/demo-changes a1b2c3d] ${message}`,
       stdout: `[velox/demo-changes a1b2c3d] ${message}\n 2 files changed, 10 insertions(+), 1 deletion(-)`,
     }),
+    gitWorktreeRemovalPreview: async (sessionId: string): Promise<WorktreeRemovalPreview> => {
+      const target = sessions.find((s) => s.id === sessionId);
+      return {
+        dirtyFiles: 2,
+        unmergedCommits: 1,
+        branch: target?.worktree?.branch ?? "velox/demo",
+        baseBranch: target?.worktree?.baseBranch ?? "main",
+        worktreeExists: true,
+      };
+    },
     removeSessionWorktree: async (
       sessionId: string,
       mode: RemoveWorktreeMode,
-      _force?: boolean,
+      _discardUncommitted?: boolean,
+      deleteUnmergedBranch?: boolean,
     ): Promise<RemoveWorktreeResult> => {
       sessions = sessions.filter((s) => s.id !== sessionId);
       return {
         removedWorktree: mode === "delete",
-        deletedBranch: mode === "delete",
+        deletedBranch: mode === "delete" && Boolean(deleteUnmergedBranch),
+        branchDeleteNote:
+          mode === "delete" && !deleteUnmergedBranch
+            ? "Branch kept because it has unmerged commits."
+            : undefined,
       };
     },
     sendReviewToSession: async (sessionId: string, text: string): Promise<void> => {
@@ -1107,15 +1123,19 @@ const tauriApi = {
       message,
       files: files ?? null,
     }),
+  gitWorktreeRemovalPreview: (sessionId: string) =>
+    invoke<WorktreeRemovalPreview>("git_worktree_removal_preview", { sessionId }),
   removeSessionWorktree: (
     sessionId: string,
     mode: RemoveWorktreeMode,
-    force = false,
+    discardUncommitted = false,
+    deleteUnmergedBranch = false,
   ) =>
     invoke<RemoveWorktreeResult>("remove_session_worktree", {
       sessionId,
       mode,
-      force,
+      discardUncommitted,
+      deleteUnmergedBranch,
     }),
   sendReviewToSession: (sessionId: string, text: string) =>
     invoke<void>("send_review_to_session", { sessionId, text }),
