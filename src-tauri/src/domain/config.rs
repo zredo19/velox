@@ -596,11 +596,14 @@ mod tests {
         let mut cfg = VeloxConfig::default();
         cfg.git.worktree_root = r"C:\worktrees".into();
         cfg.orchestration.max_spawned = 4;
+        cfg.orchestration.auto_approve_spawn = true;
         cfg.save_to(&path).unwrap();
         let reloaded = VeloxConfig::load_or_default_from(&path);
         assert_eq!(reloaded.git.worktree_root, r"C:\worktrees");
         assert_eq!(reloaded.orchestration.max_spawned, 4);
+        assert!(reloaded.orchestration.auto_approve_spawn);
         assert_eq!(legacy.orchestration.max_spawned, default_max_spawned());
+        assert!(!legacy.orchestration.auto_approve_spawn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -626,12 +629,17 @@ pub struct OrchestrationConfig {
     /// Maximum number of live agent-spawned worker sessions allowed at the same time.
     #[serde(default = "default_max_spawned")]
     pub max_spawned: usize,
+
+    /// Allow agents to spawn worker sessions without asking the user first (off by default).
+    #[serde(default)]
+    pub auto_approve_spawn: bool,
 }
 
 impl Default for OrchestrationConfig {
     fn default() -> Self {
         Self {
             max_spawned: default_max_spawned(),
+            auto_approve_spawn: false,
         }
     }
 }

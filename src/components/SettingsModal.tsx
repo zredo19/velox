@@ -26,6 +26,8 @@ import {
   TeamSettingsSection,
   validateTeamConfig,
 } from "./team/TeamSettingsSection";
+// == Lane I ==
+import { OrchestrationSettingsSection } from "./changes/OrchestrationSettingsSection";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -843,6 +845,8 @@ export function SettingsModal({
               setDraft({ ...draft, team: nextTeam });
             }}
           />
+          {/* == Lane I == */}
+          <OrchestrationSettingsSection value={draft.orchestration} onChange={(orchestration) => setDraft({ ...draft, orchestration })} />
         </div>
 
         {/* Footer */}

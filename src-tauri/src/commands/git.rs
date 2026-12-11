@@ -8,6 +8,7 @@ use crate::git::{
     GitChangesSnapshot, GitCommitResult, GitFileDiff, GitMergeResult, GitPrInfo, GitPrResult,
     GitRepoInfo, RemoveWorktreeMode, RemoveWorktreeResult, WorktreeRemovalPreview,
 };
+use crate::team::api::SpawnRequestTicket;
 use crate::team::delivery::{build_task_input, CHUNK_DELAY_MS};
 use crate::AppState;
 use std::path::Path;
@@ -227,4 +228,37 @@ pub fn git_create_pr(
         title.as_deref(),
         body.as_deref(),
     )
+}
+
+#[tauri::command(async)]
+pub fn list_spawn_requests(state: State<'_, AppState>) -> Vec<SpawnRequestTicket> {
+    state.team.list_spawn_requests()
+}
+
+#[tauri::command]
+pub async fn respond_spawn_request(
+    state: State<'_, AppState>,
+    request_id: String,
+    accept: bool,
+) -> VeloxResult<SpawnRequestTicket> {
+    state.team.respond_spawn_request(&request_id, accept).await
+}
+
+#[tauri::command]
+pub async fn respond_spawn_requests_batch(
+    state: State<'_, AppState>,
+    request_ids: Vec<String>,
+    accept: bool,
+) -> VeloxResult<Vec<SpawnRequestTicket>> {
+    let mut results = Vec::with_capacity(request_ids.len());
+    for id in request_ids {
+        match state.team.respond_spawn_request(&id, accept).await {
+            Ok(ticket) => results.push(ticket),
+            Err(err) => {
+                // If earlier items succeeded, still return the error clearly for the failing item.
+                return Err(err);
+            }
+        }
+    }
+    Ok(results)
 }

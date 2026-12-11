@@ -852,6 +852,23 @@ export const en = {
   "changes.pr.created": "Pull Request created",
   "changes.pr.copyUrl": "Copy link",
   "changes.pr.copied": "PR link copied",
+
+  "spawn.inbox.badge": "Worker request",
+  "spawn.inbox.singleHeader": "{sender} wants to create a worker",
+  "spawn.inbox.workerSender": "{sender} (worker of {leader})",
+  "spawn.inbox.groupHeader": "{sender} wants to create {count} workers",
+  "spawn.inbox.branchMeta": "{agent} · branch {branch}",
+  "spawn.inbox.approve": "Approve",
+  "spawn.inbox.reject": "Reject",
+  "spawn.inbox.approveAll": "Approve all ({count})",
+  "spawn.inbox.rejectAll": "Reject all",
+  "spawn.inbox.moreGroups": "+{count} more worker request group(s)",
+  "spawn.inbox.errRespond": "Could not process worker request",
+
+  "settings.orchestration.title": "Agent orchestration",
+  "settings.orchestration.autoApprove": "Allow agents to create workers without asking",
+  "settings.orchestration.autoApproveHint": "Off by default. When enabled, agents can spawn worktree workers immediately without showing an approval card.",
+  "settings.orchestration.maxSpawned": "Max live agent-spawned workers",
 } as const;
 
 export type MessageKey = keyof typeof en;

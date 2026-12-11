@@ -462,6 +462,31 @@ export interface GitConfig {
 export interface OrchestrationConfig {
   /** Maximum live agent-spawned worker sessions allowed at once (default: 6). */
   maxSpawned: number;
+  /** Allow agents to create worker sessions without asking the user first (off by default). */
+  autoApproveSpawn: boolean;
+}
+
+export type SpawnRequestState = "pending" | "approved" | "rejected" | "expired";
+
+export interface SpawnRequestTicket {
+  requestId: string;
+  state: SpawnRequestState;
+  fromSessionId: string;
+  fromSessionTitle: string;
+  /** Present when the requester is itself a worker spawned by another session. */
+  requesterLeaderTitle?: string;
+  presetId: string;
+  presetLabel: string;
+  repoRoot: string;
+  branch: string;
+  baseBranch: string;
+  title: string;
+  task: string;
+  sessionId?: string;
+  worktreePath?: string;
+  message?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface GitRepoInfo {

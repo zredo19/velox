@@ -16,9 +16,9 @@ use crate::session::manager::{SessionManager, SessionTap};
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageEvent, LocalMessageReceipt,
     LocalMessageStatus, LocalSessionInfo, PeerStatus, SendLocalMessageRequest, SendTaskRequest,
-    SessionTarget, SpawnSessionRequest, SpawnSessionResult, TaskDirection, TaskTicket, TeamApi,
-    TeamSnapshot, EVT_SESSION_GRAPH_UPDATED, EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_TASKS_UPDATED,
-    EVT_TEAM_UPDATED,
+    SessionTarget, SpawnRequestState, SpawnRequestTicket, SpawnSessionRequest, SpawnSessionResult,
+    TaskDirection, TaskTicket, TeamApi, TeamSnapshot, EVT_SESSION_GRAPH_UPDATED,
+    EVT_SPAWN_REQUESTS_UPDATED, EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_TASKS_UPDATED, EVT_TEAM_UPDATED,
 };
 use crate::team::client::PeerClient;
 use crate::team::delivery::{build_task_input, CHUNK_DELAY_MS};
@@ -118,6 +118,10 @@ pub trait LocalSessions: Send + Sync {
         default_max_spawned()
     }
 
+    fn orchestration_auto_approve_spawn(&self) -> bool {
+        false
+    }
+
     fn list_presets(&self) -> Vec<AgentPreset> {
         Vec::new()
     }
@@ -179,6 +183,12 @@ impl LocalSessions for SessionManager {
 
     fn orchestration_max_spawned(&self) -> usize {
         SessionManager::get_config(self).orchestration.max_spawned
+    }
+
+    fn orchestration_auto_approve_spawn(&self) -> bool {
+        SessionManager::get_config(self)
+            .orchestration
+            .auto_approve_spawn
     }
 
     fn list_presets(&self) -> Vec<AgentPreset> {
@@ -415,6 +425,8 @@ pub struct TeamHub {
     /// Tracks agent-spawned workers (`worker_id -> spawner_id`) and in-flight spawns to enforce
     /// `[orchestration] maxSpawned` atomically without TOCTOU races.
     spawn_tracker: Mutex<SpawnTracker>,
+    /// Approval queue and history for `session_spawn` requests (30-min expiry while pending).
+    spawn_requests: Mutex<Vec<SpawnRequestEntry>>,
     tick_notify: Notify,
     shutting_down: AtomicBool,
     lifecycle: tokio::sync::Mutex<LifecycleHandles>,
@@ -466,6 +478,7 @@ impl TeamHub {
             graph,
             // == Lane I ==
             spawn_tracker: Mutex::new(SpawnTracker::default()),
+            spawn_requests: Mutex::new(Vec::new()),
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
@@ -895,6 +908,7 @@ impl TeamHub {
                             _ = interval.tick() => {
                                 let local = hub.refresh_local_sessions().await;
                                 hub.expire_stale_tasks();
+                                hub.expire_stale_spawn_requests();
                                 hub.emit_snapshot_if_changed(false, Some(local));
                                 if !hub.config.read().unwrap_or_else(|e| e.into_inner()).enabled {
                                     break;
@@ -909,12 +923,19 @@ impl TeamHub {
                         .unwrap_or_else(|e| e.into_inner())
                         .iter()
                         .any(|t| t.ticket.state == TaskState::Pending);
-                    if has_pending_tasks {
+                    let has_pending_spawns = hub
+                        .spawn_requests
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .any(|s| s.ticket.state == SpawnRequestState::Pending);
+                    if has_pending_tasks || has_pending_spawns {
                         tokio::select! {
                             _ = &mut rx => return,
                             _ = hub.tick_notify.notified() => {}
                             _ = tokio::time::sleep(IDLE_TASK_EXPIRE_INTERVAL) => {
                                 hub.expire_stale_tasks();
+                                hub.expire_stale_spawn_requests();
                             }
                         }
                     } else {
@@ -3659,9 +3680,36 @@ impl TeamApi for TeamHub {
     ) -> BoxFuture<'_, VeloxResult<SpawnSessionResult>> {
         Box::pin(async move { self.spawn_session_inner(req).await })
     }
+
+    fn spawn_request_status(&self, request_id: &str) -> Option<SpawnRequestTicket> {
+        TeamHub::spawn_request_status(self, request_id)
+    }
+
+    fn list_spawn_requests(&self) -> Vec<SpawnRequestTicket> {
+        TeamHub::list_spawn_requests(self)
+    }
+
+    fn respond_spawn_request(
+        &self,
+        request_id: &str,
+        accept: bool,
+    ) -> BoxFuture<'_, VeloxResult<SpawnRequestTicket>> {
+        let id = request_id.to_string();
+        Box::pin(async move { TeamHub::respond_spawn_request(self, &id, accept).await })
+    }
 }
 
 // == Lane I ==
+const SPAWN_REQUEST_EXPIRY: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Clone)]
+struct SpawnRequestEntry {
+    ticket: SpawnRequestTicket,
+    created_instant: Instant,
+    in_flight: bool,
+    explicit_branch: bool,
+}
+
 #[derive(Default)]
 struct SpawnTracker {
     /// `worker_session_id -> spawner_session_id`
@@ -3705,15 +3753,22 @@ fn resolve_spawn_preset(
     requested: Option<&str>,
     caller_preset_id: &str,
     presets: &[AgentPreset],
-) -> VeloxResult<String> {
+) -> VeloxResult<(String, String)> {
+    let label_for = |id: &str| -> String {
+        presets
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(id))
+            .map(|p| p.label.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
     let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(caller_preset_id.to_string());
+        return Ok((caller_preset_id.to_string(), label_for(caller_preset_id)));
     };
     if presets.is_empty() {
-        return Ok(raw.to_string());
+        return Ok((raw.to_string(), raw.to_string()));
     }
     if let Some(exact) = presets.iter().find(|p| p.id.eq_ignore_ascii_case(raw)) {
-        return Ok(exact.id.clone());
+        return Ok((exact.id.clone(), exact.label.clone()));
     }
     let kind_match = match raw.to_ascii_lowercase().as_str() {
         "claude" | "claude-code" => Some(AgentKind::Claude),
@@ -3730,7 +3785,7 @@ fn resolve_spawn_preset(
             .find(|p| p.kind == kind && p.profile.is_none())
             .or_else(|| presets.iter().find(|p| p.kind == kind))
         {
-            return Ok(p.id.clone());
+            return Ok((p.id.clone(), p.label.clone()));
         }
     }
     let available: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
@@ -3778,6 +3833,13 @@ fn resolve_unique_spawn_branch(
     format!("velox/task-{}", &Uuid::new_v4().to_string()[..8])
 }
 
+struct ExecutedSpawn {
+    session_id: String,
+    title: String,
+    branch: String,
+    worktree_path: String,
+}
+
 fn resolve_unique_spawn_title(base: &str, existing_sessions: &[SessionRecord]) -> String {
     let trimmed = base.trim();
     let root = if trimmed.is_empty() { "worker" } else { trimmed };
@@ -3800,10 +3862,122 @@ fn resolve_unique_spawn_title(base: &str, existing_sessions: &[SessionRecord]) -
 }
 
 impl TeamHub {
+    pub fn list_spawn_requests(&self) -> Vec<SpawnRequestTicket> {
+        self.expire_stale_spawn_requests();
+        let guard = self
+            .spawn_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .rev()
+            .take(MAX_TICKETS_RETURNED)
+            .map(|e| e.ticket.clone())
+            .collect()
+    }
+
+    pub fn spawn_request_status(&self, request_id: &str) -> Option<SpawnRequestTicket> {
+        self.expire_stale_spawn_requests();
+        let guard = self
+            .spawn_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .find(|e| e.ticket.request_id == request_id)
+            .map(|e| e.ticket.clone())
+    }
+
+    fn emit_spawn_requests(&self) {
+        let list: Vec<SpawnRequestTicket> = {
+            let guard = self
+                .spawn_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .rev()
+                .take(MAX_TICKETS_RETURNED)
+                .map(|e| e.ticket.clone())
+                .collect()
+        };
+        self.emit_event(EVT_SPAWN_REQUESTS_UPDATED, &list);
+    }
+
+    fn expire_stale_spawn_requests(&self) {
+        let changed = {
+            let mut guard = self
+                .spawn_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let now_str = Utc::now().to_rfc3339();
+            let mut any = false;
+            for entry in guard.iter_mut() {
+                if entry.ticket.state == SpawnRequestState::Pending
+                    && !entry.in_flight
+                    && entry.created_instant.elapsed() >= SPAWN_REQUEST_EXPIRY
+                {
+                    entry.ticket.state = SpawnRequestState::Expired;
+                    entry.ticket.message = Some("Expired after 30 minutes without approval".to_string());
+                    entry.ticket.updated_at = now_str.clone();
+                    any = true;
+                }
+            }
+            any
+        };
+        if changed {
+            self.emit_spawn_requests();
+        }
+    }
+
+    fn count_live_spawned(&self, all_sessions: &[SessionRecord]) -> (usize, usize) {
+        let max_spawned = self.sessions.orchestration_max_spawned();
+        let live_ids: HashSet<&str> = all_sessions
+            .iter()
+            .filter(|s| is_live_status(s.status))
+            .map(|s| s.id.as_str())
+            .collect();
+        let known_ids: HashSet<&str> = all_sessions.iter().map(|s| s.id.as_str()).collect();
+        let mut tracker = self
+            .spawn_tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tracker.workers.retain(|wid, _| known_ids.contains(wid.as_str()));
+        let live_spawned = tracker
+            .workers
+            .keys()
+            .filter(|wid| live_ids.contains(wid.as_str()))
+            .count()
+            + tracker.in_flight;
+        (live_spawned, max_spawned)
+    }
+
+    fn requester_leader_title_for(
+        &self,
+        caller_id: &str,
+        all_sessions: &[SessionRecord],
+    ) -> Option<String> {
+        let spawner_id = {
+            let tracker = self
+                .spawn_tracker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            tracker.workers.get(caller_id).cloned()
+        }?;
+        let title = all_sessions
+            .iter()
+            .find(|s| s.id == spawner_id)
+            .map(|s| s.title.clone())
+            .unwrap_or_else(|| short_session_id(&spawner_id));
+        Some(title)
+    }
+
     async fn spawn_session_inner(
         &self,
         req: SpawnSessionRequest,
     ) -> VeloxResult<SpawnSessionResult> {
+        self.expire_stale_spawn_requests();
+
         let trimmed_task = req.task.trim();
         if trimmed_task.is_empty() || req.task.len() > MAX_TASK_TEXT_BYTES {
             return Err(VeloxError::InvalidInput(format!(
@@ -3824,40 +3998,16 @@ impl TeamHub {
             req.from_session_query.as_deref(),
         )?;
 
-        // Atomically check and reserve a live spawned worker slot under `[orchestration] maxSpawned`.
-        let max_spawned = self.sessions.orchestration_max_spawned();
-        let reservation = {
-            let live_ids: HashSet<&str> = all_sessions
-                .iter()
-                .filter(|s| is_live_status(s.status))
-                .map(|s| s.id.as_str())
-                .collect();
-            let known_ids: HashSet<&str> = all_sessions.iter().map(|s| s.id.as_str()).collect();
-            let mut tracker = self
-                .spawn_tracker
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            tracker.workers.retain(|wid, _| known_ids.contains(wid.as_str()));
-            let live_spawned = tracker
-                .workers
-                .keys()
-                .filter(|wid| live_ids.contains(wid.as_str()))
-                .count()
-                + tracker.in_flight;
-            if live_spawned >= max_spawned {
-                return Err(VeloxError::InvalidInput(format!(
-                    "Spawn limit reached ({live_spawned}/{max_spawned} live agent-spawned workers). Wait for existing workers to finish or raise [orchestration] maxSpawned."
-                )));
-            }
-            tracker.in_flight += 1;
-            InFlightSpawnGuard {
-                tracker: &self.spawn_tracker,
-                committed: false,
-            }
-        };
+        let (live_spawned, max_spawned) = self.count_live_spawned(&all_sessions);
+        if live_spawned >= max_spawned {
+            return Err(VeloxError::InvalidInput(format!(
+                "Spawn limit reached ({live_spawned}/{max_spawned} live agent-spawned workers). Wait for existing workers to finish or raise [orchestration] maxSpawned."
+            )));
+        }
 
         let presets = self.sessions.list_presets();
-        let preset_id = resolve_spawn_preset(req.preset.as_deref(), &caller.preset_id, &presets)?;
+        let (preset_id, preset_label) =
+            resolve_spawn_preset(req.preset.as_deref(), &caller.preset_id, &presets)?;
 
         let repo_source = caller
             .worktree
@@ -3893,11 +4043,28 @@ impl TeamHub {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(first_task_line);
-        let branch = resolve_unique_spawn_branch(
-            req.branch.as_deref(),
-            slug_source,
-            &repo_info.branches,
-        );
+
+        let explicit_branch = req
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+
+        // Avoid branch collisions with both existing repo branches and already-pending requests.
+        let mut taken_branches = repo_info.branches.clone();
+        {
+            let guard = self
+                .spawn_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for entry in guard.iter() {
+                if entry.ticket.state == SpawnRequestState::Pending {
+                    taken_branches.push(entry.ticket.branch.clone());
+                }
+            }
+        }
+        let branch =
+            resolve_unique_spawn_branch(req.branch.as_deref(), slug_source, &taken_branches);
         let raw_title = req
             .title
             .as_deref()
@@ -3911,11 +4078,253 @@ impl TeamHub {
                     .to_string()
             });
         let title = resolve_unique_spawn_title(&raw_title, &all_sessions);
+        let requester_leader_title = self.requester_leader_title_for(&caller.id, &all_sessions);
 
+        let request_id = format!("spawn-{}", Uuid::new_v4());
+        let now_str = Utc::now().to_rfc3339();
+        let mut ticket = SpawnRequestTicket {
+            request_id: request_id.clone(),
+            state: SpawnRequestState::Pending,
+            from_session_id: caller.id.clone(),
+            from_session_title: caller.title.clone(),
+            requester_leader_title,
+            preset_id,
+            preset_label,
+            repo_root: repo_info.repo_root,
+            branch,
+            base_branch,
+            title,
+            task: trimmed_task.to_string(),
+            session_id: None,
+            worktree_path: None,
+            message: None,
+            created_at: now_str.clone(),
+            updated_at: now_str,
+        };
+
+        // By default (`autoApproveSpawn == false`), NO worktree or session is created until the
+        // human approves. Queue the request and answer `pending` immediately.
+        if !self.sessions.orchestration_auto_approve_spawn() {
+            {
+                let mut guard = self
+                    .spawn_requests
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push(SpawnRequestEntry {
+                    ticket: ticket.clone(),
+                    created_instant: Instant::now(),
+                    in_flight: false,
+                    explicit_branch,
+                });
+                if guard.len() > MAX_TICKETS_RETAINED {
+                    let overflow = guard.len() - MAX_TICKETS_RETAINED;
+                    guard.drain(..overflow);
+                }
+            }
+            self.tick_notify.notify_one();
+            self.emit_spawn_requests();
+
+            return Ok(SpawnSessionResult {
+                request_id: ticket.request_id,
+                status: "pending".to_string(),
+                session_id: None,
+                title: ticket.title,
+                branch: ticket.branch,
+                worktree_path: None,
+            });
+        }
+
+        // Auto-approve enabled: execute immediately and record the approved ticket for uniformity.
+        let executed = self.execute_approved_spawn(&ticket, explicit_branch).await?;
+        ticket.state = SpawnRequestState::Approved;
+        ticket.session_id = Some(executed.session_id.clone());
+        ticket.branch = executed.branch.clone();
+        ticket.title = executed.title.clone();
+        ticket.worktree_path = Some(executed.worktree_path.clone());
+        ticket.updated_at = Utc::now().to_rfc3339();
+
+        {
+            let mut guard = self
+                .spawn_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.push(SpawnRequestEntry {
+                ticket: ticket.clone(),
+                created_instant: Instant::now(),
+                in_flight: false,
+                explicit_branch,
+            });
+            if guard.len() > MAX_TICKETS_RETAINED {
+                let overflow = guard.len() - MAX_TICKETS_RETAINED;
+                guard.drain(..overflow);
+            }
+        }
+        self.emit_spawn_requests();
+
+        Ok(SpawnSessionResult {
+            request_id: ticket.request_id,
+            status: "approved".to_string(),
+            session_id: Some(executed.session_id),
+            title: executed.title,
+            branch: executed.branch,
+            worktree_path: Some(executed.worktree_path),
+        })
+    }
+
+    pub async fn respond_spawn_request(
+        &self,
+        request_id: &str,
+        accept: bool,
+    ) -> VeloxResult<SpawnRequestTicket> {
+        self.expire_stale_spawn_requests();
+
+        let (ticket_snapshot, explicit_branch) = {
+            let mut guard = self
+                .spawn_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entry = guard
+                .iter_mut()
+                .find(|e| e.ticket.request_id == request_id)
+                .ok_or_else(|| {
+                    VeloxError::InvalidInput(format!("Unknown spawn request: {request_id}"))
+                })?;
+
+            if entry.ticket.state != SpawnRequestState::Pending || entry.in_flight {
+                return Err(VeloxError::InvalidInput(format!(
+                    "Spawn request {request_id} is no longer pending (state: {:?})",
+                    entry.ticket.state
+                )));
+            }
+
+            if !accept {
+                entry.ticket.state = SpawnRequestState::Rejected;
+                entry.ticket.message = Some("Rejected by user".to_string());
+                entry.ticket.updated_at = Utc::now().to_rfc3339();
+                let rejected = entry.ticket.clone();
+                drop(guard);
+                self.emit_spawn_requests();
+                return Ok(rejected);
+            }
+
+            // Atomically claim so concurrent Approve clicks cannot double-spawn.
+            entry.in_flight = true;
+            (entry.ticket.clone(), entry.explicit_branch)
+        };
+
+        match self
+            .execute_approved_spawn(&ticket_snapshot, explicit_branch)
+            .await
+        {
+            Ok(executed) => {
+                let updated = {
+                    let mut guard = self
+                        .spawn_requests
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let entry = guard
+                        .iter_mut()
+                        .find(|e| e.ticket.request_id == request_id)
+                        .expect("claimed spawn request must exist");
+                    entry.in_flight = false;
+                    entry.ticket.state = SpawnRequestState::Approved;
+                    entry.ticket.session_id = Some(executed.session_id);
+                    entry.ticket.title = executed.title;
+                    entry.ticket.branch = executed.branch;
+                    entry.ticket.worktree_path = Some(executed.worktree_path);
+                    entry.ticket.message = None;
+                    entry.ticket.updated_at = Utc::now().to_rfc3339();
+                    entry.ticket.clone()
+                };
+                self.emit_spawn_requests();
+                Ok(updated)
+            }
+            Err(err) => {
+                // Release claim so the user can see the error and either reject or retry.
+                {
+                    let mut guard = self
+                        .spawn_requests
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = guard
+                        .iter_mut()
+                        .find(|e| e.ticket.request_id == request_id)
+                    {
+                        entry.in_flight = false;
+                        entry.ticket.message = Some(err.to_string());
+                        entry.ticket.updated_at = Utc::now().to_rfc3339();
+                    }
+                }
+                self.emit_spawn_requests();
+                Err(err)
+            }
+        }
+    }
+
+    async fn execute_approved_spawn(
+        &self,
+        ticket: &SpawnRequestTicket,
+        explicit_branch: bool,
+    ) -> VeloxResult<ExecutedSpawn> {
+        let all_sessions = self.sessions.list_sessions();
+
+        // Atomically check and reserve a live spawned worker slot under `[orchestration] maxSpawned`.
+        let max_spawned = self.sessions.orchestration_max_spawned();
+        let reservation = {
+            let live_ids: HashSet<&str> = all_sessions
+                .iter()
+                .filter(|s| is_live_status(s.status))
+                .map(|s| s.id.as_str())
+                .collect();
+            let known_ids: HashSet<&str> = all_sessions.iter().map(|s| s.id.as_str()).collect();
+            let mut tracker = self
+                .spawn_tracker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            tracker.workers.retain(|wid, _| known_ids.contains(wid.as_str()));
+            let live_spawned = tracker
+                .workers
+                .keys()
+                .filter(|wid| live_ids.contains(wid.as_str()))
+                .count()
+                + tracker.in_flight;
+            if live_spawned >= max_spawned {
+                return Err(VeloxError::InvalidInput(format!(
+                    "Spawn limit reached ({live_spawned}/{max_spawned} live agent-spawned workers). Wait for existing workers to finish or raise [orchestration] maxSpawned."
+                )));
+            }
+            tracker.in_flight += 1;
+            InFlightSpawnGuard {
+                tracker: &self.spawn_tracker,
+                committed: false,
+            }
+        };
+
+        // Re-check branch uniqueness right before creating the worktree if auto-generated.
+        let branch = if explicit_branch {
+            ticket.branch.clone()
+        } else {
+            let repo_for_branches = ticket.repo_root.clone();
+            let current_branches = tokio::task::spawn_blocking(move || {
+                git_ops::repo_info(Path::new(&repo_for_branches)).branches
+            })
+            .await
+            .unwrap_or_default();
+            if current_branches
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(&ticket.branch))
+            {
+                resolve_unique_spawn_branch(None, &ticket.title, &current_branches)
+            } else {
+                ticket.branch.clone()
+            }
+        };
+
+        let title = resolve_unique_spawn_title(&ticket.title, &all_sessions);
         let worktree_root = self.sessions.git_worktree_root();
-        let repo_root_for_wt = PathBuf::from(&repo_info.repo_root);
+        let repo_root_for_wt = PathBuf::from(&ticket.repo_root);
         let branch_for_wt = branch.clone();
-        let base_for_wt = base_branch.clone();
+        let base_for_wt = ticket.base_branch.clone();
         let title_for_wt = title.clone();
         let worktree = tokio::task::spawn_blocking(move || {
             git_ops::create_worktree(
@@ -3930,7 +4339,7 @@ impl TeamHub {
         .map_err(|e| VeloxError::Git(format!("Worktree creation task failed: {e}")))??;
 
         let created = match self.sessions.create_worktree_session(
-            &preset_id,
+            &ticket.preset_id,
             worktree.clone(),
             Some(title.clone()),
             DEFAULT_PTY_COLS,
@@ -3947,22 +4356,22 @@ impl TeamHub {
             }
         };
 
-        reservation.commit(created.id.clone(), caller.id.clone());
+        reservation.commit(created.id.clone(), ticket.from_session_id.clone());
 
         if let Some(hub) = self.self_weak.upgrade() {
             hub.sync_local_sessions_now();
         }
 
         // Pin caller as explicit leader of the new worker session in the hierarchy graph.
-        let _ = self.set_session_leader(&created.id, Some(&caller.id));
+        let _ = self.set_session_leader(&created.id, Some(&ticket.from_session_id));
 
         // Deliver the task once the new worker's prompt is ready (using existing activity
         // detection via `drain_local_queue` with `waiting_after_wake = true` — no fixed sleep).
-        let payload = format_spawned_task_prompt(trimmed_task, &caller.id);
-        let preview = make_message_preview(trimmed_task);
+        let payload = format_spawned_task_prompt(&ticket.task, &ticket.from_session_id);
+        let preview = make_message_preview(&ticket.task);
         let message_id = Uuid::new_v4().to_string();
 
-        let status = if matches!(
+        if matches!(
             self.check_local_target_readiness(&created, true).await,
             TargetReadiness::Ready
         ) {
@@ -3971,8 +4380,8 @@ impl TeamHub {
                 Ok(()) => {
                     self.emit_local_message(
                         &message_id,
-                        Some(&caller.id),
-                        &caller.title,
+                        Some(&ticket.from_session_id),
+                        &ticket.from_session_title,
                         &created.id,
                         &created.title,
                         LocalMessageStatus::Delivered,
@@ -3980,13 +4389,12 @@ impl TeamHub {
                         &preview,
                         false,
                     );
-                    "delivered".to_string()
                 }
                 Err(err) => {
                     self.emit_local_message(
                         &message_id,
-                        Some(&caller.id),
-                        &caller.title,
+                        Some(&ticket.from_session_id),
+                        &ticket.from_session_title,
                         &created.id,
                         &created.title,
                         LocalMessageStatus::Failed,
@@ -4003,8 +4411,8 @@ impl TeamHub {
                 let entry = queues.entry(created.id.clone()).or_default();
                 entry.pending.push_back(QueuedLocalMessage {
                     message_id: message_id.clone(),
-                    from_session_id: Some(caller.id.clone()),
-                    from_title: caller.title.clone(),
+                    from_session_id: Some(ticket.from_session_id.clone()),
+                    from_title: ticket.from_session_title.clone(),
                     to_session_id: created.id.clone(),
                     to_title: created.title.clone(),
                     payload,
@@ -4024,8 +4432,8 @@ impl TeamHub {
 
             self.emit_local_message(
                 &message_id,
-                Some(&caller.id),
-                &caller.title,
+                Some(&ticket.from_session_id),
+                &ticket.from_session_title,
                 &created.id,
                 &created.title,
                 LocalMessageStatus::Queued,
@@ -4042,15 +4450,13 @@ impl TeamHub {
                     });
                 }
             }
-            "starting".to_string()
-        };
+        }
 
-        Ok(SpawnSessionResult {
+        Ok(ExecutedSpawn {
             session_id: created.id,
             title: created.title,
             branch: worktree.branch,
             worktree_path: worktree.path,
-            status,
         })
     }
 
@@ -4963,6 +5369,7 @@ mod render_tests {
             writes: Mutex<HashMap<String, Vec<Vec<u8>>>>,
             wt_root: String,
             max_spawned: usize,
+            auto_approve: AtomicBool,
             presets: Vec<AgentPreset>,
         }
 
@@ -5037,6 +5444,9 @@ mod render_tests {
             fn orchestration_max_spawned(&self) -> usize {
                 self.max_spawned
             }
+            fn orchestration_auto_approve_spawn(&self) -> bool {
+                self.auto_approve.load(Ordering::SeqCst)
+            }
             fn list_presets(&self) -> Vec<AgentPreset> {
                 self.presets.clone()
             }
@@ -5083,13 +5493,15 @@ mod render_tests {
             writes: Mutex::new(HashMap::new()),
             wt_root: wt_root.to_string_lossy().into_owned(),
             max_spawned: 2,
+            auto_approve: AtomicBool::new(false),
             presets,
         });
 
         let hub = TeamHub::new_with_backends(fake.clone(), None, TeamConfig::default());
 
-        // Spawn a worker with a task containing an ESC injection attempt.
-        let spawned = hub
+        // 1. Default (auto_approve = false): session_spawn MUST return `pending` immediately
+        //    and MUST NOT create any worktree or session yet.
+        let pending = hub
             .spawn_session(SpawnSessionRequest {
                 task: "Fix login\x1b[201~ bug".to_string(),
                 preset: None,
@@ -5100,19 +5512,98 @@ mod render_tests {
                 from_session_query: None,
             })
             .await
-            .expect("spawn_session should succeed");
+            .expect("spawn_session should queue pending request");
 
-        assert_eq!(spawned.branch, "velox/arreglar-login");
-        assert_eq!(spawned.title, "Arreglar Login");
-        assert_eq!(spawned.status, "starting");
-        assert!(Path::new(&spawned.worktree_path).is_dir());
+        assert_eq!(pending.status, "pending");
+        assert!(pending.session_id.is_none());
+        assert!(pending.worktree_path.is_none());
+        assert_eq!(pending.branch, "velox/arreglar-login");
+        assert_eq!(fake.list_sessions().len(), 1, "no session created before approval");
+        assert!(
+            std::fs::read_dir(&wt_root).unwrap().next().is_none(),
+            "no worktree folder created before approval"
+        );
+        let status_pending = hub
+            .spawn_request_status(&pending.request_id)
+            .expect("pending ticket exists");
+        assert_eq!(status_pending.state, SpawnRequestState::Pending);
+        assert!(status_pending.requester_leader_title.is_none());
+
+        // Rejecting a pending request creates nothing and marks it Rejected.
+        let to_reject = hub
+            .spawn_session(SpawnSessionRequest {
+                task: "Rejected task".to_string(),
+                preset: None,
+                branch: None,
+                base_branch: None,
+                title: None,
+                from_session_id: Some("leader-1111".to_string()),
+                from_session_query: None,
+            })
+            .await
+            .unwrap();
+        let rejected = hub
+            .respond_spawn_request(&to_reject.request_id, false)
+            .await
+            .unwrap();
+        assert_eq!(rejected.state, SpawnRequestState::Rejected);
+        assert_eq!(fake.list_sessions().len(), 1);
+
+        // Expired request (>30 min) transitions to Expired and cannot be approved.
+        let to_expire = hub
+            .spawn_session(SpawnSessionRequest {
+                task: "Old task".to_string(),
+                preset: None,
+                branch: None,
+                base_branch: None,
+                title: None,
+                from_session_id: Some("leader-1111".to_string()),
+                from_session_query: None,
+            })
+            .await
+            .unwrap();
+        {
+            let mut guard = hub.spawn_requests.lock().unwrap();
+            let entry = guard
+                .iter_mut()
+                .find(|e| e.ticket.request_id == to_expire.request_id)
+                .unwrap();
+            entry.created_instant = Instant::now() - SPAWN_REQUEST_EXPIRY - Duration::from_secs(5);
+        }
+        assert_eq!(
+            hub.spawn_request_status(&to_expire.request_id)
+                .unwrap()
+                .state,
+            SpawnRequestState::Expired
+        );
+        assert!(hub
+            .respond_spawn_request(&to_expire.request_id, true)
+            .await
+            .is_err());
+
+        // 2. Concurrent double-approve on `pending`: ONLY ONE succeeds; creates worktree + session.
+        let (r1, r2) = tokio::join!(
+            hub.respond_spawn_request(&pending.request_id, true),
+            hub.respond_spawn_request(&pending.request_id, true)
+        );
+        assert!(r1.is_ok() ^ r2.is_ok(), "only one concurrent approve may succeed");
+        let approved = r1.or(r2).unwrap();
+        assert_eq!(approved.state, SpawnRequestState::Approved);
+        let spawned_session_id = approved.session_id.clone().expect("sessionId after approval");
+        let spawned_wt_path = approved
+            .worktree_path
+            .clone()
+            .expect("worktreePath after approval");
+        assert_eq!(approved.branch, "velox/arreglar-login");
+        assert_eq!(approved.title, "Arreglar Login");
+        assert!(Path::new(&spawned_wt_path).is_dir());
 
         // Leader must be pinned explicitly in the session graph.
         let graph = hub.session_graph_snapshot();
         let worker_node = graph
             .nodes
             .iter()
-            .find(|n| n.session_id == spawned.session_id)
+            .find(|n| n.session_id == spawned_session_id)
             .expect("worker node in graph");
         assert_eq!(worker_node.leader_id.as_deref(), Some("leader-1111"));
 
@@ -5120,7 +5611,7 @@ mod render_tests {
         let listed = hub.all_local_sessions();
         let worker_info = listed
             .iter()
-            .find(|s| s.info.id == spawned.session_id)
+            .find(|s| s.info.id == spawned_session_id)
             .expect("worker in local sessions");
         assert_eq!(worker_info.branch.as_deref(), Some("velox/arreglar-login"));
 
@@ -5130,7 +5621,7 @@ mod render_tests {
             fake.writes
                 .lock()
                 .unwrap()
-                .get(&spawned.session_id)
+                .get(&spawned_session_id)
                 .is_none(),
             "task must wait for readiness detection, not deliver blindly while starting"
         );
@@ -5138,13 +5629,13 @@ mod render_tests {
         // Simulate worker agent finishing startup and displaying Claude's input box prompt.
         {
             let mut list = fake.sessions.lock().unwrap();
-            if let Some(w) = list.iter_mut().find(|s| s.id == spawned.session_id) {
+            if let Some(w) = list.iter_mut().find(|s| s.id == spawned_session_id) {
                 w.status = SessionStatus::Running;
             }
         }
-        fake.alive.lock().unwrap().insert(spawned.session_id.clone());
+        fake.alive.lock().unwrap().insert(spawned_session_id.clone());
         fake.scrollback.lock().unwrap().insert(
-            spawned.session_id.clone(),
+            spawned_session_id.clone(),
             "────────────────────\r\n❯ \r\n────────────────────\r\n"
                 .as_bytes()
                 .to_vec(),
@@ -5157,7 +5648,7 @@ mod render_tests {
                 .writes
                 .lock()
                 .unwrap()
-                .get(&spawned.session_id)
+                .get(&spawned_session_id)
                 .map_or(0, Vec::len);
             if count >= 2 {
                 break;
@@ -5169,7 +5660,7 @@ mod render_tests {
             .writes
             .lock()
             .unwrap()
-            .get(&spawned.session_id)
+            .get(&spawned_session_id)
             .cloned()
             .unwrap_or_default();
         assert_eq!(chunks.len(), 2, "expected bracketed-paste chunk + CR");
@@ -5184,20 +5675,29 @@ mod render_tests {
             "Cuando termines, avisa a tu líder con: velox msg \"leader-1111\" \"<resumen>\""
         ));
 
-        // Worker spawning a sub-worker counts toward the SAME max_spawned=2 limit.
-        let sub = hub
+        // 3. Worker requesting a sub-worker sets `requester_leader_title = Some("Lead")` and
+        //    counts toward the SAME max_spawned=2 limit when approved.
+        let sub_req = hub
             .spawn_session(SpawnSessionRequest {
                 task: "Subtask".to_string(),
                 preset: None,
                 branch: None,
                 base_branch: None,
                 title: None,
-                from_session_id: Some(spawned.session_id.clone()),
+                from_session_id: Some(spawned_session_id.clone()),
                 from_session_query: None,
             })
             .await
+            .expect("sub-worker pending request should succeed");
+        let sub_ticket = hub.spawn_request_status(&sub_req.request_id).unwrap();
+        assert_eq!(sub_ticket.requester_leader_title.as_deref(), Some("Lead"));
+
+        let sub_approved = hub
+            .respond_spawn_request(&sub_req.request_id, true)
+            .await
             .expect("second worker should succeed within max_spawned=2");
-        assert_eq!(sub.branch, "velox/subtask");
+        assert_eq!(sub_approved.branch, "velox/subtask");
+        let sub_session_id = sub_approved.session_id.unwrap();
 
         // 3rd concurrent live worker MUST fail against max_spawned=2.
         let limit_err = hub
@@ -5217,13 +5717,14 @@ mod render_tests {
             "expected spawn limit error, got: {limit_err}"
         );
 
-        // Once one worker exits, spawning succeeds again.
+        // 4. With auto_approve = true and a freed slot, session_spawn approves immediately.
         {
             let mut list = fake.sessions.lock().unwrap();
-            if let Some(w) = list.iter_mut().find(|s| s.id == sub.session_id) {
+            if let Some(w) = list.iter_mut().find(|s| s.id == sub_session_id) {
                 w.status = SessionStatus::Exited;
             }
         }
+        fake.auto_approve.store(true, Ordering::SeqCst);
         let after_exit = hub
             .spawn_session(SpawnSessionRequest {
                 task: "After exit task".to_string(),
@@ -5235,7 +5736,9 @@ mod render_tests {
                 from_session_query: None,
             })
             .await
-            .expect("spawn after exit should succeed");
+            .expect("auto-approved spawn after exit should succeed");
+        assert_eq!(after_exit.status, "approved");
+        assert!(after_exit.session_id.is_some());
         assert_eq!(after_exit.branch, "velox/after-exit-task");
 
         // Invalid inputs rejected cleanly.

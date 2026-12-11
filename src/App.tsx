@@ -4,6 +4,8 @@ import { useSessions } from "./hooks/useSessions";
 import { useSessionHierarchy } from "./hooks/useSessionHierarchy";
 import { useTelemetryStoreLifecycle } from "./hooks/useSystemTelemetry";
 import { useTeam } from "./hooks/useTeam";
+// == Lane I ==
+import { useSpawnRequests } from "./hooks/useSpawnRequests";
 import {
   findMatchingWorkspace,
   getFolderBasename,
@@ -106,6 +108,11 @@ const ChangesPanel = lazy(() =>
 const CloseWorktreeDialog = lazy(() =>
   import("./components/changes/CloseWorktreeDialog").then((m) => ({
     default: m.CloseWorktreeDialog,
+  })),
+);
+const SpawnInbox = lazy(() =>
+  import("./components/changes/SpawnInbox").then((m) => ({
+    default: m.SpawnInbox,
   })),
 );
 
@@ -235,6 +242,9 @@ export function App() {
     respond,
     refresh: refreshTeam,
   } = useTeam({ onRemoteAutoMessage: handleRemoteAutoMessage });
+  // == Lane I ==
+  const { pendingSpawnRequests, respondSpawnRequest, respondSpawnRequestsBatch } =
+    useSpawnRequests();
 
   const handleHierarchyError = useCallback(
     (msg: string) => showToast(msg, 3500),
@@ -1443,6 +1453,18 @@ export function App() {
       {pendingIncoming.length > 0 && (
         <Suspense fallback={null}>
           <TaskInbox pendingIncoming={pendingIncoming} onRespond={respond} />
+        </Suspense>
+      )}
+
+      {/* == Lane I == */}
+      {pendingSpawnRequests.length > 0 && (
+        <Suspense fallback={null}>
+          <SpawnInbox
+            pendingRequests={pendingSpawnRequests}
+            offsetForTasks={pendingIncoming.length > 0}
+            onRespond={respondSpawnRequest}
+            onRespondBatch={respondSpawnRequestsBatch}
+          />
         </Suspense>
       )}
     </div>
