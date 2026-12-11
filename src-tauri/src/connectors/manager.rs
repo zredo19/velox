@@ -223,9 +223,8 @@ pub fn list(
                 }
                 rt = runtime(&record.backend).unwrap_or_default();
             }
-            let values: FieldValues = field_values.clone().into_iter().collect();
             ConnectorInfo {
-                command_line: display_command(&entry, &values),
+                command_line: display_command(&entry),
                 custom: custom_ids.contains(&entry.id.as_str()),
                 entry,
                 state,

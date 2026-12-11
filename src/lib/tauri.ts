@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import { createMockSessionGraph } from "./sessionGraphMock.ts";
+// == Lane K ==
+import { connectorsTauriApi, createConnectorsMock } from "./connectorsApi.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
@@ -772,6 +774,8 @@ function createDevMockApi() {
     onSessionSpawnFailed: async (): Promise<UnlistenFn> => () => {},
     onTelemetryUpdated: async (): Promise<UnlistenFn> => () => {},
     onMcpUpdated: async (): Promise<UnlistenFn> => () => {},
+    // == Lane K ==
+    ...createConnectorsMock(),
   };
 }
 
@@ -932,6 +936,8 @@ const tauriApi = {
     cb: (ev: McpGatewaySnapshot) => void,
   ): Promise<UnlistenFn> =>
     listen<McpGatewaySnapshot>("mcp-updated", (e) => cb(e.payload)),
+  // == Lane K ==
+  ...connectorsTauriApi,
 };
 
 export const veloxApi =

@@ -183,6 +183,40 @@ pub async fn test_connector(
     parse_tools(response)
 }
 
+/// Opens a connector's documentation (`link` = "docs") or a field's "where do I get it?" page
+/// (`link` = field key) in the default browser. Only https URLs from the catalog are opened.
+#[tauri::command]
+pub async fn open_connector_link(
+    state: State<'_, AppState>,
+    id: String,
+    link: String,
+) -> VeloxResult<()> {
+    let paths = connector_paths(&state)?;
+    tokio::task::spawn_blocking(move || -> VeloxResult<()> {
+        let entry = manager::catalog_entry(&paths, &id)?;
+        let url = if link == "docs" {
+            entry.docs_url.clone()
+        } else {
+            entry
+                .fields
+                .iter()
+                .find(|f| f.key == link)
+                .and_then(|f| f.help_url.clone())
+        }
+        .ok_or_else(|| VeloxError::InvalidInput(format!("No link '{link}' for {id}")))?;
+        let safe = url.starts_with("https://")
+            && !url.contains(|c: char| c.is_whitespace() || c == '"' || c == '^' || c == '&');
+        if !safe {
+            return Err(VeloxError::InvalidInput("Refusing to open a non-https link".to_string()));
+        }
+        // explorer.exe hands a URL to the default browser without going through a shell.
+        std::process::Command::new("explorer.exe").arg(&url).spawn()?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| VeloxError::Mcp(e.to_string()))?
+}
+
 async fn with_timeout<F>(limit: Duration, fut: F) -> VeloxResult<Option<Value>>
 where
     F: std::future::Future<Output = VeloxResult<Option<Value>>>,

@@ -18,6 +18,9 @@ export const connectorsTauriApi = {
   /** With `fields`: a throwaway run with those values; without: through the gateway. */
   testConnector: (id: string, fields: Record<string, string> | null) =>
     invoke<ConnectorTestResult>("test_connector", { id, fields }),
+  /** `link`: "docs" or a field key (its "where do I get it?" page). */
+  openConnectorLink: (id: string, link: string) =>
+    invoke<void>("open_connector_link", { id, link }),
 };
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -160,11 +163,15 @@ export function createConnectorsMock() {
   };
 
   return {
-    listConnectors: async () => {
+    listConnectors: async (): Promise<ConnectorsOverview> => {
       await delay(200);
       return overview;
     },
-    enableConnector: async (id: string, fields: Record<string, string>, targets: string[]) => {
+    enableConnector: async (
+      id: string,
+      fields: Record<string, string>,
+      targets: string[],
+    ): Promise<EnableConnectorResult> => {
       await delay(600);
       const entry = overview.connectors.find((c) => c.id === id);
       const secrets = (entry?.fields ?? [])
@@ -185,7 +192,7 @@ export function createConnectorsMock() {
         overview,
       };
     },
-    disableConnector: async (id: string, removeSecrets: boolean) => {
+    disableConnector: async (id: string, removeSecrets: boolean): Promise<DisableConnectorResult> => {
       await delay(400);
       update(id, {
         state: "off",
@@ -195,7 +202,10 @@ export function createConnectorsMock() {
       });
       return { outcome: { skipped: [] }, overview };
     },
-    testConnector: async (id: string) => {
+    openConnectorLink: async (id: string, link: string): Promise<void> => {
+      console.info("[connectors mock] open link", id, link);
+    },
+    testConnector: async (id: string): Promise<ConnectorTestResult> => {
       await delay(900);
       if (id === "postgres") throw new Error("MCP backend 'postgres-test': connection refused");
       return { toolCount: 23, tools: Array.from({ length: 23 }, (_, i) => `tool_${i + 1}`) };

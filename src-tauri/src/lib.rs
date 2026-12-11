@@ -115,6 +115,7 @@ pub fn run() {
             commands::connectors::enable_connector,
             commands::connectors::disable_connector,
             commands::connectors::test_connector,
+            commands::connectors::open_connector_link,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

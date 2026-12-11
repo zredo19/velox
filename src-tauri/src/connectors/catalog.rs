@@ -274,8 +274,16 @@ fn build(
     }
 }
 
-/// The command line shown before "Connect" (installs from the internet): secrets masked.
-pub fn display_command(entry: &CatalogEntry, values: &FieldValues) -> String {
+/// The command line shown before "Connect" (installs from the internet). Non-secret fields stay
+/// as `{field}` placeholders the dialog fills as the user types; secrets never appear.
+pub fn display_command(entry: &CatalogEntry) -> String {
+    let placeholders: FieldValues = entry
+        .fields
+        .iter()
+        .filter(|f| !f.is_secret())
+        .map(|f| (f.key.clone(), format!("{{{}}}", f.key)))
+        .collect();
+    let values = &placeholders;
     let all_stored: Vec<String> = entry
         .fields
         .iter()
@@ -449,7 +457,12 @@ mod tests {
             "databaseUri".to_string(),
             "postgresql://u:pw@h/db".to_string(),
         )]);
-        let shown = display_command(&pg, &values);
+        let shown = display_command(&pg);
+        assert!(!values.is_empty());
+        assert_eq!(
+            display_command(&entry("filesystem")),
+            "npx -y @modelcontextprotocol/server-filesystem {folder}"
+        );
         assert_eq!(shown, "uvx postgres-mcp --access-mode=restricted");
         assert!(!shown.contains("pw"));
     }

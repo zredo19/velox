@@ -44,6 +44,7 @@ import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
 import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
+import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
   AgentKind,
@@ -1230,6 +1231,9 @@ export function App() {
             onLaunch={handleLaunch}
           />
         )}
+
+        {/* == Lane K == */}
+        <ConnectorsHost />
 
         {mcpDrawerOpen && (
           <McpDrawer

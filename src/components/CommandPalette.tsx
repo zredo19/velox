@@ -26,6 +26,9 @@ import {
   ZoomOut,
   RotateCcw,
 } from "lucide-react";
+// == Lane K ==
+import { Plug } from "lucide-react";
+import { openConnectorsPanel } from "../lib/connectors";
 import type { AgentPreset, SessionRecord } from "../types/ipc";
 import { THEME_OPTIONS } from "../themes/registry";
 import type { ColorMode, ThemePreference } from "../themes/types";
@@ -324,6 +327,17 @@ export function CommandPalette({
         shortcut: "Ctrl+Shift+M",
         icon: <Server className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
         run: onToggleMcpDrawer,
+      },
+      // == Lane K ==
+      {
+        id: "action:connectors",
+        section: "actions",
+        label: t("palette.action.connectors"),
+        subtitle: t("palette.action.connectors.sub"),
+        keywords: "connectors conectores integrations integraciones mcp github linear notion supabase sentry",
+        shortcut: "Ctrl+Shift+K",
+        icon: <Plug className="w-4 h-4 text-[var(--velox-ink-secondary)]" />,
+        run: openConnectorsPanel,
       },
       {
         id: "action:themes",
