@@ -210,6 +210,8 @@ export interface MobileStatus {
   assetsAvailable: boolean;
   devices: MobileDeviceInfo[];
   connectedDeviceIds: string[];
+  /** The pairing code was burned by too many wrong attempts: generate a new one. */
+  pairingExpired: boolean;
 }
 
 export interface MobilePairingInfo {

@@ -15,7 +15,7 @@ use chrono::Utc;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -46,6 +46,8 @@ pub struct MobileStatus {
     pub devices: Vec<DeviceInfo>,
     /// Ids of the devices connected right now.
     pub connected_device_ids: Vec<String>,
+    /// The pairing code was invalidated by too many wrong attempts: generate a new one.
+    pub pairing_expired: bool,
 }
 
 /// State of the remote (iroh) endpoint, shown in the desktop settings.
@@ -123,6 +125,7 @@ pub struct MobileService {
     lifecycle: tokio::sync::Mutex<Option<ServerHandle>>,
     remote_task: tokio::sync::Mutex<Option<RemoteHandle>>,
     remote_profile: RwLock<RemoteProfile>,
+    remote_max_conns: AtomicUsize,
     watcher_running: AtomicBool,
     nudge: Notify,
     listener: RwLock<Option<StatusListener>>,
@@ -216,6 +219,7 @@ impl MobileService {
             next_conn_id: AtomicU64::new(1),
             lifecycle: tokio::sync::Mutex::new(None),
             remote_task: tokio::sync::Mutex::new(None),
+            remote_max_conns: AtomicUsize::new(crate::mobile::remote::MAX_REMOTE_CONNECTIONS),
             // Unit tests stay offline unless they opt in with set_remote_profile.
             remote_profile: RwLock::new(if cfg!(test) {
                 RemoteProfile::Off
@@ -306,13 +310,19 @@ impl MobileService {
         }
         let profile = self.remote_profile.read().unwrap_or_else(|e| e.into_inner()).clone();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let task = spawn_remote(Arc::clone(self), cfg, profile, shutdown_rx);
+        let max_conns = self.remote_max_conns.load(Ordering::Relaxed);
+        let task = spawn_remote(Arc::clone(self), cfg, profile, max_conns, shutdown_rx);
         *slot = Some(RemoteHandle { shutdown_tx, task });
     }
 
     #[cfg(test)]
     pub(crate) fn set_remote_profile(&self, profile: RemoteProfile) {
         *self.remote_profile.write().unwrap_or_else(|e| e.into_inner()) = profile;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_remote_max_conns(&self, max: usize) {
+        self.remote_max_conns.store(max, Ordering::Relaxed);
     }
 
     pub(crate) fn set_remote_status(&self, status: RemoteStatus) {
@@ -435,6 +445,7 @@ impl MobileService {
             assets_available,
             devices: self.devices.list(),
             connected_device_ids: connected,
+            pairing_expired: self.pairing.is_exhausted(),
         }
     }
 
@@ -514,7 +525,12 @@ impl MobileService {
         key: PairKey,
         endpoint_id: Option<String>,
     ) -> Result<String, PairFailure> {
-        self.pairing.redeem_detailed(code, key, Instant::now())?;
+        if let Err(failure) = self.pairing.redeem_detailed(code, key, Instant::now()) {
+            if self.pairing.is_exhausted() {
+                self.notify_status();
+            }
+            return Err(failure);
+        }
         match self.devices.add_with_endpoint(device_name, endpoint_id) {
             Ok((_, token)) => {
                 self.notify_status();

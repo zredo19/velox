@@ -16,6 +16,10 @@ struct Remote {
 }
 
 async fn start_remote() -> Remote {
+    start_remote_with(32).await
+}
+
+async fn start_remote_with(max_conns: usize) -> Remote {
     let fake = Arc::new(Fake::default());
     fake.sessions
         .lock()
@@ -38,6 +42,7 @@ async fn start_remote() -> Remote {
         lookup: lookup.clone(),
         key_path: dir.join("mobile_key"),
     });
+    svc.set_remote_max_conns(max_conns);
     svc.start(Arc::new(FakeBackend(fake)), Arc::new(FakeAssets), None);
     let deadline = Instant::now() + Duration::from_secs(10);
     let pc = loop {
@@ -237,6 +242,55 @@ async fn silent_phone_is_dropped_after_the_auth_window() {
     let (_c, _send, mut recv) = open(&ep, r.pc).await;
     assert!(closed(&mut recv).await);
     assert!(started.elapsed() >= AUTH_TIMEOUT - Duration::from_millis(500));
+    r.svc.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn too_many_wrong_codes_burn_the_code_even_with_fresh_keys() {
+    let r = start_remote().await;
+    let info = r.svc.start_pairing().unwrap();
+    assert!(!r.svc.status().pairing_expired);
+    // Every attempt comes from a brand-new key, so the per-endpoint limit never kicks in.
+    for _ in 0..10 {
+        let ep = phone(&r).await;
+        assert_eq!(pair_remote(&ep, r.pc, "AAAAAAAA").await["code"], "badCode");
+    }
+    assert!(r.svc.status().pairing_expired);
+    let ep = phone(&r).await;
+    let reply = pair_remote(&ep, r.pc, &info.code).await;
+    assert_eq!(reply["type"], "pairError");
+    assert_eq!(reply["code"], "expired");
+    assert!(r.svc.devices.list().is_empty());
+    // A new code works again and clears the flag.
+    let fresh = r.svc.start_pairing().unwrap();
+    assert!(!r.svc.status().pairing_expired);
+    assert_eq!(pair_remote(&ep, r.pc, &fresh.code).await["type"], "paired");
+    r.svc.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_connections_are_capped() {
+    let r = start_remote_with(2).await;
+    let ep = phone(&r).await;
+    let (_, token) = r.svc.devices.add("phone").unwrap();
+    // Two idle connections (no first frame yet) fill the slots.
+    let (_c1, _s1, _r1) = open(&ep, r.pc).await;
+    let (_c2, mut s2, mut r2) = open(&ep, r.pc).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The third is refused on arrival, long before the 5 s auth window.
+    let started = Instant::now();
+    let third = tokio::time::timeout(Duration::from_secs(3), async {
+        let conn = ep.connect(r.pc, MOBILE_ALPN).await.ok()?;
+        let (mut send, mut recv) = conn.open_bi().await.ok()?;
+        write_frame(&mut send, &json!({"type":"auth","token":"x"}), 4096).await.ok()?;
+        read_frame::<Value>(&mut recv, 4096).await.ok().flatten()
+    })
+    .await;
+    assert!(matches!(third, Ok(None)), "third connection was not refused: {third:?}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // The admitted ones still work.
+    write_frame(&mut s2, &json!({"type":"auth","token":token}), 4096).await.unwrap();
+    assert_eq!(next(&mut r2).await.unwrap()["type"], "hello");
     r.svc.shutdown().await;
 }
 

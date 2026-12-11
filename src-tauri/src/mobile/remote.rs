@@ -26,6 +26,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Simultaneous iroh connections (authenticated or not); more are refused on arrival.
+pub const MAX_REMOTE_CONNECTIONS: usize = 32;
 const MAX_PAIR_REPLY_BYTES: usize = 4 * 1024;
 const CLOSE_OK: u32 = 0;
 const CLOSE_BAD_REQUEST: u32 = 400;
@@ -106,6 +108,7 @@ pub(crate) fn spawn_remote(
     svc: Arc<MobileService>,
     cfg: MobileConfig,
     profile: RemoteProfile,
+    max_conns: usize,
     shutdown_rx: oneshot::Receiver<()>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -153,15 +156,22 @@ pub(crate) fn spawn_remote(
 
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
         let mut active: JoinSet<()> = JoinSet::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(max_conns));
         loop {
             while active.try_join_next().is_some() {}
             tokio::select! {
                 _ = &mut shutdown_rx => break,
                 maybe = endpoint.accept() => {
                     let Some(incoming) = maybe else { break };
+                    let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                        tracing::debug!("Refusing iroh connection: too many simultaneous phones");
+                        incoming.refuse();
+                        continue;
+                    };
                     let svc = Arc::clone(&svc);
                     let conn_shutdown = conn_shutdown_rx.clone();
                     active.spawn(async move {
+                        let _permit = permit;
                         handle_incoming(incoming, svc, conn_shutdown).await;
                     });
                 }
