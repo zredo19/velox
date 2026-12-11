@@ -161,6 +161,10 @@ export interface MobileConfig {
   bindHost: string;
   /** "" = this PC's name. */
   machineName: string;
+  /** HTTPS through Tailscale Serve (listens on 127.0.0.1 only). */
+  tailscaleServe: boolean;
+  /** HTTPS port Serve uses for Velox (default 8443). */
+  serveHttpsPort: number;
 }
 
 export interface MobileDeviceInfo {

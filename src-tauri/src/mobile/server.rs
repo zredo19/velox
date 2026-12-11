@@ -85,7 +85,10 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
             }
 
             let (target_ip, tailscale_ip): (IpAddr, Option<Ipv4Addr>) =
-                if !cfg.bind_host.trim().is_empty() {
+                if cfg.tailscale_serve {
+                    // Tailscale Serve proxies to localhost: never listen on a network here.
+                    (IpAddr::V4(Ipv4Addr::LOCALHOST), None)
+                } else if !cfg.bind_host.trim().is_empty() {
                     let raw = cfg.bind_host.trim();
                     match raw.parse::<IpAddr>() {
                         Ok(ip) if !ip.is_unspecified() => (ip, None),
@@ -151,6 +154,16 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
             let local_addr = listener.local_addr().ok();
             tracing::info!(?local_addr, "Mobile server listening");
             svc.set_server_state(local_addr, None, tailscale_ip);
+            if let (true, Some(addr)) = (cfg.tailscale_serve, local_addr) {
+                let cli = svc.tailscale_cli();
+                let https_port = cfg.serve_https_port;
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::mobile::serve::enable(&*cli, https_port, addr.port())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                svc.set_serve_state(https_port, res);
+            }
 
             let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
             let router = build_router(ServerState {

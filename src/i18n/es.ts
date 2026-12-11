@@ -812,6 +812,11 @@ export const es: Record<MessageKey, string> = {
   "mobile.err.port": "El puerto debe estar entre 1024 y 65535.",
   "mobile.err.bindHost": "0.0.0.0 no está permitido: usa la IP de Tailscale o 127.0.0.1.",
   "mobile.err.generic": "No se pudo actualizar el servidor móvil: {detail}",
+  "mobile.enableAndPair": "Activar y emparejar",
+  "mobile.serve": "HTTPS con Tailscale Serve",
+  "mobile.serve.hint": "Certificado real: la app se instala y puede avisar. Escucha solo en este PC; solo tu tailnet.",
+  "mobile.serveHttpsPort": "Puerto HTTPS",
+  "mobile.err.servePort": "El puerto HTTPS debe estar entre 1 y 65535.",
   "palette.action.pairPhone": "Emparejar teléfono",
   "palette.action.pairPhone.sub": "Usa Velox desde el teléfono por Tailscale",
 };
