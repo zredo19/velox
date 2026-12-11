@@ -789,4 +789,12 @@ export const es: Record<MessageKey, string> = {
   "usage.compact.title": "Uso de planes ({count} cuentas)",
   "usage.compact.customize": "Personalizar medidores…",
   "usage.compact.moreCount": "+{count}",
+  "session.state.working": "Trabajando",
+  "session.state.waiting": "Te espera",
+  "session.state.idle": "En reposo",
+  "session.state.sleeping": "Dormida",
+  "session.state.error": "Error",
+  "session.state.exited": "Finalizada",
+  "sidebar.row.tooltip": "{title} · {status} · {ram}",
+  "sidebar.row.moreActions": "Opciones de la sesión",
 };

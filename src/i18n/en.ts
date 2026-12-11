@@ -791,6 +791,14 @@ export const en = {
   "usage.compact.title": "Plan usage ({count} accounts)",
   "usage.compact.customize": "Customize meters…",
   "usage.compact.moreCount": "+{count}",
+  "session.state.working": "Working",
+  "session.state.waiting": "Waiting for you",
+  "session.state.idle": "Idle",
+  "session.state.sleeping": "Sleeping",
+  "session.state.error": "Error",
+  "session.state.exited": "Exited",
+  "sidebar.row.tooltip": "{title} · {status} · {ram}",
+  "sidebar.row.moreActions": "Session options",
 } as const;
 
 export type MessageKey = keyof typeof en;

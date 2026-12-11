@@ -85,7 +85,7 @@ export function SidebarContextMenu({
     <div
       ref={menuRef}
       role="menu"
-      className="fixed z-50 min-w-[180px] py-1 rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] animate-velox-pop-in"
+      className="fixed z-50 min-w-[188px] py-1 rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] animate-velox-pop-in"
       style={{
         left: menuPos?.left ?? contextMenu.x,
         top: menuPos?.top ?? contextMenu.y,
@@ -278,7 +278,7 @@ export function SidebarContextMenu({
               onCloseMenu();
               onCloseSession(menuSession.id);
             }}
-            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-danger-text)] hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer"
+            className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t("sidebar.menu.close")}</span>
@@ -334,7 +334,7 @@ export function SidebarContextMenu({
               onCloseMenu();
               onRemoveWorkspace?.(menuWorkspace.id);
             }}
-            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-danger-text)] hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer"
+            className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t("sidebar.workspace.remove")}</span>

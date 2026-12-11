@@ -4,7 +4,11 @@ import type { AgentKind, LeaderSource, SessionRecord } from "../../types/ipc";
 import type { AgentActivity } from "../../lib/agentActivity";
 import { useSessionMemoryMb } from "../../hooks/useSystemTelemetry";
 import { useSessionWindowTitle } from "../../hooks/useSessionTaskTitle";
-import { useT } from "../../i18n";
+import { useT, type MessageKey } from "../../i18n";
+import {
+  resolveSessionStatus,
+  type DisplaySessionState,
+} from "../../lib/sessionStatus";
 import { AGENT_DISPLAY_NAMES, cleanAgentTitle, stripCopySuffix } from "../../lib/sessionTitles";
 import { getFolderBasename, getWorkspaceRelativeSubpath } from "../../lib/workspaces";
 import { AgentIcon } from "../icons/AgentIcons";
@@ -23,28 +27,14 @@ const WORKING_ACCENT: Record<AgentKind, string> = {
   shell: "var(--velox-agent-shell)",
 };
 
-const SessionRamLabel = memo(function SessionRamLabel({
-  sessionId,
-  fallbackMb,
-  isSleeping,
-  isAsleep,
-}: {
-  sessionId: string;
-  fallbackMb: number;
-  isSleeping: boolean;
-  isAsleep: boolean;
-}) {
-  const mb = useSessionMemoryMb(sessionId, fallbackMb, isAsleep);
-  return (
-    <span
-      className={`text-[11px] font-mono tabular-nums ${
-        isSleeping ? "text-[var(--velox-ink-faint)]" : "text-[var(--velox-ink-soft)]"
-      }`}
-    >
-      {mb === 0 ? "0 MB" : `${mb} MB`}
-    </span>
-  );
-});
+const STATE_LABEL_KEYS: Record<DisplaySessionState, MessageKey> = {
+  working: "session.state.working",
+  waiting: "session.state.waiting",
+  idle: "session.state.idle",
+  sleeping: "session.state.sleeping",
+  error: "session.state.error",
+  exited: "session.state.exited",
+};
 
 export interface SessionRowProps {
   registerRow: (id: string, el: HTMLDivElement | null) => void;
@@ -136,21 +126,33 @@ export const SessionRow = memo(function SessionRow({
     },
     [onOpenLeaderPicker, session.id],
   );
+
   const isSleeping = session.status === "sleeping";
   const isAsleep = isSleeping || session.status === "exited";
   const effectiveKind = session.activeAgent ?? session.agentKind;
-  const state = isAsleep ? session.status : (activity ?? "idle");
-  const isWorking = state === "working";
-  const showCompleted =
-    isCompleted && !isAsleep && !isWorking && state !== "blocked";
+  const resolved = resolveSessionStatus({
+    status: session.status,
+    exitCode: session.exitCode,
+    activity,
+    isCompleted,
+  });
+  const displayState = resolved.state;
+  const isWorking = displayState === "working";
+  const isWaiting = displayState === "waiting";
+  const isError = displayState === "error";
+  const showDone = resolved.hasUnreadDone;
   const animation = isWorking ? (effectiveKind === "claude" ? "spin" : "float") : undefined;
   const workingColor = WORKING_ACCENT[effectiveKind];
+
+  // RAM stays off the row body to preserve horizontal space for titles, and lives in the tooltip.
+  const memoryMb = useSessionMemoryMb(session.id, session.memoryMb, isAsleep);
+  const ramText = memoryMb === 0 ? "0 MB" : `${memoryMb} MB`;
+  const statusLabel = t(STATE_LABEL_KEYS[displayState]);
 
   const folderLabel = workspacePath
     ? (getWorkspaceRelativeSubpath(session.cwd, workspacePath) ?? getFolderBasename(session.cwd))
     : getFolderBasename(session.cwd);
-  // Second line: what the agent is working on (from its window title), else the folder, else the
-  // agent name when the folder only repeats the title ("srdip / srdip").
+
   const selectTaskTitle = useCallback(
     (raw: string) => cleanAgentTitle(raw, { sessionTitle: session.title, cwd: session.cwd }),
     [session.title, session.cwd],
@@ -161,17 +163,37 @@ export const SessionRow = memo(function SessionRow({
   const subtitle = taskTitle ?? (folderRepeatsTitle ? AGENT_DISPLAY_NAMES[effectiveKind] : folderLabel);
   const subtitleIsPath = !taskTitle && !folderRepeatsTitle;
 
-  const inferredTooltip =
+  const tooltipLines = [
+    t("sidebar.row.tooltip", { title: session.title, status: statusLabel, ram: ramText }),
+    taskTitle ? taskTitle : null,
+    session.cwd,
     depth > 0 && leaderTitle && leaderSource === "inferred"
       ? t("team.hierarchy.reportsToInferred", { leader: leaderTitle })
+      : null,
+  ].filter(Boolean);
+  const rowTooltip = tooltipLines.join("\n");
+
+  const railStyle =
+    !showDone && !isWaiting && !isError && isWorking
+      ? { backgroundColor: workingColor }
       : undefined;
+
+  const railClass = isWaiting || isError
+    ? "bg-[var(--velox-danger)] opacity-100 scale-y-100"
+    : showDone
+      ? "bg-[var(--velox-success)] opacity-100 scale-y-100"
+      : isWorking
+        ? "opacity-90 scale-y-100"
+        : isActive
+          ? "bg-[var(--velox-accent)] opacity-100 scale-y-100"
+          : "bg-[var(--velox-accent)] opacity-0 scale-y-50";
 
   const rowCard = (
     <div
       ref={depth > 0 ? undefined : setRowRef}
       role="button"
       tabIndex={0}
-      title={inferredTooltip}
+      title={rowTooltip}
       onPointerDown={(e) => onPointerDown(e, session, groupKey, index)}
       onContextMenu={(e) => onContextMenu(e, session.id)}
       onClick={(e) => {
@@ -187,37 +209,23 @@ export const SessionRow = memo(function SessionRow({
           onSelect(session, 0);
         }
       }}
-      className={`group relative flex items-center gap-2 px-2 py-2 rounded-lg transition-[background-color,border-color,opacity,transform] duration-150 cursor-pointer ${
+      className={`group relative flex items-center gap-2 px-2 py-1.5 rounded-[var(--velox-radius-md)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
         depth > 0 ? "flex-1 min-w-0" : ""
       } ${
         isDragging ? "opacity-45 scale-[0.98]" : ""
       } ${
         isActive
           ? "velox-row-active bg-[var(--velox-active)] border border-[var(--velox-border)]"
-          : showCompleted
-            ? "velox-row bg-[#22C55E]/[0.08] border border-[#22C55E]/28 hover:bg-[#22C55E]/[0.13]"
-            : isWorking
-              ? "velox-row bg-[var(--velox-accent)]/[0.06] border border-[var(--velox-accent)]/24 hover:bg-[var(--velox-accent)]/[0.11]"
-              : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
+          : isWaiting
+            ? "velox-row bg-[var(--velox-danger-bg)]/55 border border-[var(--velox-danger-border)] hover:bg-[var(--velox-danger-bg)]"
+            : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
       }`}
     >
-      {/* Left vertical status rail: green when finished, agent accent when working, theme accent when active */}
+      {/* Single left status rail */}
       <span
         aria-hidden="true"
-        style={
-          !showCompleted && isWorking
-            ? { backgroundColor: workingColor, boxShadow: `0 0 8px ${workingColor}` }
-            : undefined
-        }
-        className={`pointer-events-none absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full transition-all duration-200 ${
-          showCompleted
-            ? "bg-[#22C55E] opacity-100 scale-y-100 shadow-[0_0_10px_#22C55E]"
-            : isWorking
-              ? "opacity-95 scale-y-100"
-              : isActive
-                ? "bg-[var(--velox-accent)] opacity-100 scale-y-100 shadow-[0_0_8px_var(--velox-accent)]"
-                : "bg-[var(--velox-accent)] opacity-0 scale-y-50"
-        }`}
+        style={railStyle}
+        className={`pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full transition-all duration-[var(--velox-dur-base)] ${railClass}`}
       />
 
       {dropIndicator === "before" && (
@@ -233,21 +241,8 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
 
-      {/* Agent icon with smooth GPU-composited tapered orbital activity ring while working */}
-      <div
-        className="relative w-6 h-6 flex items-center justify-center shrink-0"
-        title={
-          state === "blocked"
-            ? t("sidebar.state.blockedTooltip")
-            : state === "working"
-              ? t("sidebar.state.working")
-              : state === "sleeping"
-                ? t("sidebar.state.sleeping")
-                : state === "exited"
-                  ? t("sidebar.state.exited")
-                  : t("sidebar.state.idle")
-        }
-      >
+      {/* Agent icon + single clear status indicator */}
+      <div className="relative w-6 h-6 flex items-center justify-center shrink-0">
         {isWorking && (
           <>
             <svg
@@ -262,7 +257,7 @@ export const SessionRow = memo(function SessionRow({
                 r="10.75"
                 fill="none"
                 stroke="currentColor"
-                strokeOpacity="0.18"
+                strokeOpacity="0.16"
                 strokeWidth="1.5"
               />
             </svg>
@@ -307,7 +302,7 @@ export const SessionRow = memo(function SessionRow({
         )}
         <span
           // Remounted on every state change, which also drops stale inline animation styles.
-          key={state}
+          key={displayState}
           data-anim={animation}
           className={`flex w-[17px] h-[17px] items-center justify-center ${
             animation === "spin"
@@ -321,18 +316,30 @@ export const SessionRow = memo(function SessionRow({
             kind={effectiveKind}
             className="w-[17px] h-[17px]"
             active={!isAsleep}
-            blocked={state === "blocked"}
+            blocked={isWaiting}
           />
         </span>
-        {state === "blocked" && (
+        {isWaiting && (
           <span
             aria-hidden="true"
-            className="absolute top-0 right-0 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[var(--velox-surface)] animate-pulse"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)] animate-pulse"
+          />
+        )}
+        {isError && (
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)]"
+          />
+        )}
+        {showDone && (
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-success)] ring-2 ring-[var(--velox-surface)]"
           />
         )}
       </div>
 
-      {/* Title, profile pill & folder */}
+      {/* Main text stack: full horizontal width at rest (no RAM pill stealing space) */}
       <div className="flex-1 min-w-0">
         {isRenaming ? (
           <input
@@ -353,20 +360,20 @@ export const SessionRow = memo(function SessionRow({
                 onRenameCancel();
               }
             }}
-            className="w-full bg-[var(--velox-canvas)] border border-[var(--velox-accent)]/55 rounded px-1.5 py-0.5 text-[12.5px] text-[var(--velox-ink)] outline-none"
+            className="w-full bg-[var(--velox-canvas)] border border-[var(--velox-accent)]/55 rounded-[var(--velox-radius-sm)] px-1.5 py-0.5 text-[var(--velox-text-md)] text-[var(--velox-ink)] outline-none"
           />
         ) : (
           <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className={`truncate text-[12.5px] font-medium ${
-                isSleeping ? "text-[var(--velox-ink-soft)]" : "text-[var(--velox-ink)]"
+              className={`truncate text-[var(--velox-text-md)] font-medium leading-[1.3] flex-1 min-w-0 ${
+                isAsleep ? "text-[var(--velox-ink-soft)]" : "text-[var(--velox-ink)]"
               }`}
             >
               {session.title}
             </span>
             {session.profile && (
               <span
-                className="shrink-0 px-1 py-0.2 rounded text-[10px] font-medium"
+                className="shrink-0 px-1.5 py-[1px] rounded-[var(--velox-radius-sm)] text-[10px] font-medium leading-[1.2]"
                 style={{
                   backgroundColor:
                     session.profile === "trabajo"
@@ -381,61 +388,74 @@ export const SessionRow = memo(function SessionRow({
                 {session.profile}
               </span>
             )}
+            {vassalCount > 0 && (
+              <LeaderBadge
+                vassalCount={vassalCount}
+                onClick={onOpenLeaderPicker ? handleOpenPicker : undefined}
+              />
+            )}
           </div>
         )}
-        <div className="flex items-center gap-1.5 min-w-0">
-          {vassalCount > 0 && (
-            <LeaderBadge
-              vassalCount={vassalCount}
-              onClick={onOpenLeaderPicker ? handleOpenPicker : undefined}
-            />
-          )}
+
+        <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
           <span
-            title={taskTitle ? `${taskTitle}\n${session.cwd}` : session.cwd}
-            className={`truncate text-[var(--velox-ink-muted)] ${
-              subtitleIsPath ? "text-[11px] font-mono" : "text-[11.5px]"
+            className={`truncate text-[var(--velox-text-xs)] text-[var(--velox-ink-muted)] flex-1 min-w-0 ${
+              subtitleIsPath ? "font-mono" : ""
             }`}
           >
             {subtitle}
           </span>
+
+          {/* Surface only urgent / non-obvious states compactly on line 2 */}
+          {isWaiting && (
+            <span className="shrink-0 text-[10px] font-medium px-1.5 py-[1px] rounded-[var(--velox-radius-sm)] bg-[var(--velox-danger-bg)] text-[var(--velox-danger-text)]">
+              {statusLabel}
+            </span>
+          )}
+          {isError && (
+            <span className="shrink-0 text-[10px] font-medium px-1.5 py-[1px] rounded-[var(--velox-radius-sm)] bg-[var(--velox-danger-bg)] text-[var(--velox-danger-text)]">
+              {statusLabel}
+            </span>
+          )}
           {isSleeping && workspacePath && (
-            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-[var(--velox-tint)] text-[var(--velox-ink-faint)]">
-              {t("sidebar.badge.sleep")}
+            <span className="shrink-0 text-[10px] font-medium text-[var(--velox-ink-faint)]">
+              {statusLabel}
             </span>
           )}
-          {state === "blocked" && (
-            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-rose-500/18 text-[var(--velox-danger-text)]">
-              {t("sidebar.badge.input")}
-            </span>
-          )}
-          {isWorking && (
-            <span
-              style={{
-                color: workingColor,
-                backgroundColor: `color-mix(in srgb, ${workingColor} 14%, transparent)`,
-              }}
-              className="shrink-0 inline-flex items-center gap-1 text-[9.5px] font-semibold px-1.5 py-[0.5px] rounded"
-            >
-              <span
-                data-anim-dot
-                className="velox-anim-layer-fade w-1.5 h-1.5 rounded-full bg-current shrink-0"
-              />
-              <span>{t("sidebar.badge.working")}</span>
-            </span>
-          )}
-          {showCompleted && (
-            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-[#22C55E]/18 text-[var(--velox-success-text)]">
-              {t("sidebar.badge.done")}
-            </span>
-          )}
+
           {crossGroupLeader && leaderTitle && (
             <CrossGroupLeaderChip leaderTitle={leaderTitle} leaderSource={leaderSource} />
           )}
+
+          {/* == Lane I: extra session badges (e.g. worktree branch chip) == */}
         </div>
       </div>
 
-      {/* Right slot: RAM pill (default) swapped with action buttons on hover; share pin stays visible while shared */}
-      <div className="shrink-0 flex items-center justify-end gap-0.5 h-6">
+      {/* Persistent shared indicator or keyboard shortcut hint when focused */}
+      {((teamEnabled && session.shared) || shortcutIndex !== undefined) && (
+        <div className="shrink-0 flex items-center gap-1 group-hover:hidden group-focus-within:hidden">
+          {shortcutIndex !== undefined && (
+            <span className="text-[10px] font-mono text-[var(--velox-ink-faint)] opacity-0 group-focus-visible:opacity-100">
+              ^{shortcutIndex}
+            </span>
+          )}
+          {teamEnabled && session.shared && (
+            <span
+              title={t("sidebar.share.stop")}
+              className="h-5 w-5 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14"
+            >
+              <Radio className="w-3 h-3" />
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Zero-layout-shift hover & focus-within secondary actions overlay */}
+      <div
+        className={`hidden group-hover:flex group-focus-within:flex items-center gap-0.5 absolute right-1.5 top-1/2 -translate-y-1/2 pl-1.5 pr-0.5 py-0.5 rounded-[var(--velox-radius-sm)] border border-[var(--velox-border)] shadow-sm ${
+          isActive ? "bg-[var(--velox-active)]" : "bg-[var(--velox-elevated)]"
+        }`}
+      >
         {teamEnabled && (
           <button
             type="button"
@@ -446,74 +466,60 @@ export const SessionRow = memo(function SessionRow({
             title={session.shared ? t("sidebar.share.stop") : t("sidebar.share.start")}
             aria-label={session.shared ? t("sidebar.share.stop") : t("sidebar.share.start")}
             aria-pressed={session.shared}
-            className={`h-6 w-6 items-center justify-center rounded transition-all active:scale-90 cursor-pointer ${
+            className={`h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-colors duration-[var(--velox-dur-fast)] active:scale-90 cursor-pointer ${
               session.shared
-                ? "flex text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25"
-                : "hidden group-hover:flex text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)]"
+                ? "text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25"
+                : "text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)]"
             }`}
           >
             <Radio className="w-3 h-3" />
           </button>
         )}
 
-        <div className="flex items-center gap-1 group-hover:hidden">
-          {shortcutIndex !== undefined && (
-            <span className="text-[9.5px] font-mono text-[var(--velox-ink-faint)] opacity-0 group-focus-visible:opacity-100">
-              ^{shortcutIndex}
-            </span>
-          )}
-          <SessionRamLabel
-            sessionId={session.id}
-            fallbackMb={session.memoryMb}
-            isSleeping={isSleeping}
-            isAsleep={isAsleep}
-          />
-        </div>
+        {onOpenLeaderPicker && (
+          <LeaderHoverButton isLeader={vassalCount > 0} onOpen={handleOpenPicker} />
+        )}
 
-        <div className="hidden group-hover:flex items-center gap-0.5">
-          {onOpenLeaderPicker && (
-            <LeaderHoverButton isLeader={vassalCount > 0} onOpen={handleOpenPicker} />
-          )}
-          {isSleeping || session.status === "exited" ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onWake(session.id);
-              }}
-              title={t("sidebar.menu.wake")}
-              aria-label={t("sidebar.menu.wake")}
-              className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-accent-soft)] hover:bg-[var(--velox-tint-strong)] active:scale-90 transition-all cursor-pointer"
-            >
-              <Play className="w-3 h-3 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSleep(session.id);
-              }}
-              title={t("sidebar.row.sleepTooltip")}
-              aria-label={t("sidebar.row.sleepAria")}
-              className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)] active:scale-90 transition-all cursor-pointer"
-            >
-              <Moon className="w-3 h-3" />
-            </button>
-          )}
+        {isSleeping || session.status === "exited" ? (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onClose(session.id);
+              onWake(session.id);
             }}
-            title={t("sidebar.menu.close")}
-            aria-label={t("sidebar.menu.close")}
-            className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:text-[#F43F5E] hover:bg-[#F43F5E]/15 active:scale-90 transition-all cursor-pointer"
+            title={t("sidebar.menu.wake")}
+            aria-label={t("sidebar.menu.wake")}
+            className="h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-accent-soft)] hover:bg-[var(--velox-tint-strong)] active:scale-90 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
-            <X className="w-3.5 h-3.5" />
+            <Play className="w-3 h-3 fill-current" />
           </button>
-        </div>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSleep(session.id);
+            }}
+            title={t("sidebar.row.sleepTooltip")}
+            aria-label={t("sidebar.row.sleepAria")}
+            className="h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)] active:scale-90 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+          >
+            <Moon className="w-3 h-3" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose(session.id);
+          }}
+          title={t("sidebar.menu.close")}
+          aria-label={t("sidebar.menu.close")}
+          className="h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] active:scale-90 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
       </div>
     </div>
   );

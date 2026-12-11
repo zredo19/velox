@@ -37,6 +37,7 @@ import {
   type SessionHierarchy,
 } from "../lib/sessionHierarchy";
 import { getSessionDropTarget } from "../lib/sessionDrop";
+import { useShowAgentCrew } from "../lib/agentCrewPref";
 import { AgentCrew } from "./icons/AgentCrew";
 import {
   TeamSidebarSection,
@@ -158,6 +159,7 @@ export const Sidebar = memo(function Sidebar({
   onStopReporting,
 }: SidebarProps) {
   const t = useT();
+  const showAgentCrew = useShowAgentCrew();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
@@ -869,12 +871,12 @@ export const Sidebar = memo(function Sidebar({
       ref={asideRef}
       className="velox-sidebar w-[256px] shrink-0 flex flex-col h-full select-none overflow-hidden"
     >
-      {/* Header with filter toggle, Add Workspace & "+ New" launcher button */}
-      <div className="flex items-center justify-between h-11 px-3 border-b border-[var(--velox-border-subtle)]">
-        <span className="text-[12.5px] font-medium text-[var(--velox-ink-secondary)]">
+      {/* Header with filter toggle & "+ New" launcher button (Add Workspace lives in Workspaces section) */}
+      <div className="flex items-center justify-between h-10 px-3 border-b border-[var(--velox-border-subtle)]">
+        <span className="text-[var(--velox-text-md)] font-medium text-[var(--velox-ink-secondary)]">
           {t("sidebar.sessions")}
           {sessions.length > 0 && (
-            <span className="ml-1.5 font-mono text-[11px] text-[var(--velox-ink-muted)] tabular-nums">
+            <span className="ml-1.5 font-mono text-[var(--velox-text-xs)] text-[var(--velox-ink-muted)] tabular-nums">
               {totalAwakeCount}/{sessions.length}
             </span>
           )}
@@ -886,7 +888,7 @@ export const Sidebar = memo(function Sidebar({
               onClick={() => setFilterOpen((v) => !v)}
               title={t("sidebar.filter.tooltip")}
               aria-label={t("sidebar.filter.aria")}
-              className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+              className={`h-7 w-7 inline-flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
                 filterOpen || filterQuery
                   ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
                   : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -895,23 +897,12 @@ export const Sidebar = memo(function Sidebar({
               <Search className="w-3.5 h-3.5" />
             </button>
           )}
-          {onAddWorkspace && (
-            <button
-              type="button"
-              onClick={onAddWorkspace}
-              title={t("sidebar.addWorkspace")}
-              aria-label={t("sidebar.addWorkspace")}
-              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] active:scale-[0.95] transition-all cursor-pointer"
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-            </button>
-          )}
           <button
             type="button"
             onClick={onOpenLauncher}
             title={t("titlebar.new.tooltip")}
             aria-label={t("titlebar.new.aria")}
-            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 active:scale-[0.97] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30 text-[12px] font-medium transition-all duration-150 cursor-pointer"
+            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-[var(--velox-radius-sm)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 active:scale-[0.97] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30 text-[var(--velox-text-sm)] font-medium transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t("titlebar.new")}</span>
@@ -1103,13 +1094,13 @@ export const Sidebar = memo(function Sidebar({
                         <span className="flex items-center gap-1 shrink-0">
                           {hasBlockedChild && (
                             <span
-                              title={t("sidebar.status.waitingTooltip")}
-                              className="w-1.5 h-1.5 rounded-full bg-rose-500"
+                              title={t("session.state.waiting")}
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--velox-danger)]"
                             />
                           )}
                           {hasWorkingChild && (
                             <span
-                              title={t("sidebar.status.workingTooltip")}
+                              title={t("session.state.working")}
                               data-anim-dot
                               className="velox-anim-layer-fade w-1.5 h-1.5 rounded-full bg-[var(--velox-accent)]"
                             />
@@ -1117,7 +1108,7 @@ export const Sidebar = memo(function Sidebar({
                           {hasDoneChild && (
                             <span
                               title={t("sidebar.status.finishedTooltip")}
-                              className="w-1.5 h-1.5 rounded-full bg-[#22C55E]"
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--velox-success)]"
                             />
                           )}
                         </span>
@@ -1487,8 +1478,8 @@ export const Sidebar = memo(function Sidebar({
         </div>
       )}
 
-      {/* The crew: Claude, Antigravity, OpenCode and Codex, happy to be here */}
-      <AgentCrew onCritterClick={onLaunchAgentKind} />
+      {/* The crew: Claude, Antigravity, OpenCode and Codex (toggleable in Settings -> Appearance) */}
+      {showAgentCrew && <AgentCrew onCritterClick={onLaunchAgentKind} />}
     </aside>
   );
 });
