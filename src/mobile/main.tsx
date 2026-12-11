@@ -13,7 +13,8 @@ if (
   "serviceWorker" in navigator
 ) {
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/mobile/sw.js").catch(() => {
+    const swUrl = import.meta.env.VITE_MOBILE_HOSTED === "1" ? "./sw.js" : "/mobile/sw.js";
+    void navigator.serviceWorker.register(swUrl).catch(() => {
       // Non-fatal: PWA still runs normally without a service worker
     });
   });

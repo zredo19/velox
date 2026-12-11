@@ -358,7 +358,7 @@ export function MobileApp() {
                   : mt("attention.finished", { title: msg.title });
               const options: NotificationOptions = {
                 body,
-                icon: "/mobile/icon-192.png",
+                icon: hosted ? "./icon-192.png" : "/mobile/icon-192.png",
                 tag: `velox-${msg.sessionId}`,
               };
               const showFallback = () => {
@@ -375,7 +375,7 @@ export function MobileApp() {
               };
               if ("serviceWorker" in navigator) {
                 void navigator.serviceWorker
-                  .getRegistration("/mobile/")
+                  .getRegistration(hosted ? "./" : "/mobile/")
                   .then((reg) => {
                     if (reg?.showNotification) {
                       return reg.showNotification("Velox", options);
