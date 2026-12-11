@@ -157,6 +157,16 @@ impl McpGatewayManager {
         Ok(self.snapshot().await)
     }
 
+    // == Lane K ==
+    /// Sends one JSON-RPC request to a stdio backend from inside Velox (connector tests).
+    pub async fn call_backend(&self, name: &str, body: Value) -> VeloxResult<Option<Value>> {
+        let backend = self.inner.backends.read().await.get(name).cloned();
+        match backend {
+            Some(b) => b.handle_jsonrpc(body).await,
+            None => Err(VeloxError::Mcp(format!("Unknown MCP backend: {name}"))),
+        }
+    }
+
     #[cfg(test)]
     async fn backend(&self, name: &str) -> Option<Arc<StdioMcpBackend>> {
         self.inner.backends.read().await.get(name).cloned()

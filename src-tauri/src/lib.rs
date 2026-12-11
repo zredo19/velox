@@ -9,6 +9,8 @@ pub mod telemetry;
 pub mod usage;
 // == Lane I ==
 pub mod git;
+// == Lane K ==
+pub mod connectors;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -137,6 +139,16 @@ pub fn run() {
             commands::git::git_merge_into_base,
             commands::git::git_pr_info,
             commands::git::git_create_pr,
+            // == Lane K ==
+            commands::connectors::list_connectors,
+            commands::connectors::enable_connector,
+            commands::connectors::disable_connector,
+            commands::connectors::test_connector,
+            commands::connectors::open_connector_link,
+            commands::connectors::add_custom_connector,
+            commands::connectors::remove_custom_connector,
+            commands::connectors::list_import_candidates,
+            commands::connectors::import_claude_mcp,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

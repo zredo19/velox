@@ -1,5 +1,5 @@
-// "f" (flow music) and "d" (changes panel) must be here too: otherwise xterm sends them to the agent.
-const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "g", "d", "tab"]);
+// "f" (flow music), "d" (changes panel, lane I) and "k" (connectors, lane K) must be here too: otherwise xterm sends them to the agent.
+const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "g", "d", "k", "tab"]);
 const VELOX_CTRL_KEYS = new Set([
   "tab",
   "n",

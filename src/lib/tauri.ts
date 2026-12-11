@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import { createMockSessionGraph } from "./sessionGraphMock.ts";
+// == Lane K ==
+import { connectorsTauriApi, createConnectorsMock } from "./connectorsApi.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
@@ -939,6 +941,8 @@ function createDevMockApi() {
       url: "https://github.com/velox/demo/pull/42",
       stdout: "https://github.com/velox/demo/pull/42",
     }),
+    // == Lane K ==
+    ...createConnectorsMock(),
   };
 }
 
@@ -1160,6 +1164,8 @@ const tauriApi = {
       title: title ?? null,
       body: body ?? null,
     }),
+  // == Lane K ==
+  ...connectorsTauriApi,
 };
 
 export const veloxApi =

@@ -591,7 +591,7 @@ fn find_record<'a>(
         .find(|r| r.name == name && same_path(Path::new(&r.config_path), path))
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
         if cfg!(windows) {
@@ -633,7 +633,7 @@ fn set_mcp_entry(root: &mut Value, name: &str, entry: Value) -> VeloxResult<()> 
     Ok(())
 }
 
-fn backends_object(root: &mut Value) -> VeloxResult<&mut Map<String, Value>> {
+pub(crate) fn backends_object(root: &mut Value) -> VeloxResult<&mut Map<String, Value>> {
     let obj = root
         .as_object_mut()
         .ok_or_else(|| VeloxError::Config("backends.json is not an object".to_string()))?;
@@ -647,14 +647,14 @@ fn read_json(path: &Path) -> VeloxResult<Value> {
     Ok(read_json_with_newline(path)?.0)
 }
 
-fn read_json_with_newline(path: &Path) -> VeloxResult<(Value, bool)> {
+pub(crate) fn read_json_with_newline(path: &Path) -> VeloxResult<(Value, bool)> {
     let raw = std::fs::read_to_string(path)?;
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let value = serde_json::from_str(raw)?;
     Ok((value, raw.ends_with('\n')))
 }
 
-fn read_json_or_empty(path: &Path) -> VeloxResult<Value> {
+pub(crate) fn read_json_or_empty(path: &Path) -> VeloxResult<Value> {
     if !path.is_file() {
         return Ok(json!({}));
     }
@@ -677,7 +677,7 @@ fn save_registry(path: &Path, registry: &ShareRegistry) -> VeloxResult<()> {
 }
 
 /// Copies `path` to `path.velox-backup-YYYYMMDD-HHMMSS` (with a suffix if that exists).
-fn backup_file(path: &Path) -> VeloxResult<PathBuf> {
+pub(crate) fn backup_file(path: &Path) -> VeloxResult<PathBuf> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let file_name = path
         .file_name()
@@ -694,7 +694,7 @@ fn backup_file(path: &Path) -> VeloxResult<PathBuf> {
 }
 
 /// Pretty JSON (2 spaces, like Claude Code writes it) via a temp file and a rename.
-fn write_json_atomic(path: &Path, value: &Value, trailing_newline: bool) -> VeloxResult<()> {
+pub(crate) fn write_json_atomic(path: &Path, value: &Value, trailing_newline: bool) -> VeloxResult<()> {
     let mut text = serde_json::to_string_pretty(value)?;
     if trailing_newline {
         text.push('\n');
