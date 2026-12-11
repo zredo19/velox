@@ -31,11 +31,13 @@ pub async fn update_config(
     config: VeloxConfig,
 ) -> VeloxResult<VeloxConfig> {
     let team_cfg = config.team.clone();
+    let mobile_cfg = config.mobile.clone(); // Lane L
     let sessions_mgr = Arc::clone(&state.sessions);
     let updated =
         tauri::async_runtime::spawn_blocking(move || sessions_mgr.update_config(config))
             .await
             .map_err(|e| VeloxError::Config(e.to_string()))??;
     state.team.apply_config(team_cfg).await;
+    state.mobile.apply_config(mobile_cfg).await; // Lane L
     Ok(updated)
 }
