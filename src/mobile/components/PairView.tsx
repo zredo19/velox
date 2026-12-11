@@ -39,7 +39,9 @@ export const PairView = memo(function PairView({
       try {
         await onPair(cleaned, deviceName.trim() || defaultDeviceName());
       } catch (err) {
-        if (err instanceof PairError && err.kind === "network") {
+        if (err instanceof PairError && err.kind === "rateLimited") {
+          setError(t("pair.errRateLimited"));
+        } else if (err instanceof PairError && err.kind === "network") {
           setError(t("pair.errNetwork"));
         } else {
           setError(t("pair.errInvalid"));

@@ -69,8 +69,8 @@ export function clearStoredAuth(): void {
 }
 
 export class PairError extends Error {
-  readonly kind: "invalid" | "network";
-  constructor(kind: "invalid" | "network", message: string) {
+  readonly kind: "invalid" | "rateLimited" | "network";
+  constructor(kind: "invalid" | "rateLimited" | "network", message: string) {
     super(message);
     this.kind = kind;
   }
@@ -92,7 +92,10 @@ export async function pairWithServer(
     throw new PairError("network", "Network request failed");
   }
 
-  if (response.status === 401 || response.status === 403 || response.status === 429) {
+  if (response.status === 429) {
+    throw new PairError("rateLimited", "Too many pairing attempts (429)");
+  }
+  if (response.status === 401 || response.status === 403) {
     throw new PairError("invalid", `Pairing rejected (${response.status})`);
   }
   if (!response.ok) {

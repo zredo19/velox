@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MobileConnection, type SocketLike } from "../src/mobile/connection.ts";
+import { MobileConnection, PairError, type SocketLike } from "../src/mobile/connection.ts";
+import { mockPairWithServer, resetMockPairRateLimit } from "../src/mobile/mockServer.ts";
 import {
   QUICK_KEYS,
   checkPromptSize,
@@ -283,4 +284,35 @@ test("readerMode: strips ANSI, unwraps soft lines, cleans box frames, and defaul
     " [1] Yes, run once",
     " [2] Always allow",
   ]);
+});
+
+test("mockPairWithServer enforces 5 attempts/min (429 rateLimited) and allows after window", async () => {
+  resetMockPairRateLimit();
+  const baseTime = 1_700_000_000_000;
+
+  for (let i = 0; i < 5; i++) {
+    await assert.rejects(
+      () => mockPairWithServer("INVALID", { nowMs: baseTime + i * 1000, delayMs: 0 }),
+      (err: unknown) => err instanceof PairError && err.kind === "invalid",
+    );
+  }
+
+  // 6th attempt within the same minute returns rateLimited (429).
+  await assert.rejects(
+    () => mockPairWithServer("K7Q2M9XR", { nowMs: baseTime + 10_000, delayMs: 0 }),
+    (err: unknown) => err instanceof PairError && err.kind === "rateLimited",
+  );
+
+  // Explicit RATE429 code also simulates 429 immediately.
+  resetMockPairRateLimit();
+  await assert.rejects(
+    () => mockPairWithServer("RATE429", { nowMs: baseTime, delayMs: 0 }),
+    (err: unknown) => err instanceof PairError && err.kind === "rateLimited",
+  );
+
+  // Valid pairing after 60s window expires succeeds.
+  const ok = await mockPairWithServer("K7Q2M9XR", { nowMs: baseTime + 65_000, delayMs: 0 });
+  assert.equal(ok.machineName, "PC-DIP");
+  assert.ok(ok.token.length > 0);
+  resetMockPairRateLimit();
 });

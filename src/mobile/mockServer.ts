@@ -1,4 +1,4 @@
-import type { SocketFactory, SocketLike } from "./connection.ts";
+import { PairError, type SocketFactory, type SocketLike } from "./connection.ts";
 import {
   PROTOCOL_VERSION,
   decodeBase64ToBytes,
@@ -229,12 +229,40 @@ const STREAM_LINES = [
   "\x1b[32m✓\x1b[0m mobile.test.ts: pinch-zoom bounds and fit scale math (0.3ms)\r\n",
 ];
 
-/** Simulates POST /api/mobile/pair when running in `?mock=1` mode. */
-export async function mockPairWithServer(code: string): Promise<PairResponse> {
-  await new Promise((r) => setTimeout(r, 240));
+const MOCK_RATE_WINDOW_MS = 60_000;
+const MOCK_MAX_ATTEMPTS_PER_MIN = 5;
+const mockPairAttempts: number[] = [];
+
+/** Resets mock rate-limit state (used by unit tests). */
+export function resetMockPairRateLimit(): void {
+  mockPairAttempts.length = 0;
+}
+
+/**
+ * Simulates POST /api/mobile/pair when running in `?mock=1` mode:
+ * - enforces the real server's 5 attempts / minute rate limit (429 -> PairError("rateLimited"))
+ * - also triggers 429 directly on code "RATE429" for quick manual UI verification
+ */
+export async function mockPairWithServer(
+  code: string,
+  options?: { nowMs?: number; delayMs?: number },
+): Promise<PairResponse> {
+  const delay = options?.delayMs ?? 240;
+  if (delay > 0) {
+    await new Promise((r) => setTimeout(r, delay));
+  }
+  const now = options?.nowMs ?? Date.now();
+  while (mockPairAttempts.length > 0 && now - mockPairAttempts[0] >= MOCK_RATE_WINDOW_MS) {
+    mockPairAttempts.shift();
+  }
   const normalized = normalizePairCode(code);
+  if (normalized === "RATE429" || mockPairAttempts.length >= MOCK_MAX_ATTEMPTS_PER_MIN) {
+    throw new PairError("rateLimited", "Too many pairing attempts (429)");
+  }
+  mockPairAttempts.push(now);
+
   if (normalized.length < 4 || normalized === "INVALID") {
-    throw new Error("invalid");
+    throw new PairError("invalid", "Pairing rejected (401)");
   }
   return {
     token: "mock0000111122223333444455556666777788889999aaaabbbbccccddddeeee",
@@ -515,7 +543,6 @@ export function createMockSocketFactory(): SocketFactory {
               requestId: msg.requestId,
               ok: false,
               error: "Invalid preset or workspace",
-              sessionId: null,
             });
             return;
           }

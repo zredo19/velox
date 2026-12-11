@@ -98,11 +98,7 @@ export function MobileApp() {
   const executePair = useCallback(
     async (code: string, deviceName: string) => {
       const res = urlFlags.isMock
-        ? await import("./mockServer.ts")
-            .then((m) => m.mockPairWithServer(code))
-            .catch(() => {
-              throw new PairError("invalid", "Mock code rejected");
-            })
+        ? await import("./mockServer.ts").then((m) => m.mockPairWithServer(code))
         : await pairWithServer(code, deviceName);
       const nextAuth: StoredAuth = { token: res.token, machineName: res.machineName };
       if (!urlFlags.isMock) {
@@ -129,7 +125,9 @@ export function MobileApp() {
     void executePair(code, defaultDeviceName())
       .catch((err) => {
         if (cancelled) return;
-        if (err instanceof PairError && err.kind === "network") {
+        if (err instanceof PairError && err.kind === "rateLimited") {
+          setPairError(mt("pair.errRateLimited"));
+        } else if (err instanceof PairError && err.kind === "network") {
           setPairError(mt("pair.errNetwork"));
         } else {
           setPairError(mt("pair.errInvalid"));
