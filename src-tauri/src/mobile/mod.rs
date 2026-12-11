@@ -15,3 +15,4 @@ pub mod mirror;
 pub mod protocol;
 pub mod server;
 pub mod service;
+pub mod serve;

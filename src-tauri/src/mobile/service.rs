@@ -8,6 +8,7 @@ use crate::mobile::backend::MobileBackend;
 use crate::mobile::devices::{DeviceInfo, DeviceStore, PairError, Pairing};
 use crate::mobile::mirror::MobileMirror;
 use crate::mobile::protocol::{MobileSession, ServerMsg};
+use crate::mobile::serve::{SystemTailscale, TailscaleCli};
 use crate::mobile::server::{spawn_server, AssetSource};
 use crate::team::hub::LocalSessions;
 use chrono::Utc;
@@ -58,6 +59,10 @@ pub struct PairingInfo {
 #[derive(Default)]
 struct Runtime {
     listen_addr: Option<SocketAddr>,
+    /// `https://machine.tailnet.ts.net[:port]` while Tailscale Serve publishes the server.
+    public_base: Option<String>,
+    /// HTTPS port Velox turned on with `tailscale serve` (turned off on restart/disable).
+    serve_port_active: Option<u16>,
     error: Option<String>,
     tailscale_ip: Option<Ipv4Addr>,
 }
@@ -92,6 +97,7 @@ pub struct MobileService {
     watcher_running: AtomicBool,
     nudge: Notify,
     listener: RwLock<Option<StatusListener>>,
+    tailscale: RwLock<Arc<dyn TailscaleCli>>,
     last_status: Mutex<Option<MobileStatus>>,
     shutting_down: AtomicBool,
 }
@@ -148,6 +154,7 @@ impl MobileService {
             watcher_running: AtomicBool::new(false),
             nudge: Notify::new(),
             listener: RwLock::new(None),
+            tailscale: RwLock::new(Arc::new(SystemTailscale)),
             last_status: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
         })
@@ -205,6 +212,7 @@ impl MobileService {
         }
         self.close_all_connections();
         self.pairing.cancel();
+        self.turn_off_serve().await;
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
@@ -256,6 +264,63 @@ impl MobileService {
         self.notify_status();
     }
 
+    pub fn tailscale_cli(&self) -> Arc<dyn TailscaleCli> {
+        Arc::clone(&self.tailscale.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Replaces the `tailscale` CLI (tests).
+    pub fn set_tailscale_cli(&self, cli: Arc<dyn TailscaleCli>) {
+        *self.tailscale.write().unwrap_or_else(|e| e.into_inner()) = cli;
+    }
+
+    /// Records the result of `tailscale serve` for the running server.
+    pub(crate) fn set_serve_state(&self, https_port: u16, result: Result<String, String>) {
+        {
+            let mut rt = self.runtime.write().unwrap_or_else(|e| e.into_inner());
+            match result {
+                Ok(base) => {
+                    rt.public_base = Some(base);
+                    rt.serve_port_active = Some(https_port);
+                    rt.error = None;
+                }
+                Err(err) => {
+                    rt.public_base = None;
+                    rt.error = Some(err);
+                }
+            }
+        }
+        self.notify_status();
+    }
+
+    /// Removes the Serve entry Velox created, if any.
+    async fn turn_off_serve(&self) {
+        let port = {
+            let mut rt = self.runtime.write().unwrap_or_else(|e| e.into_inner());
+            rt.public_base = None;
+            rt.serve_port_active.take()
+        };
+        if let Some(port) = port {
+            let cli = self.tailscale_cli();
+            let res = tokio::task::spawn_blocking(move || crate::mobile::serve::disable(&*cli, port))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(err) = res {
+                tracing::warn!(%err, port, "Failed to turn off tailscale serve");
+            }
+        }
+    }
+
+    /// Base URL the phone uses: the Serve HTTPS URL in that mode, else `http://ip:port`.
+    pub fn public_base(&self) -> Option<String> {
+        let serve = self.config_snapshot().tailscale_serve;
+        let rt = self.runtime.read().unwrap_or_else(|e| e.into_inner());
+        if serve {
+            rt.public_base.clone()
+        } else {
+            rt.listen_addr.map(base_url)
+        }
+    }
+
     pub fn listen_addr(&self) -> Option<SocketAddr> {
         self.runtime
             .read()
@@ -265,6 +330,7 @@ impl MobileService {
 
     pub fn status(&self) -> MobileStatus {
         let cfg = self.config_snapshot();
+        let public = self.public_base();
         let rt = self.runtime.read().unwrap_or_else(|e| e.into_inner());
         let mut connected: Vec<String> = self
             .conns
@@ -281,8 +347,8 @@ impl MobileService {
             .is_some_and(|a| a.get("mobile.html").is_some());
         MobileStatus {
             enabled: cfg.enabled,
-            running: rt.listen_addr.is_some(),
-            url: rt.listen_addr.map(|a| format!("{}/mobile", base_url(a))),
+            running: public.is_some(),
+            url: public.as_ref().map(|b| format!("{b}/mobile")),
             listen_addr: rt.listen_addr.map(|a| a.to_string()),
             tailscale_ip: rt.tailscale_ip.map(|ip| ip.to_string()),
             error: rt.error.clone(),
@@ -315,12 +381,12 @@ impl MobileService {
 
     /// Opens a 5-minute window for one phone to pair; returns the code, URL and QR.
     pub fn start_pairing(&self) -> Result<PairingInfo, String> {
-        let Some(addr) = self.listen_addr() else {
+        let Some(base) = self.public_base() else {
             return Err("The mobile server is not running".to_string());
         };
         let now = Instant::now();
         let code = self.pairing.start(now);
-        let url = format!("{}/mobile#pair={code}", base_url(addr));
+        let url = format!("{base}/mobile#pair={code}");
         let qr_svg = render_qr_svg(&url)?;
         let expires_at = (Utc::now()
             + chrono::Duration::from_std(crate::mobile::devices::PAIRING_CODE_TTL)

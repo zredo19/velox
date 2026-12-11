@@ -6,6 +6,8 @@ export const DEFAULT_MOBILE_CONFIG: MobileConfig = {
   port: 43140,
   bindHost: "",
   machineName: "",
+  tailscaleServe: false,
+  serveHttpsPort: 8443,
 };
 
 export type MobileStatusKind =
@@ -16,9 +18,15 @@ export type MobileStatusKind =
   | "unsafeBind"
   | "error";
 
-/** Collapses the backend status into what the section shows. */
-export function classifyMobileStatus(status: MobileStatus | null): MobileStatusKind {
-  if (!status || !status.enabled) return "off";
+/**
+ * Collapses the backend status into what the section shows. `configEnabled` is the saved switch:
+ * when it is off the section never says "ready", even if a stale status still does.
+ */
+export function classifyMobileStatus(
+  status: MobileStatus | null,
+  configEnabled = true,
+): MobileStatusKind {
+  if (!configEnabled || !status || !status.enabled) return "off";
   if (status.running) return "running";
   const err = status.error ?? "";
   if (!err) return "starting";
@@ -30,7 +38,7 @@ export function classifyMobileStatus(status: MobileStatus | null): MobileStatusK
 /** Validates the advanced fields; returns the normalized config or an error key. */
 export function validateMobileConfig(
   draft: MobileConfig,
-): { ok: true; value: MobileConfig } | { ok: false; error: "port" | "bindHost" } {
+): { ok: true; value: MobileConfig } | { ok: false; error: "port" | "bindHost" | "servePort" } {
   const port = Math.trunc(Number(draft.port));
   if (!Number.isFinite(port) || port < 1024 || port > 65535) {
     return { ok: false, error: "port" };
@@ -39,9 +47,19 @@ export function validateMobileConfig(
   if (bindHost === "0.0.0.0" || bindHost === "::" || bindHost === "[::]") {
     return { ok: false, error: "bindHost" };
   }
+  const servePort = Math.trunc(Number(draft.serveHttpsPort));
+  if (!Number.isFinite(servePort) || servePort < 1 || servePort > 65535) {
+    return { ok: false, error: "servePort" };
+  }
   return {
     ok: true,
-    value: { ...draft, port, bindHost, machineName: draft.machineName.trim() },
+    value: {
+      ...draft,
+      port,
+      bindHost,
+      machineName: draft.machineName.trim(),
+      serveHttpsPort: servePort,
+    },
   };
 }
 

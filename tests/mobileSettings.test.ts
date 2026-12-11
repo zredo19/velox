@@ -50,6 +50,12 @@ describe("mobile settings", () => {
       "unsafeBind",
     );
     assert.equal(classifyMobileStatus({ ...base, error: "Failed to bind" }), "error");
+    // Switch off: never "ready", even with a stale running status.
+    assert.equal(classifyMobileStatus({ ...base, running: true }, false), "off");
+    assert.deepEqual(validateMobileConfig({ ...DEFAULT_MOBILE_CONFIG, serveHttpsPort: 0 }), {
+      ok: false,
+      error: "servePort",
+    });
   });
 
   it("validates advanced fields and never allows 0.0.0.0", () => {

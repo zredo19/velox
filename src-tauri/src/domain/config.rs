@@ -368,10 +368,23 @@ pub struct MobileConfig {
     /// Name shown on the phone. Empty = this PC's name.
     #[serde(default)]
     pub machine_name: String,
+
+    /// HTTPS through Tailscale Serve: listen on 127.0.0.1 and publish it at
+    /// `https://<machine>.<tailnet>.ts.net[:serveHttpsPort]` (tailnet only).
+    #[serde(default)]
+    pub tailscale_serve: bool,
+
+    /// HTTPS port Tailscale Serve uses for Velox (8443 avoids clashing with other Serve configs).
+    #[serde(default = "default_mobile_serve_https_port")]
+    pub serve_https_port: u16,
 }
 
 fn default_mobile_port() -> u16 {
     43140
+}
+
+fn default_mobile_serve_https_port() -> u16 {
+    8443
 }
 
 impl Default for MobileConfig {
@@ -381,6 +394,8 @@ impl Default for MobileConfig {
             port: default_mobile_port(),
             bind_host: String::new(),
             machine_name: String::new(),
+            tailscale_serve: false,
+            serve_https_port: default_mobile_serve_https_port(),
         }
     }
 }
@@ -645,6 +660,7 @@ mod tests {
             port: 43141,
             bind_host: "127.0.0.1".into(),
             machine_name: "PC-DIP".into(),
+            ..MobileConfig::default()
         };
         cfg.save_to(&path).unwrap();
         let reloaded = VeloxConfig::load_or_default_from(&path);

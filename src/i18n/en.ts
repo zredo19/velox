@@ -814,6 +814,11 @@ export const en = {
   "mobile.err.port": "Port must be between 1024 and 65535.",
   "mobile.err.bindHost": "0.0.0.0 is not allowed: use the Tailscale IP or 127.0.0.1.",
   "mobile.err.generic": "Could not update the mobile server: {detail}",
+  "mobile.enableAndPair": "Turn on and pair",
+  "mobile.serve": "HTTPS with Tailscale Serve",
+  "mobile.serve.hint": "Real certificate, so the app installs and can notify. Listens only on this PC; tailnet only.",
+  "mobile.serveHttpsPort": "HTTPS port",
+  "mobile.err.servePort": "The HTTPS port must be between 1 and 65535.",
   "palette.action.pairPhone": "Pair phone",
   "palette.action.pairPhone.sub": "Use Velox from your phone over Tailscale",
 

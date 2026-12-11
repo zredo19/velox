@@ -61,7 +61,14 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
     setAdvanced(stored);
     // Only when the stored values change, not on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stored.enabled, stored.port, stored.bindHost, stored.machineName]);
+  }, [
+    stored.enabled,
+    stored.port,
+    stored.bindHost,
+    stored.machineName,
+    stored.tailscaleServe,
+    stored.serveHttpsPort,
+  ]);
 
   // Live status while the section is on screen (event-driven, no polling).
   useEffect(() => {
@@ -94,7 +101,7 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
     }
   }, [pairing, status]);
 
-  const kind = classifyMobileStatus(status);
+  const kind = classifyMobileStatus(status, stored.enabled);
   const running = kind === "running";
 
   const apply = useCallback(
@@ -138,12 +145,20 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
     );
     return () => window.clearTimeout(timer);
   }, []);
+  // Also set by "Turn on and pair": pair as soon as the server is reachable.
+  const [pairRequested, setPairRequested] = useState(Boolean(pairingRequestedRef.current));
   useEffect(() => {
-    if (pairingRequestedRef.current && running) {
+    if (pairRequested && running) {
       pairingRequestedRef.current = false;
+      setPairRequested(false);
       void startPairing();
     }
-  }, [running, startPairing]);
+  }, [pairRequested, running, startPairing]);
+
+  const enableAndPair = () => {
+    setPairRequested(true);
+    void apply({ ...stored, enabled: true });
+  };
 
   const revoke = async (deviceId: string) => {
     setError(null);
@@ -157,7 +172,15 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
   const applyAdvanced = () => {
     const res = validateMobileConfig(advanced);
     if (!res.ok) {
-      setError(t(res.error === "port" ? "mobile.err.port" : "mobile.err.bindHost"));
+      setError(
+        t(
+          res.error === "port"
+            ? "mobile.err.port"
+            : res.error === "servePort"
+              ? "mobile.err.servePort"
+              : "mobile.err.bindHost",
+        ),
+      );
       return;
     }
     void apply(res.value);
@@ -191,7 +214,9 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
   const advancedDirty =
     advanced.port !== stored.port ||
     advanced.bindHost !== stored.bindHost ||
-    advanced.machineName !== stored.machineName;
+    advanced.machineName !== stored.machineName ||
+    advanced.tailscaleServe !== stored.tailscaleServe ||
+    advanced.serveHttpsPort !== stored.serveHttpsPort;
 
   return (
     <section
@@ -229,6 +254,18 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
       <div className={`text-[11.5px] break-all ${statusTone}`}>{statusText}</div>
       {running && status && !status.assetsAvailable && (
         <div className="text-[11.5px] text-amber-500">{t("mobile.noAssets")}</div>
+      )}
+
+      {pairRequested && !stored.enabled && (
+        <button
+          type="button"
+          disabled={busy || !config}
+          onClick={enableAndPair}
+          className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg text-[12.5px] bg-[var(--velox-accent)] text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+        >
+          <QrCode className="w-3.5 h-3.5" />
+          {t("mobile.enableAndPair")}
+        </button>
       )}
 
       {stored.enabled && (
@@ -369,6 +406,38 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
             />
           </div>
         </div>
+        <label className="mt-2.5 flex items-center justify-between gap-4 px-3 py-2 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
+          <div>
+            <div className="text-[12px] text-[var(--velox-ink)]">{t("mobile.serve")}</div>
+            <div className="text-[11px] text-[var(--velox-ink-soft)]">{t("mobile.serve.hint")}</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={advanced.tailscaleServe}
+            onChange={(e) => setAdvanced({ ...advanced, tailscaleServe: e.target.checked })}
+            className="w-4 h-4 accent-[var(--velox-accent)] cursor-pointer"
+          />
+        </label>
+        {advanced.tailscaleServe && (
+          <div className="mt-2 w-1/3">
+            <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
+              {t("mobile.serveHttpsPort")}
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={65535}
+              value={Number.isNaN(advanced.serveHttpsPort) ? "" : advanced.serveHttpsPort}
+              onChange={(e) =>
+                setAdvanced({
+                  ...advanced,
+                  serveHttpsPort: Math.trunc(Number(e.target.value || 0)),
+                })
+              }
+              className={` font-mono tabular-nums`}
+            />
+          </div>
+        )}
         <div className="mt-2 flex justify-end">
           <button
             type="button"
