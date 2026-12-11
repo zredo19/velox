@@ -17,8 +17,10 @@ registerHooks({
 });
 
 const { getAgentTheme, getThemeById, THEME_OPTIONS } = await import("../src/themes/registry.ts");
+const { runScene } = await import("../src/themes/shared/sceneLoop.ts");
 const { isVeloxGlobalShortcut } = await import("../src/lib/shortcuts.ts");
-import type { AgentThemeId } from "../src/themes/types.ts";
+import type { AgentThemeId, Scene } from "../src/themes/types.ts";
+import type { AnyCanvas } from "../src/themes/shared/canvas.ts";
 
 function relativeLuminance(hex: string): number {
   const clean = hex.replace("#", "");
@@ -175,4 +177,77 @@ describe("theme registry (dark + light modes)", () => {
     // Plain Ctrl+F stays with the agent / shell.
     assert.equal(isVeloxGlobalShortcut(ev("f", false)), false);
   });
+});
+
+describe("sceneLoop vsync stride pacing", () => {
+  function fakeCanvas(): AnyCanvas {
+    const ctx = { setTransform() {}, clearRect() {} };
+    return { width: 0, height: 0, getContext: () => ctx } as unknown as AnyCanvas;
+  }
+
+  for (const [hz, expectedStride] of [
+    [60, 1],
+    [120, 2],
+    [144, 2],
+    [165, 3],
+  ] as const) {
+    it(`draws 60 fps emblem evenly every ${expectedStride} vsync(s) at ${hz} Hz while keeping sky at ~10 fps`, () => {
+      const origRaf = globalThis.requestAnimationFrame;
+      const origCancel = globalThis.cancelAnimationFrame;
+      let queued: FrameRequestCallback | null = null;
+      let nextId = 1;
+      globalThis.requestAnimationFrame = (cb) => {
+        queued = cb;
+        return nextId++;
+      };
+      globalThis.cancelAnimationFrame = () => {
+        queued = null;
+      };
+
+      const emblemTicks: number[] = [];
+      let skyDraws = 0;
+      const box = { x: 0, y: 0, width: 100, height: 100 };
+      const scene: Scene = {
+        resize() {},
+        backdrop: () => "",
+        layers: [
+          { fps: 0, box: () => box, draw() {} },
+          { fps: 10, box: () => box, draw: () => { skyDraws += 1; } },
+          { fps: 60, box: () => box, draw: (_ctx, t) => { emblemTicks.push(t * 1000); } },
+        ],
+      };
+
+      try {
+        const loop = runScene(scene, [fakeCanvas(), fakeCanvas(), fakeCanvas()], () => {});
+        loop.resize(100, 100, 1, 0);
+        emblemTicks.length = 0;
+        skyDraws = 0;
+        loop.setMode("live");
+
+        const step = 1000 / hz;
+        const totalFrames = hz * 2;
+        for (let i = 0; i < totalFrames; i++) {
+          const cb = queued;
+          queued = null;
+          cb?.(10_000 + i * step);
+        }
+        loop.dispose();
+
+        // After the brief warmup (~10 vsyncs), every emblem interval must match stride * step.
+        const steady = emblemTicks.slice(10);
+        assert.ok(steady.length > 20, `expected >20 steady frames at ${hz} Hz`);
+        const expectedDt = expectedStride * step;
+        for (let i = 1; i < steady.length; i++) {
+          assert.ok(
+            Math.abs(steady[i] - steady[i - 1] - expectedDt) < 0.01,
+            `${hz} Hz interval drift: got ${(steady[i] - steady[i - 1]).toFixed(2)} ms, expected ${expectedDt.toFixed(2)} ms`,
+          );
+        }
+        assert.ok(skyDraws >= 18 && skyDraws <= 22, `${hz} Hz sky draws over 2s: ${skyDraws}`);
+      } finally {
+        globalThis.requestAnimationFrame = origRaf;
+        globalThis.cancelAnimationFrame = origCancel;
+      }
+    });
+  }
 });

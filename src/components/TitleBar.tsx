@@ -301,7 +301,7 @@ export const TitleBar = memo(function TitleBar({
   }, []);
 
   return (
-    <header className="velox-titlebar h-10 shrink-0 bg-[var(--velox-surface)] border-b border-[var(--velox-border)] select-none flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition">
+    <header className="velox-titlebar h-10 shrink-0 bg-[var(--velox-surface)] border-b border-[var(--velox-border)] select-none whitespace-nowrap flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition">
       {/* Left navigation & quick-launch controls */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
@@ -540,7 +540,7 @@ export const TitleBar = memo(function TitleBar({
                   {team.peers.filter((p) => p.online).length}/{team.peers.length}
                 </span>
                 {team.watchers.length > 0 && (
-                  <span className="text-[var(--velox-ink-muted)]">
+                  <span className="hidden 2xl:inline text-[var(--velox-ink-muted)]">
                     {t("titlebar.team.watching", { count: team.watchers.length })}
                   </span>
                 )}
@@ -705,7 +705,7 @@ export const TitleBar = memo(function TitleBar({
         </div>
 
         {/* Native Windows caption buttons */}
-        <div className="flex items-center h-full border-l border-[var(--velox-border-subtle)]">
+        <div className="flex items-center h-full shrink-0 border-l border-[var(--velox-border-subtle)]">
           <button
             type="button"
             onClick={handleMinimize}

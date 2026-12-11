@@ -3,19 +3,18 @@
  * straight from the worker to the compositor, so the main thread, where xterm lives, does
  * no per-frame work at all) or, as a fallback, on the main thread.
  *
- * `live`: the loop draws on requestAnimationFrame (vsync aligned, so motion is even) at
- * about 60 fps whatever the refresh rate; on a 144 Hz screen that is two or three vsyncs
- * per frame. Between frames it sleeps on a timer instead of waking for every vsync.
+ * `live`: the loop draws on requestAnimationFrame aligned to an integer vsync stride near
+ * 60 fps (e.g. every vsync at 60 Hz, every 2nd at 120/144 Hz, every 3rd at 165 Hz), so
+ * motion stays evenly paced without timer-coalescing jitter.
  * `slow`: a few steps a second. `paused`: nothing runs.
  */
 import type { Rect, Scene, SceneMode } from "../types";
 import { context2d, type AnyCanvas } from "./canvas";
 
-const FRAME_MS = 1000 / 30;
-/* Within this much of a frame counts as due, so timer and vsync jitter never skip one. */
+const TARGET_FPS = 60;
+const FRAME_MS = 1000 / TARGET_FPS;
+/* Within this much of a frame counts as due, so vsync rounding never slips a sub-rate layer. */
 const FRAME_SLACK_MS = 4;
-/* How long before the next frame is due the timer hands over to requestAnimationFrame. */
-const WAKE_EARLY_MS = 6;
 /** Keeps moving softly while unfocused, then pauses after the grace period in ThemeBackground. */
 const SLOW_TICK_MS = 1000 / 2;
 
@@ -45,17 +44,22 @@ export function runScene(
   let mode: SceneMode = "paused";
   let raf = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let lastFrame = -Infinity;
+  let prevRaf = -Infinity;
+  let vsyncMs = FRAME_MS;
+  let tick = 0;
 
   const render = (now: number, force: boolean, live: boolean) => {
     if (!ready) return;
     for (const item of layers) {
       if (!item.ctx) continue;
-      if (!force && (item.layer.fps <= 0 || now < item.due - FRAME_SLACK_MS)) continue;
-      // Scheduled from the previous due time, so a 15 fps layer stays at 15 on a 60 fps
-      // loop instead of slipping a frame every time.
-      const step = 1000 / Math.max(1, item.layer.fps);
-      item.due = now - item.due < step ? item.due + step : now + step;
+      if (!force && item.layer.fps <= 0) continue;
+      const everyLoopFrame = live && item.layer.fps >= TARGET_FPS;
+      if (!force && !everyLoopFrame && now < item.due - FRAME_SLACK_MS) continue;
+      if (!everyLoopFrame && item.layer.fps > 0) {
+        // Scheduled from the previous due time, so sub-rate layers keep an even cadence.
+        const step = 1000 / item.layer.fps;
+        item.due = now - item.due < step ? item.due + step : now + step;
+      }
       const timeSec = now / 1000;
       if (!force && item.layer.isDirty && !item.layer.isDirty(timeSec, live)) continue;
       const box = item.layer.box();
@@ -70,22 +74,28 @@ export function runScene(
     clearTimeout(timer);
     raf = 0;
     timer = undefined;
+    prevRaf = -Infinity;
+    tick = 0;
   };
 
   const onFrame = (now: number) => {
     raf = 0;
     if (mode !== "live") return;
-    if (now - lastFrame < FRAME_MS - FRAME_SLACK_MS) {
-      raf = requestAnimationFrame(onFrame);
-      return;
+    const dt = now - prevRaf;
+    prevRaf = now;
+    // Track native vsync period (~45..330 Hz), ignoring pauses or long stalls.
+    if (dt >= 3 && dt <= 22) {
+      vsyncMs = dt < vsyncMs ? vsyncMs * 0.6 + dt * 0.4 : vsyncMs * 0.9 + dt * 0.1;
     }
-    lastFrame = now;
-    render(now, false, true);
-    const wait = FRAME_MS - (performance.now() - now) - WAKE_EARLY_MS;
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (mode === "live") raf = requestAnimationFrame(onFrame);
-    }, Math.max(0, wait));
+    const stride = Math.max(1, Math.round(FRAME_MS / vsyncMs));
+    if (tick === 0 || tick >= stride) {
+      tick = 0;
+      render(now, false, true);
+    }
+    tick += 1;
+    // ponytail: stays on pure rAF while focused (no GPU commit on skipped ticks);
+    // add a timer only if worker BeginFrame wakeups show up in a 144+ Hz profile.
+    raf = requestAnimationFrame(onFrame);
   };
 
   const onSlowTick = () => {

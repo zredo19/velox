@@ -48,11 +48,12 @@ function localSessionsEqual(a: LocalSessionInfo[], b: LocalSessionInfo[]): boole
 function peerEqual(a: PeerStatus, b: PeerStatus): boolean {
   if (
     a.name !== b.name ||
-    a.host !== b.host ||
-    a.port !== b.port ||
+    a.endpointId !== b.endpointId ||
     a.online !== b.online ||
     a.displayName !== b.displayName ||
     a.lastError !== b.lastError ||
+    a.connectionKind !== b.connectionKind ||
+    a.rttMs !== b.rttMs ||
     a.localFullControl !== b.localFullControl ||
     a.remoteFullControl !== b.remoteFullControl ||
     a.fullControlActive !== b.fullControlActive ||
@@ -72,9 +73,11 @@ function teamSnapshotsEqual(a: TeamSnapshot | null, b: TeamSnapshot | null): boo
   if (
     a.enabled !== b.enabled ||
     a.displayName !== b.displayName ||
-    a.listenAddr !== b.listenAddr ||
+    a.endpointId !== b.endpointId ||
+    a.inviteCode !== b.inviteCode ||
+    a.endpointReady !== b.endpointReady ||
+    a.homeRelayUrl !== b.homeRelayUrl ||
     a.serverError !== b.serverError ||
-    a.tailscaleIp !== b.tailscaleIp ||
     a.peers.length !== b.peers.length ||
     !stringArraysEqual(a.watchers, b.watchers) ||
     !stringArraysEqual(a.fullControlPeers, b.fullControlPeers) ||

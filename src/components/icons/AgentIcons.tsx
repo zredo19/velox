@@ -3,6 +3,7 @@ import { ANTIGRAVITY_PATH, ANTIGRAVITY_RAMPS } from "../../themes/agy/logo";
 import { OPENAI_BLOSSOM_PATH } from "../../themes/codex/logo";
 import { OPENCODE_INNER_BLOCK_PATH, OPENCODE_OUTER_PATH } from "../../themes/opencode/logo";
 import type { AgentKind } from "../../types/ipc";
+import veloxIconUrl from "../../assets/velox-icon.svg";
 
 /* Official Claude mark. */
 const CLAUDE_PATH =
@@ -45,21 +46,6 @@ const ANTIGRAVITY_MASK_STOPS = (
   <>
     <stop offset="0.36" stopColor="#000" />
     <stop offset="0.64" stopColor="#fff" />
-  </>
-);
-
-const VELOX_BG_STOPS = (
-  <>
-    <stop offset="0" stopColor="#1B2233" />
-    <stop offset="1" stopColor="#0C1019" />
-  </>
-);
-
-const VELOX_RIM_STOPS = (
-  <>
-    <stop offset="0" stopColor="#F08F69" />
-    <stop offset="0.5" stopColor="#7AA8FF" />
-    <stop offset="1" stopColor="#19C37D" />
   </>
 );
 
@@ -202,44 +188,9 @@ export const AgentIcon = memo(function AgentIcon({
 });
 
 /**
- * Velox mark: a terminal window running several agents at once. The prompt chevron leads
- * three output lanes, one per agent colour (Claude, Antigravity, Codex), with the cursor
- * blinking at the end of the shortest one.
+ * Velox mark: the pixel "Glifo V" -- a clean V with one agent on each point inside the
+ * Dracula glyph ring, the small yellow agent loose in the middle. Same art as the app icon.
  */
 export const VeloxLogo = memo(function VeloxLogo({ className = "w-4 h-4" }: { className?: string }) {
-  const id = useId().replace(/[^a-zA-Z0-9]/g, "");
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id={`${id}bg`} x1="0" y1="0" x2="0" y2="1">
-          {VELOX_BG_STOPS}
-        </linearGradient>
-        <linearGradient id={`${id}rim`} x1="0" y1="0" x2="1" y2="1">
-          {VELOX_RIM_STOPS}
-        </linearGradient>
-      </defs>
-      <rect x="1.25" y="1.25" width="21.5" height="21.5" rx="5.5" fill={`url(#${id}bg)`} />
-      <rect
-        x="1.25"
-        y="1.25"
-        width="21.5"
-        height="21.5"
-        rx="5.5"
-        stroke={`url(#${id}rim)`}
-        strokeOpacity="0.75"
-        strokeWidth="1.1"
-      />
-      <path
-        d="M5.6 8.2L8.9 12L5.6 15.8"
-        stroke="#F2F5FB"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path d="M11.6 8.2H18.4" stroke="#F08F69" strokeWidth="2.1" strokeLinecap="round" />
-      <path d="M11.6 12H16.6" stroke="#7AA8FF" strokeWidth="2.1" strokeLinecap="round" />
-      <path d="M11.6 15.8H13.6" stroke="#19C37D" strokeWidth="2.1" strokeLinecap="round" />
-      <rect x="15.2" y="14.6" width="2.3" height="2.4" rx="0.5" fill="#F2F5FB" fillOpacity="0.85" />
-    </svg>
-  );
+  return <img src={veloxIconUrl} alt="" aria-hidden="true" draggable={false} className={className} />;
 });

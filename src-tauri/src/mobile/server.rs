@@ -10,7 +10,6 @@ use crate::mobile::protocol::{
     MAX_PROMPT_BYTES, PAIR_PATH, PROTOCOL_VERSION, WS_PATH,
 };
 use crate::mobile::service::MobileService;
-use crate::team::tailscale::detect_tailscale_ipv4;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
@@ -74,6 +73,17 @@ impl AssetSource for TauriAssets {
     }
 }
 
+/// Private IPv4 of the interface that holds the default route (the PC's LAN address), found by
+/// "connecting" a UDP socket (no packet is sent). `None` when offline or not on a private network.
+pub fn detect_lan_ipv4() -> Option<Ipv4Addr> {
+    let sock = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    sock.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match sock.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if ip.is_private() => Some(ip),
+        _ => None,
+    }
+}
+
 /// Spawns the server supervisor until `shutdown_rx` resolves.
 pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<()>) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -115,16 +125,17 @@ pub fn spawn_server(svc: Arc<MobileService>, mut shutdown_rx: oneshot::Receiver<
                         }
                     }
                 } else {
-                    let ts_ip = tokio::task::spawn_blocking(detect_tailscale_ipv4)
+                    // Upstream removed Tailscale: default to the PC's LAN address.
+                    let lan_ip = tokio::task::spawn_blocking(detect_lan_ipv4)
                         .await
                         .ok()
                         .flatten();
-                    match ts_ip {
-                        Some(ip) => (IpAddr::V4(ip), Some(ip)),
+                    match lan_ip {
+                        Some(ip) => (IpAddr::V4(ip), None),
                         None => {
                             svc.set_server_state(
                                 None,
-                                Some("Tailscale not detected".to_string()),
+                                Some("No local network detected".to_string()),
                                 None,
                             );
                             tokio::select! {

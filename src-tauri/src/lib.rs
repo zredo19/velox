@@ -4,6 +4,7 @@ pub mod mcp;
 pub mod mobile; // Lane L
 pub mod pty;
 pub mod session;
+pub mod spotify;
 pub mod team;
 pub mod telemetry;
 pub mod usage;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub usage: Arc<crate::usage::UsageService>,
     // == Lane L ==
     pub mobile: Arc<crate::mobile::service::MobileService>,
+    pub spotify: Arc<crate::spotify::SpotifyService>,
 }
 
 impl AppState {
@@ -58,12 +60,51 @@ impl AppState {
             team,
             usage: Arc::new(crate::usage::UsageService::new()),
             mobile,
+            spotify: crate::spotify::SpotifyService::new(),
         }
+    }
+}
+
+/// Per-session markers of the agent that launched Velox (a Claude Code or Velox tab). Tabs
+/// inherit Velox's environment, and with these every new Claude would think it is a child
+/// session of that agent (it then stops saving transcripts) or reuse its ids and sockets.
+/// Velox sets its own values for each tab, so inherited ones are always stale.
+const PARENT_SESSION_MARKERS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SSE_PORT",
+    "VELOX_SESSION_ID",
+    "VELOX_SESSION_TITLE",
+    "VELOX_GATEWAY_URL",
+    "VELOX_AGENT_LINKS_DIR",
+];
+
+/// Drop [`PARENT_SESSION_MARKERS`] from Velox's own environment. When Velox was opened from
+/// inside Claude Code, that session's `CLAUDE_CONFIG_DIR` (its profile) goes too, so default
+/// tabs use the default profile. Must run before any thread or child process starts.
+fn forget_parent_agent_session() {
+    let from_claude = std::env::var_os("CLAUDECODE").is_some()
+        || std::env::var_os("CLAUDE_CODE_CHILD_SESSION").is_some();
+    for key in PARENT_SESSION_MARKERS {
+        std::env::remove_var(key);
+    }
+    if from_claude {
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    forget_parent_agent_session();
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -116,7 +157,6 @@ pub fn run() {
             commands::team::send_team_task,
             commands::team::list_team_tasks,
             commands::team::respond_team_task,
-            commands::team::generate_team_token,
             commands::graph::get_session_graph,
             commands::graph::set_session_leader,
             commands::graph::reset_session_leader,
@@ -152,6 +192,23 @@ pub fn run() {
             commands::connectors::remove_custom_connector,
             commands::connectors::list_import_candidates,
             commands::connectors::import_claude_mcp,
+            commands::spotify::spotify_state,
+            commands::spotify::spotify_login,
+            commands::spotify::spotify_cancel_login,
+            commands::spotify::spotify_connect,
+            commands::spotify::spotify_logout,
+            commands::spotify::spotify_play,
+            commands::spotify::spotify_control,
+            commands::spotify::spotify_set_volume,
+            commands::spotify::spotify_seek,
+            commands::spotify::spotify_playlists,
+            commands::spotify::spotify_tracks,
+            commands::spotify::spotify_search,
+            commands::spotify::spotify_app_login,
+            commands::spotify::spotify_app_client_id,
+            commands::spotify::spotify_web_token,
+            commands::spotify::spotify_web_device,
+            commands::spotify::spotify_open_dashboard,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -164,6 +221,11 @@ pub fn run() {
             ]));
             setup_state.sessions.set_tap(tap);
             setup_state.sessions.set_app_handle(handle.clone());
+            // Sessions awake at the last close come back awake; sleeping ones stay asleep.
+            let sessions_to_restore = Arc::clone(&setup_state.sessions);
+            tauri::async_runtime::spawn_blocking(move || {
+                sessions_to_restore.wake_restored_sessions();
+            });
             setup_state.team.start(handle.clone());
             // == Lane L ==
             {
@@ -180,6 +242,7 @@ pub fn run() {
                     })),
                 );
             }
+            setup_state.spotify.set_app_handle(handle.clone());
 
             let bootstrap_port = if mcp_enabled { mcp_port } else { 0 };
             let sessions_for_hooks = Arc::clone(&setup_state.sessions);
@@ -264,7 +327,7 @@ pub fn run() {
                     // async executor so disk reads never stall WebSocket/IPC tasks.
                     let sess_mgr = Arc::clone(&tick_state.sessions);
                     let refresh_handle = tick_handle.clone();
-                    let should_hibernate = ticks % 10 == 0;
+                    let should_hibernate = ticks.is_multiple_of(10);
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         sess_mgr.refresh_agent_session_ids(&refresh_handle);
                         if should_hibernate {

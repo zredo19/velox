@@ -1,32 +1,38 @@
-//! Team WebSocket client (dialing side: viewer/requester), one per configured peer.
+//! Team `iroh` P2P client (dialing side: viewer/requester), one per configured peer.
 
 use crate::domain::config::PeerConfig;
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::pty::scrollback::RingScrollback;
 use crate::team::api::{
-    TeamPtyOutputEvent, TeamPtyResizeEvent, TeamPtySnapshotEvent, TeamSessionGoneEvent,
-    EVT_TEAM_PTY_OUTPUT, EVT_TEAM_PTY_RESIZE, EVT_TEAM_PTY_SNAPSHOT, EVT_TEAM_SESSION_GONE,
+    PeerConnectionKind, TeamPtyOutputEvent, TeamPtyResizeEvent, TeamPtySnapshotEvent,
+    TeamSessionGoneEvent, EVT_TEAM_PTY_OUTPUT, EVT_TEAM_PTY_RESIZE, EVT_TEAM_PTY_SNAPSHOT,
+    EVT_TEAM_SESSION_GONE,
 };
+use crate::team::framing::{read_frame, write_frame, FrameError};
 use crate::team::hub::{compact_snapshot_bytes, TeamHub, COMPACT_SNAPSHOT_THRESHOLD_BYTES};
-use crate::team::protocol::{ClientMsg, ServerMsg, PROTOCOL_VERSION, WS_PATH};
+use crate::team::identity::parse_peer_input;
+use crate::team::protocol::{
+    ClientMsg, ServerMsg, MAX_CLIENT_FRAME_BYTES, MAX_SERVER_FRAME_BYTES, PROTOCOL_VERSION,
+    TEAM_ALPN,
+};
+use crate::team::server::{CLOSE_CODE_REVOKED, CLOSE_CODE_UNAUTHORIZED};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use futures_util::{SinkExt, StreamExt};
+use iroh::endpoint::{Connection, ConnectionError, ReadError, ReadExactError, VarInt, WriteError};
+use iroh::{Endpoint, EndpointAddr};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio_tungstenite::connect_async_with_config;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{header::AUTHORIZATION, HeaderValue};
-use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const OPEN_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+const PATH_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const OUT_CHANNEL_CAPACITY: usize = 64;
 /// How long a recently viewed remote mirror stays warm after closing its pane so switching back
@@ -78,7 +84,7 @@ impl MirrorRegistry {
     }
 }
 
-/// Manages the WebSocket connection to a single configured teammate.
+/// Manages the P2P QUIC connection to a single configured teammate.
 pub struct PeerClient {
     peer: PeerConfig,
     hub: Weak<TeamHub>,
@@ -91,12 +97,13 @@ pub struct PeerClient {
 }
 
 impl PeerClient {
-    /// Spawns a background reconnect/reader loop for `peer`.
+    /// Spawns a background reconnect/reader loop for `peer` over the shared `iroh::Endpoint`.
     pub fn start(
         peer: PeerConfig,
-        token: String,
+        endpoint: Endpoint,
         display_name: String,
         hub: Arc<TeamHub>,
+        target_override: Option<EndpointAddr>,
     ) -> Arc<Self> {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let initial_fc = peer.full_control;
@@ -113,7 +120,9 @@ impl PeerClient {
 
         let runner = Arc::clone(&client);
         let handle = tokio::spawn(async move {
-            runner.run_loop(token, display_name, shutdown_rx).await;
+            runner
+                .run_loop(endpoint, display_name, target_override, shutdown_rx)
+                .await;
         });
         if let Ok(mut guard) = client.task.try_lock() {
             *guard = Some(handle);
@@ -137,8 +146,7 @@ impl PeerClient {
         }
         let handle = self.task.lock().await.take();
         if let Some(h) = handle {
-            h.abort();
-            let _ = h.await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
         }
         *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.fail_all_pending_reads("Peer client shut down");
@@ -372,62 +380,134 @@ impl PeerClient {
 
     async fn run_loop(
         self: Arc<Self>,
-        token: String,
+        endpoint: Endpoint,
         display_name: String,
+        target_override: Option<EndpointAddr>,
         mut shutdown_rx: oneshot::Receiver<()>,
     ) {
+        let remote_id = match parse_peer_input(&self.peer.endpoint_id) {
+            Ok((id, _)) => id,
+            Err(_) => {
+                if let Some(hub) = self.hub.upgrade() {
+                    hub.set_peer_offline(
+                        &self.peer.name,
+                        Some("Missing or invalid Velox Peer ID".to_string()),
+                    );
+                }
+                let _ = shutdown_rx.await;
+                return;
+            }
+        };
+
+        if remote_id == endpoint.id() {
+            if let Some(hub) = self.hub.upgrade() {
+                hub.set_peer_offline(
+                    &self.peer.name,
+                    Some("Cannot connect to this machine's own Velox ID".to_string()),
+                );
+            }
+            let _ = shutdown_rx.await;
+            return;
+        }
+
         let mut backoff = INITIAL_BACKOFF;
 
         loop {
-            if shutdown_rx.try_recv().is_ok() {
+            if shutdown_rx.try_recv().is_ok() || endpoint.is_closed() {
                 return;
             }
 
-            let url = format!("ws://{}:{}{}", self.peer.host, self.peer.port, WS_PATH);
-            let req = match build_ws_request(&url, &token) {
-                Ok(r) => r,
-                Err(err) => {
-                    if let Some(hub) = self.hub.upgrade() {
-                        hub.set_peer_offline(&self.peer.name, Some(err));
-                    }
-                    tokio::select! {
-                        _ = &mut shutdown_rx => return,
-                        _ = tokio::time::sleep(backoff) => {
-                            backoff = (backoff * 2).min(MAX_BACKOFF);
+            let target = target_override
+                .clone()
+                .unwrap_or_else(|| EndpointAddr::new(remote_id));
+
+            let conn = tokio::select! {
+                _ = &mut shutdown_rx => return,
+                res = tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(target, TEAM_ALPN)) => {
+                    match res {
+                        Ok(Ok(conn)) => conn,
+                        Ok(Err(err)) => {
+                            if let Some(hub) = self.hub.upgrade() {
+                                hub.set_peer_offline(&self.peer.name, Some(err.to_string()));
+                            }
+                            if !wait_backoff(&mut shutdown_rx, &mut backoff).await {
+                                return;
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            if let Some(hub) = self.hub.upgrade() {
+                                hub.set_peer_offline(
+                                    &self.peer.name,
+                                    Some("Connection timed out".to_string()),
+                                );
+                            }
+                            if !wait_backoff(&mut shutdown_rx, &mut backoff).await {
+                                return;
+                            }
                             continue;
                         }
                     }
                 }
             };
 
-            let ws_stream = tokio::select! {
-                _ = &mut shutdown_rx => return,
-                res = connect_async_with_config(req, None, true) => match res {
-                    Ok((stream, _)) => stream,
-                    Err(err) => {
-                        if let Some(hub) = self.hub.upgrade() {
-                            hub.set_peer_offline(&self.peer.name, Some(err.to_string()));
-                        }
-                        tokio::select! {
-                            _ = &mut shutdown_rx => return,
-                            _ = tokio::time::sleep(backoff) => {
-                                backoff = (backoff * 2).min(MAX_BACKOFF);
-                                continue;
+            let (mut send, mut recv) = tokio::select! {
+                _ = &mut shutdown_rx => {
+                    conn.close(VarInt::from_u32(0), b"client shutting down");
+                    return;
+                }
+                res = tokio::time::timeout(OPEN_STREAM_TIMEOUT, conn.open_bi()) => {
+                    match res {
+                        Ok(Ok(streams)) => streams,
+                        Ok(Err(err)) => {
+                            if let Some(hub) = self.hub.upgrade() {
+                                hub.set_peer_offline(
+                                    &self.peer.name,
+                                    Some(friendly_conn_error(&err)),
+                                );
                             }
+                            if !wait_backoff(&mut shutdown_rx, &mut backoff).await {
+                                return;
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            conn.close(VarInt::from_u32(0), b"open stream timeout");
+                            if let Some(hub) = self.hub.upgrade() {
+                                hub.set_peer_offline(
+                                    &self.peer.name,
+                                    Some("Timed out opening P2P stream".to_string()),
+                                );
+                            }
+                            if !wait_backoff(&mut shutdown_rx, &mut backoff).await {
+                                return;
+                            }
+                            continue;
                         }
                     }
                 }
             };
 
-            let (mut ws_tx, mut ws_rx) = ws_stream.split();
-            let (out_tx, mut out_rx) = mpsc::channel::<ClientMsg>(OUT_CHANNEL_CAPACITY);
-            *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_tx.clone());
-
-            let _ = out_tx.try_send(ClientMsg::Hello {
+            // QUIC streams are lazy: write `ClientMsg::Hello` immediately after `open_bi()` so the
+            // server's `accept_bi()` resolves without deadlock.
+            let hello = ClientMsg::Hello {
                 protocol: PROTOCOL_VERSION,
                 peer_name: display_name.clone(),
                 full_control: self.local_full_control.load(Ordering::SeqCst),
-            });
+            };
+            if let Err(err) = write_frame(&mut send, &hello, MAX_CLIENT_FRAME_BYTES).await {
+                if let Some(hub) = self.hub.upgrade() {
+                    hub.set_peer_offline(&self.peer.name, Some(friendly_frame_error(&err)));
+                }
+                if !wait_backoff(&mut shutdown_rx, &mut backoff).await {
+                    return;
+                }
+                continue;
+            }
+
+            let (out_tx, mut out_rx) = mpsc::channel::<ClientMsg>(OUT_CHANNEL_CAPACITY);
+            *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_tx.clone());
+
             let mirrors: Vec<String> = {
                 let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
                 m.server_subscribed = m.active_viewers.clone();
@@ -437,72 +517,110 @@ impl PeerClient {
                 let _ = out_tx.try_send(ClientMsg::Subscribe { session_id });
             }
 
-            let mut disconnect_reason: Option<String> = None;
+            // Dedicated writer + path-telemetry task keeps `read_frame` 100% cancel-safe in the
+            // reader loop below.
+            let (writer_cancel_tx, mut writer_cancel_rx) = watch::channel(false);
+            let (writer_err_tx, mut writer_err_rx) = oneshot::channel::<String>();
+            let conn_for_paths = conn.clone();
+            let hub_for_paths = self.hub.clone();
+            let peer_name_for_paths = self.peer.name.clone();
+
+            let writer_task = tokio::spawn(async move {
+                let mut path_tick = tokio::time::interval(PATH_POLL_INTERVAL);
+                path_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                path_tick.tick().await;
+                let mut writer_err_tx = Some(writer_err_tx);
+
+                loop {
+                    if *writer_cancel_rx.borrow() {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = writer_cancel_rx.changed() => break,
+                        _ = path_tick.tick() => {
+                            if let Some(hub) = hub_for_paths.upgrade() {
+                                let (kind, rtt_ms) = sample_conn_path(&conn_for_paths);
+                                hub.set_peer_path(&peer_name_for_paths, kind, rtt_ms);
+                            }
+                        }
+                        maybe_out = out_rx.recv() => {
+                            let Some(msg) = maybe_out else {
+                                break;
+                            };
+                            if let Err(err) = write_frame(&mut send, &msg, MAX_CLIENT_FRAME_BYTES).await {
+                                if let Some(tx) = writer_err_tx.take() {
+                                    let _ = tx.send(friendly_frame_error(&err));
+                                }
+                                break;
+                            }
+                            while let Ok(next_msg) = out_rx.try_recv() {
+                                if let Err(err) = write_frame(&mut send, &next_msg, MAX_CLIENT_FRAME_BYTES).await {
+                                    if let Some(tx) = writer_err_tx.take() {
+                                        let _ = tx.send(friendly_frame_error(&err));
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = send.finish();
+            });
+
+            let disconnect_reason: Option<String>;
 
             loop {
-                tokio::select! {
+                let frame = tokio::select! {
                     _ = &mut shutdown_rx => {
-                        let _ = ws_tx.send(Message::Close(None)).await;
+                        let _ = writer_cancel_tx.send(true);
                         *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        conn.close(VarInt::from_u32(0), b"client shutting down");
+                        let _ = writer_task.await;
                         self.fail_all_pending_reads("Peer client shut down");
                         return;
                     }
-                    maybe_out = out_rx.recv() => {
-                        let Some(msg) = maybe_out else {
-                            break;
-                        };
-                        if let Ok(json) = serde_json::to_string(&msg) {
-                            if let Err(err) = ws_tx.send(Message::text(json)).await {
-                                disconnect_reason = Some(err.to_string());
-                                break;
+                    res = &mut writer_err_rx => {
+                        disconnect_reason = res.ok();
+                        break;
+                    }
+                    res = read_frame::<ServerMsg>(&mut recv, MAX_SERVER_FRAME_BYTES) => res,
+                };
+
+                match frame {
+                    Ok(Some(msg)) => {
+                        if matches!(
+                            msg,
+                            ServerMsg::Hello { protocol, .. } if protocol == PROTOCOL_VERSION
+                        ) {
+                            backoff = INITIAL_BACKOFF;
+                            if let Some(hub) = self.hub.upgrade() {
+                                let (kind, rtt_ms) = sample_conn_path(&conn);
+                                hub.set_peer_path(&self.peer.name, kind, rtt_ms);
                             }
+                        }
+                        if let Err(err) = self.handle_server_msg(msg).await {
+                            disconnect_reason = Some(err);
+                            break;
                         }
                     }
-                    incoming = tokio::time::timeout(SILENCE_TIMEOUT, ws_rx.next()) => {
-                        match incoming {
-                            Ok(Some(Ok(Message::Text(text)))) => {
-                                match serde_json::from_str::<ServerMsg>(text.as_str()) {
-                                    Ok(msg) => {
-                                        if matches!(msg, ServerMsg::Hello { protocol, .. } if protocol == PROTOCOL_VERSION) {
-                                            backoff = INITIAL_BACKOFF;
-                                        }
-                                        if let Err(err) = self.handle_server_msg(msg).await {
-                                            disconnect_reason = Some(err);
-                                            break;
-                                        }
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(peer = %self.peer.name, %err, "Failed to parse ServerMsg");
-                                    }
-                                }
-                            }
-                            Ok(Some(Ok(Message::Ping(payload)))) => {
-                                let _ = ws_tx.send(Message::Pong(payload)).await;
-                            }
-                            Ok(Some(Ok(Message::Pong(_)))) | Ok(Some(Ok(Message::Binary(_)))) => {}
-                            Ok(Some(Ok(Message::Close(_)))) => {
-                                disconnect_reason = Some("Connection closed by peer".to_string());
-                                break;
-                            }
-                            Ok(Some(Err(err))) => {
-                                disconnect_reason = Some(err.to_string());
-                                break;
-                            }
-                            Ok(None) => {
-                                disconnect_reason = Some("Connection closed".to_string());
-                                break;
-                            }
-                            Err(_) => {
-                                disconnect_reason = Some("Peer silent for 60 s".to_string());
-                                break;
-                            }
-                            Ok(Some(Ok(Message::Frame(_)))) => {}
-                        }
+                    Ok(None) => {
+                        disconnect_reason = Some("Connection closed by peer".to_string());
+                        break;
+                    }
+                    Err(FrameError::Deserialize(err)) => {
+                        tracing::warn!(peer = %self.peer.name, %err, "Failed to parse ServerMsg");
+                    }
+                    Err(err) => {
+                        disconnect_reason = Some(friendly_frame_error(&err));
+                        break;
                     }
                 }
             }
 
+            let _ = writer_cancel_tx.send(true);
             *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            conn.close(VarInt::from_u32(0), b"disconnecting");
+            let _ = writer_task.await;
             {
                 let mut m = self.mirrors.lock().unwrap_or_else(|e| e.into_inner());
                 m.clear_warm_state_for_disconnect();
@@ -516,11 +634,8 @@ impl PeerClient {
                 hub.set_peer_offline(&self.peer.name, disconnect_reason);
             }
 
-            tokio::select! {
-                _ = &mut shutdown_rx => return,
-                _ = tokio::time::sleep(backoff) => {
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                }
+            if !wait_backoff(&mut shutdown_rx, &mut backoff).await {
+                return;
             }
         }
     }
@@ -799,15 +914,102 @@ impl PeerClient {
     }
 }
 
-fn build_ws_request(
-    url: &str,
-    token: &str,
-) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
-    let mut req = url
-        .into_client_request()
-        .map_err(|e| format!("Invalid peer URL '{url}': {e}"))?;
-    let auth = HeaderValue::from_str(&format!("Bearer {token}"))
-        .map_err(|e| format!("Invalid Bearer token header: {e}"))?;
-    req.headers_mut().insert(AUTHORIZATION, auth);
-    Ok(req)
+async fn wait_backoff(shutdown_rx: &mut oneshot::Receiver<()>, backoff: &mut Duration) -> bool {
+    tokio::select! {
+        _ = shutdown_rx => false,
+        _ = tokio::time::sleep(*backoff) => {
+            *backoff = (*backoff * 2).min(MAX_BACKOFF);
+            true
+        }
+    }
+}
+
+/// Buckets raw RTT to 10 ms increments (with stable low-latency floors) so minor 1–3 ms network
+/// jitter does not trigger unnecessary `team-updated` IPC events or React re-renders.
+pub(crate) fn bucket_rtt_ms(rtt: Duration) -> u32 {
+    let raw = rtt.as_millis().min(u32::MAX as u128) as u32;
+    if raw <= 2 {
+        1
+    } else if raw < 10 {
+        5
+    } else {
+        ((raw.saturating_add(5)) / 10) * 10
+    }
+}
+
+fn sample_conn_path(conn: &Connection) -> (Option<PeerConnectionKind>, Option<u32>) {
+    let paths = conn.paths();
+    let mut selected: Option<(PeerConnectionKind, u32)> = None;
+    let mut best_ip: Option<u32> = None;
+    let mut best_relay: Option<u32> = None;
+
+    for path in paths.iter() {
+        let rtt_ms = bucket_rtt_ms(path.rtt());
+        let kind = if path.is_ip() {
+            best_ip = Some(best_ip.map_or(rtt_ms, |prev| prev.min(rtt_ms)));
+            Some(PeerConnectionKind::Direct)
+        } else if path.is_relay() {
+            best_relay = Some(best_relay.map_or(rtt_ms, |prev| prev.min(rtt_ms)));
+            Some(PeerConnectionKind::Relay)
+        } else {
+            None
+        };
+        if path.is_selected() {
+            if let Some(k) = kind {
+                selected = Some((k, rtt_ms));
+            }
+        }
+    }
+
+    if let Some((kind, rtt)) = selected {
+        return (Some(kind), Some(rtt));
+    }
+    if let Some(rtt) = best_ip {
+        return (Some(PeerConnectionKind::Direct), Some(rtt));
+    }
+    if let Some(rtt) = best_relay {
+        return (Some(PeerConnectionKind::Relay), Some(rtt));
+    }
+    (None, None)
+}
+
+fn friendly_conn_error(err: &ConnectionError) -> String {
+    if let ConnectionError::ApplicationClosed(close) = err {
+        let code = close.error_code.into_inner();
+        if code == u64::from(CLOSE_CODE_UNAUTHORIZED) {
+            return "Not authorized by peer (add this PC's Velox ID on their side)".to_string();
+        }
+        if code == u64::from(CLOSE_CODE_REVOKED) {
+            return "Removed from peer's allowlist".to_string();
+        }
+    }
+    err.to_string()
+}
+
+fn friendly_frame_error(err: &FrameError) -> String {
+    match err {
+        FrameError::Read(ReadExactError::ReadError(ReadError::ConnectionLost(conn_err)))
+        | FrameError::Write(WriteError::ConnectionLost(conn_err)) => friendly_conn_error(conn_err),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bucket_rtt_ms;
+    use std::time::Duration;
+
+    #[test]
+    fn rtt_bucketing_absorbs_small_jitter() {
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(0)), 1);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(1)), 1);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(2)), 1);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(3)), 5);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(9)), 5);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(10)), 10);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(14)), 10);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(15)), 20);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(24)), 20);
+        assert_eq!(bucket_rtt_ms(Duration::from_millis(128)), 130);
+    }
 }

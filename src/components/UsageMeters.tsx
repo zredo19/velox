@@ -143,7 +143,7 @@ export const UsageMeters = memo(function UsageMeters({
 
   return (
     <div
-      className="relative flex items-center"
+      className="relative flex shrink-0 items-center"
       onMouseEnter={scheduleOpen}
       onMouseLeave={scheduleClose}
     >

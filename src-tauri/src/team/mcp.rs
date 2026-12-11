@@ -3,10 +3,12 @@
 
 use crate::mcp::builtin::BuiltinMcp;
 use crate::team::api::{
-    resolve_session_by_query, BoxFuture, LocalMessageStatus, PeerStatus, SendLocalMessageRequest,
-    SendTaskRequest, SessionTarget, SpawnRequestState, SpawnSessionRequest, TeamApi, TeamSnapshot,
+    resolve_session_by_query, BoxFuture, LocalMessageStatus, PeerConnectionKind, PeerStatus,
+    SendLocalMessageRequest, SendTaskRequest, SessionTarget, SpawnRequestState,
+    SpawnSessionRequest, TeamApi, TeamSnapshot,
 };
 use crate::team::graph::{LeaderSource, SessionGraphNode, SessionGraphSnapshot};
+use crate::team::identity::short_endpoint_id;
 use crate::team::protocol::{RemoteSessionInfo, TaskState, MAX_READ_LINES, MAX_TASK_TEXT_BYTES};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -1008,18 +1010,29 @@ fn task_state_label(state: TaskState) -> &'static str {
 
 fn format_team_snapshot(snap: &TeamSnapshot) -> String {
     let mut out = String::new();
-    let listen = snap.listen_addr.as_deref().unwrap_or("not listening");
+    let short_id = snap
+        .endpoint_id
+        .as_deref()
+        .map(short_endpoint_id)
+        .unwrap_or_else(|| "unavailable".to_string());
+    let status = if !snap.enabled {
+        "offline"
+    } else if snap.endpoint_ready {
+        "ready"
+    } else {
+        "starting"
+    };
     let _ = writeln!(
         out,
-        "This machine: {} | team={} | listen={listen}",
+        "This machine: {} | team={} | id={short_id} | status={status}",
         snap.display_name,
         if snap.enabled { "enabled" } else { "disabled" }
     );
-    if let Some(ip) = snap.tailscale_ip.as_deref() {
-        let _ = writeln!(out, "Tailscale IP: {ip}");
+    if let Some(relay) = snap.home_relay_url.as_deref() {
+        let _ = writeln!(out, "Home relay: {relay}");
     }
     if let Some(err) = snap.server_error.as_deref() {
-        let _ = writeln!(out, "Server note: {err}");
+        let _ = writeln!(out, "Endpoint note: {err}");
     }
     if !snap.watchers.is_empty() {
         let _ = writeln!(out, "Connected watchers: {}", snap.watchers.join(", "));
@@ -1040,15 +1053,27 @@ fn format_team_snapshot(snap: &TeamSnapshot) -> String {
         let _ = writeln!(out, "  (none)");
     } else {
         for peer in &snap.peers {
-            let state = if peer.online {
+            let mut tags: Vec<String> = Vec::new();
+            if peer.online {
+                tags.push("online".to_string());
+                if let Some(kind) = peer.connection_kind {
+                    let kind_label = match kind {
+                        PeerConnectionKind::Direct => "direct",
+                        PeerConnectionKind::Relay => "relay",
+                    };
+                    if let Some(rtt) = peer.rtt_ms {
+                        tags.push(format!("{kind_label} {rtt}ms"));
+                    } else {
+                        tags.push(kind_label.to_string());
+                    }
+                }
                 if peer.full_control_active {
-                    "online · full control"
-                } else {
-                    "online"
+                    tags.push("full control".to_string());
                 }
             } else {
-                "offline"
-            };
+                tags.push("offline".to_string());
+            }
+            let state = tags.join(" · ");
             let display = peer
                 .display_name
                 .as_deref()
@@ -1060,10 +1085,15 @@ fn format_team_snapshot(snap: &TeamSnapshot) -> String {
                 .as_deref()
                 .map(|e| format!(" — {e}"))
                 .unwrap_or_default();
+            let peer_id_label = if peer.endpoint_id.trim().is_empty() {
+                "missing id".to_string()
+            } else {
+                short_endpoint_id(&peer.endpoint_id)
+            };
             let _ = writeln!(
                 out,
-                "  * {}{} [{state}] ({}:{}){err}",
-                peer.name, display, peer.host, peer.port
+                "  * {}{} [{state}] ({peer_id_label}){err}",
+                peer.name, display
             );
             if peer.sessions.is_empty() {
                 let _ = writeln!(out, "      (no shared sessions)");
@@ -1243,7 +1273,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "team_list",
-            "description": "List this machine (display name, listen address), configured teammates (online/offline) with their shared sessions, and this machine's live sessions (marked shared or not). Note: when sending tasks with team_send_task, a human on the receiving machine must accept every task; nothing runs automatically.",
+            "description": "List this machine (display name, P2P Velox ID, status), configured teammates (online/offline, direct/relay path) with their shared sessions, and this machine's live sessions (marked shared or not). Note: when sending tasks with team_send_task, a human on the receiving machine must accept every task unless mutual Control total is active.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -1535,17 +1565,27 @@ mod tests {
                 snapshot: TeamSnapshot {
                     enabled: true,
                     display_name: "Rodolfo".into(),
-                    listen_addr: Some("100.64.0.10:43120".into()),
+                    endpoint_id: Some(
+                        "1111111111111111111111111111111111111111111111111111111111111111".into(),
+                    ),
+                    invite_code: Some(
+                        "velox://1111111111111111111111111111111111111111111111111111111111111111?name=Rodolfo"
+                            .into(),
+                    ),
+                    endpoint_ready: true,
+                    home_relay_url: Some("https://use1-1.relay.n0.iroh.link.".into()),
                     server_error: None,
-                    tailscale_ip: Some("100.64.0.10".into()),
                     peers: vec![
                         PeerStatus {
                             name: "Benjamin".into(),
-                            host: "benjamin".into(),
-                            port: 43120,
+                            endpoint_id:
+                                "2222222222222222222222222222222222222222222222222222222222222222"
+                                    .into(),
                             online: true,
                             display_name: Some("Benjamin".into()),
                             last_error: None,
+                            connection_kind: Some(PeerConnectionKind::Direct),
+                            rtt_ms: Some(20),
                             sessions: vec![ben_a, ben_b],
                             local_full_control: false,
                             remote_full_control: false,
@@ -1553,11 +1593,14 @@ mod tests {
                         },
                         PeerStatus {
                             name: "OfflinePeer".into(),
-                            host: "offline".into(),
-                            port: 43120,
+                            endpoint_id:
+                                "3333333333333333333333333333333333333333333333333333333333333333"
+                                    .into(),
                             online: false,
                             display_name: None,
-                            last_error: Some("connection refused".into()),
+                            last_error: Some("connection timed out".into()),
+                            connection_kind: None,
+                            rtt_ms: None,
                             sessions: vec![],
                             local_full_control: false,
                             remote_full_control: false,
@@ -1864,7 +1907,9 @@ mod tests {
         assert_eq!(list["result"]["isError"], false);
         let list_text = list["result"]["content"][0]["text"].as_str().unwrap();
         assert!(list_text.contains("Rodolfo"));
+        assert!(list_text.contains("status=ready"));
         assert!(list_text.contains("Benjamin"));
+        assert!(list_text.contains("direct 20ms"));
         assert!(list_text.contains("[shared]"));
         assert!(list_text.contains("[not shared]"));
         assert_eq!(list["result"]["structuredContent"]["displayName"], "Rodolfo");

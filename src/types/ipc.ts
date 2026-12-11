@@ -296,9 +296,8 @@ export interface CreateSessionRequest {
 export interface PeerConfig {
   /** Label shown in the UI and used by MCP tools (e.g. "Benjamin"). */
   name: string;
-  /** Tailscale MagicDNS name or IP (e.g. "benjamin" or "100.101.102.103"). */
-  host: string;
-  port: number;
+  /** Teammate's iroh EndpointId (Ed25519 public key). Accepts raw ID or velox:// invite on save. */
+  endpointId: string;
   /** Mutual "Control total" opt-in for this teammate (off by default). */
   fullControl: boolean;
 }
@@ -306,12 +305,9 @@ export interface PeerConfig {
 export interface TeamConfig {
   enabled: boolean;
   displayName: string;
-  listenPort: number;
-  /** Empty = auto-detect the Tailscale IP. "127.0.0.1" for local testing. */
-  bindHost: string;
-  /** Shared secret; must be identical on every teammate. */
-  token: string;
   autoApproveLocal: boolean;
+  /** Optional custom iroh relay URL. Empty = n0 default public relays. */
+  relayUrl: string;
   peers: PeerConfig[];
 }
 
@@ -337,13 +333,17 @@ export interface LocalSessionInfo extends RemoteSessionInfo {
   branch?: string | null;
 }
 
+export type PeerConnectionKind = "direct" | "relay";
+
 export interface PeerStatus {
   name: string;
-  host: string;
-  port: number;
+  endpointId: string;
   online: boolean;
   displayName: string | null;
   lastError: string | null;
+  connectionKind: PeerConnectionKind | null;
+  /** Smoothed/bucketed RTT in milliseconds (null while offline). */
+  rttMs: number | null;
   sessions: RemoteSessionInfo[];
   /** Whether THIS Velox enabled "Control total" for this peer. */
   localFullControl: boolean;
@@ -356,10 +356,15 @@ export interface PeerStatus {
 export interface TeamSnapshot {
   enabled: boolean;
   displayName: string;
-  /** "100.123.172.42:43120" while this machine's team server listens. */
-  listenAddr: string | null;
+  /** This machine's persistent iroh EndpointId (always shown so user can copy before enabling). */
+  endpointId: string | null;
+  /** Shareable invite URI (`velox://<endpointId>?name=<displayName>`). */
+  inviteCode: string | null;
+  /** True once the iroh endpoint is bound and ready to accept connections. */
+  endpointReady: boolean;
+  /** Active home relay URL (if connected to a relay for NAT traversal / fallback). */
+  homeRelayUrl: string | null;
   serverError: string | null;
-  tailscaleIp: string | null;
   peers: PeerStatus[];
   localSessions: LocalSessionInfo[];
   /** Teammates currently connected to this machine. */

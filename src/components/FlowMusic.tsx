@@ -1,7 +1,8 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   CloudRain,
   Headphones,
+  Loader2,
   Music,
   Pause,
   Play,
@@ -32,6 +33,21 @@ import {
 } from "../hooks/useFlow";
 import { DEFAULT_STATIONS, GENERATIVE_SCENES, type GenerativeSceneId } from "../lib/flowMusic";
 import { useT, type MessageKey } from "../i18n";
+import { useSpotify } from "../hooks/useSpotify";
+import { SPOTIFY_GREEN, SpotifyGlyph } from "./icons/SpotifyGlyph";
+
+const SpotifyPanel = lazy(() => import("./SpotifyPanel"));
+
+type MusicTab = "flow" | "spotify";
+const TAB_KEY = "velox.music.tab";
+
+function loadTab(): MusicTab {
+  try {
+    return localStorage.getItem(TAB_KEY) === "spotify" ? "spotify" : "flow";
+  } catch {
+    return "flow";
+  }
+}
 
 const SCENE_ICONS: Record<GenerativeSceneId, typeof Music> = {
   lofi: Music,
@@ -41,18 +57,19 @@ const SCENE_ICONS: Record<GenerativeSceneId, typeof Music> = {
 };
 
 /** Three bouncing bars while music plays. */
-function Equalizer({ active }: { active: boolean }) {
+function Equalizer({ active, color }: { active: boolean; color?: string }) {
   return (
     <span className="flex items-end gap-[2px] h-3 w-3" aria-hidden="true">
       {[0, 1, 2].map((i) => (
         <span
           key={i}
           className="w-[3px] rounded-sm bg-[var(--velox-accent-soft)]"
-          style={
-            active
+          style={{
+            ...(color ? { background: color } : {}),
+            ...(active
               ? { height: "100%", animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate` }
-              : { height: "35%" }
-          }
+              : { height: "35%" }),
+          }}
         />
       ))}
     </span>
@@ -72,6 +89,15 @@ export function FlowPanel({
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [tab, setTabState] = useState<MusicTab>(loadTab);
+  const setTab = (t: MusicTab) => {
+    setTabState(t);
+    try {
+      localStorage.setItem(TAB_KEY, t);
+    } catch {
+      /* storage unavailable */
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -119,8 +145,47 @@ export function FlowPanel({
       ref={ref}
       role="dialog"
       aria-label={t("flow.panel.aria")}
-      className="fixed right-3 top-11 z-50 w-[340px] max-w-[calc(100vw-1.5rem)] max-h-[78vh] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in"
+      className={`fixed right-3 top-11 z-50 w-[360px] max-w-[calc(100vw-1.5rem)] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in ${
+        tab === "spotify" ? "h-[min(620px,80vh)]" : "max-h-[78vh]"
+      }`}
     >
+      <div className="flex items-center gap-1 px-2 pt-2" role="tablist">
+        {(
+          [
+            ["flow", "Modo flow", <Headphones key="i" className="w-3.5 h-3.5" />],
+            ["spotify", "Spotify", <SpotifyGlyph key="i" className="w-3.5 h-3.5" />],
+          ] as const
+        ).map(([id, label, icon]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`flex-1 h-8 flex items-center justify-center gap-1.5 rounded-lg text-[12.5px] transition-colors cursor-pointer ${
+              tab === id
+                ? "bg-[var(--velox-active)] text-[var(--velox-ink)] font-medium"
+                : "text-[var(--velox-ink-muted)] hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)]"
+            }`}
+          >
+            {icon}
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "spotify" ? (
+        <Suspense
+          fallback={
+            <div className="flex-1 flex items-center justify-center text-[var(--velox-ink-muted)]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+            </div>
+          }
+        >
+          <SpotifyPanel />
+        </Suspense>
+      ) : (
+      <>
       {/* Flow mode */}
       <div className="px-3.5 pt-3 pb-3 border-b border-[var(--velox-border-subtle)] space-y-2.5">
         <div className="flex items-center gap-2">
@@ -290,6 +355,8 @@ export function FlowPanel({
           })}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -302,9 +369,11 @@ export const FlowMusicButton = memo(function FlowMusicButton({
 }) {
   const t = useT();
   const flow = useFlow();
+  const sp = useSpotify();
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
-  const active = flow.playing || flow.loading;
+  const spotifyOn = sp.playing && !flow.playing && !flow.loading;
+  const active = flow.playing || flow.loading || spotifyOn;
   const focusRunning = flow.focusEndsAt !== null;
 
   if (activeOnly && !active && !focusRunning && !open) {
@@ -318,19 +387,27 @@ export const FlowMusicButton = memo(function FlowMusicButton({
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={
-          active
-            ? t("flow.button.playing", { name: sourceName(flow.selected) })
-            : t("flow.button.idle")
+          spotifyOn && sp.track
+            ? t("flow.button.spotify", { name: sp.track.name, artists: sp.track.artists })
+            : active
+              ? t("flow.button.playing", { name: sourceName(flow.selected) })
+              : t("flow.button.idle")
         }
         aria-label={t("flow.button.aria")}
         aria-expanded={open}
-        className={`h-6 flex items-center gap-1.5 rounded-md transition-colors cursor-pointer ${
+        className={`h-6 shrink-0 flex items-center gap-1.5 rounded-md transition-colors cursor-pointer ${
           active || focusRunning
             ? "px-2 bg-[var(--velox-pill-bg)] border border-[var(--velox-pill-border)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
             : "w-6 justify-center text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
         }`}
       >
-        {active ? <Equalizer active={flow.playing} /> : <Headphones className="w-3.5 h-3.5" />}
+        {spotifyOn ? (
+          <Equalizer active color={SPOTIFY_GREEN} />
+        ) : active ? (
+          <Equalizer active={flow.playing} />
+        ) : (
+          <Headphones className="w-3.5 h-3.5" />
+        )}
         {focusRunning && (
           <span className="text-[11.5px] font-mono tabular-nums text-[var(--velox-accent-soft)]">
             {formatRemaining(flow.focusEndsAt!)}

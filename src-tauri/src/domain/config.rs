@@ -75,7 +75,7 @@ pub struct VeloxConfig {
     #[serde(default)]
     pub usage: UsageConfig,
 
-    /// Velox Online: share sessions with teammates over Tailscale (see docs/online/PLAN.md).
+    /// Velox Online: share sessions with teammates over native iroh P2P (see docs/online/PLAN.md).
     /// Must stay after plain values: TOML emits tables after scalars.
     #[serde(default)]
     pub team: TeamConfig,
@@ -110,7 +110,7 @@ pub struct WorkspaceConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamConfig {
-    /// Master switch. When false no server is started and no peer is dialed.
+    /// Master switch. When false no iroh endpoint is started and no peer is dialed.
     #[serde(default)]
     pub enabled: bool,
 
@@ -118,39 +118,28 @@ pub struct TeamConfig {
     #[serde(default = "default_team_display_name")]
     pub display_name: String,
 
-    /// TCP port of this machine's team WebSocket server.
-    #[serde(default = "default_team_port")]
-    pub listen_port: u16,
-
-    /// Address the team server binds to. Empty = auto-detect the Tailscale IPv4 (100.x.y.z).
-    /// "127.0.0.1" is allowed for local testing. Never bind 0.0.0.0.
-    #[serde(default)]
-    pub bind_host: String,
-
-    /// Shared secret every peer must present (Bearer token). Same value on every teammate.
-    #[serde(default)]
-    pub token: String,
-
     /// Deliver task requests that come from this same machine without asking (agent -> local agent).
     #[serde(default)]
     pub auto_approve_local: bool,
 
-    /// Teammates this machine connects to. Keep LAST (array of tables).
+    /// Optional custom iroh relay URL. Empty = n0 default public relays.
+    #[serde(default)]
+    pub relay_url: String,
+
+    /// Teammates this machine allows and connects to. Keep LAST (array of tables).
     #[serde(default)]
     pub peers: Vec<PeerConfig>,
 }
 
-/// One teammate machine to connect to.
+/// One teammate machine to allow and connect to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerConfig {
     /// Label used in the UI and in MCP tools (e.g. "Benjamin"). Unique per config.
     pub name: String,
-    /// Tailscale MagicDNS name or IP, e.g. "benjamin" or "100.101.102.103".
-    pub host: String,
-    /// Peer's team server port.
-    #[serde(default = "default_team_port")]
-    pub port: u16,
+    /// Teammate's iroh EndpointId (Ed25519 public key). Accepts raw ID or velox:// invite on save.
+    #[serde(default)]
+    pub endpoint_id: String,
     /// Opt-in mutual full control for this teammate (off by default).
     /// Only activates when BOTH teammates enable it for each other.
     #[serde(default)]
@@ -256,10 +245,6 @@ impl Default for UsageConfig {
     }
 }
 
-fn default_team_port() -> u16 {
-    43120
-}
-
 fn default_team_display_name() -> String {
     std::env::var("USERNAME").unwrap_or_else(|_| "Velox".to_string())
 }
@@ -269,10 +254,8 @@ impl Default for TeamConfig {
         Self {
             enabled: false,
             display_name: default_team_display_name(),
-            listen_port: default_team_port(),
-            bind_host: String::new(),
-            token: String::new(),
             auto_approve_local: false,
+            relay_url: String::new(),
             peers: Vec::new(),
         }
     }
@@ -552,23 +535,24 @@ mod tests {
         assert_eq!(legacy.font_size, 14);
 
         // Saving with both workspaces and team peers must produce valid TOML and round-trip.
-        let mut cfg = VeloxConfig::default();
-        cfg.workspaces = vec![
-            WorkspaceConfig {
-                id: "ws-1".into(),
-                name: "CIG".into(),
-                path: r"D:\Workspace\CIG".into(),
-            },
-            WorkspaceConfig {
-                id: "ws-2".into(),
-                name: "ficha0qa".into(),
-                path: r"D:\Workspace\ficha0qa".into(),
-            },
-        ];
+        let mut cfg = VeloxConfig {
+            workspaces: vec![
+                WorkspaceConfig {
+                    id: "ws-1".into(),
+                    name: "CIG".into(),
+                    path: r"D:\Workspace\CIG".into(),
+                },
+                WorkspaceConfig {
+                    id: "ws-2".into(),
+                    name: "ficha0qa".into(),
+                    path: r"D:\Workspace\ficha0qa".into(),
+                },
+            ],
+            ..Default::default()
+        };
         cfg.team.peers.push(PeerConfig {
             name: "Benja".into(),
-            host: "100.64.0.1".into(),
-            port: 43120,
+            endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             full_control: false,
         });
         cfg.save_to(&path).unwrap();
@@ -576,6 +560,58 @@ mod tests {
         let reloaded = VeloxConfig::load_or_default_from(&path);
         assert_eq!(reloaded.workspaces, cfg.workspaces);
         assert_eq!(reloaded.team.peers, cfg.team.peers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_tailscale_config_deserializes_without_losing_settings() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-legacy-ts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        let legacy_toml = r#"
+fontSize = 15
+defaultCwd = 'D:\Workspace'
+
+[[workspaces]]
+id = "ws-1"
+name = "Velox"
+path = 'D:\Workspace\velox'
+
+[usage]
+enabled = true
+refreshMinutes = 10
+
+[team]
+enabled = true
+displayName = "Rodolfo"
+listenPort = 43120
+bindHost = "100.64.0.10"
+token = "old-shared-token"
+autoApproveLocal = true
+
+[[team.peers]]
+name = "Benjamin"
+host = "benjamin"
+port = 43120
+fullControl = true
+"#;
+        std::fs::write(&path, legacy_toml).unwrap();
+
+        let loaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(loaded.font_size, 15);
+        assert_eq!(loaded.workspaces.len(), 1);
+        assert_eq!(loaded.workspaces[0].name, "Velox");
+        assert_eq!(loaded.usage.refresh_minutes, 10);
+        assert!(loaded.team.enabled);
+        assert_eq!(loaded.team.display_name, "Rodolfo");
+        assert!(loaded.team.auto_approve_local);
+        assert!(loaded.team.relay_url.is_empty());
+        assert_eq!(loaded.team.peers.len(), 1);
+        assert_eq!(loaded.team.peers[0].name, "Benjamin");
+        assert!(loaded.team.peers[0].endpoint_id.is_empty());
+        assert!(loaded.team.peers[0].full_control);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -607,8 +643,7 @@ mod tests {
         });
         cfg.team.peers.push(PeerConfig {
             name: "Benja".into(),
-            host: "100.64.0.1".into(),
-            port: 43120,
+            endpoint_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             full_control: false,
         });
         cfg.save_to(&path).unwrap();
@@ -656,8 +691,7 @@ mod tests {
         let mut cfg = VeloxConfig::default();
         cfg.team.peers.push(PeerConfig {
             name: "Benja".into(),
-            host: "100.64.0.1".into(),
-            port: 43120,
+            endpoint_id: "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6".into(),
             full_control: false,
         });
         cfg.mobile = MobileConfig {

@@ -24,7 +24,7 @@ const CAN_USE_WORKER =
   typeof HTMLCanvasElement !== "undefined" &&
   "transferControlToOffscreen" in HTMLCanvasElement.prototype;
 
-/** Focused: ~30 fps. Unfocused: 2 fps for 15s then paused. Hidden / minimised: paused. */
+/** Focused: ~60 fps emblem (vsync-aligned), 10 fps sky. Unfocused: 2 fps for 15s then paused. Hidden / minimised: paused. */
 function currentMode(): SceneMode {
   if (document.hidden) return "paused";
   return document.hasFocus() ? "live" : "slow";

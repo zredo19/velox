@@ -121,9 +121,9 @@ pub fn icon_from_name(name: &str) -> AgentKind {
 
 /// Label for a window length in minutes: 300 -> "5h", 10080 -> "7d".
 pub(crate) fn window_label(minutes: u64) -> String {
-    if minutes >= 1440 && minutes % 1440 == 0 {
+    if minutes >= 1440 && minutes.is_multiple_of(1440) {
         format!("{}d", minutes / 1440)
-    } else if minutes >= 60 && minutes % 60 == 0 {
+    } else if minutes >= 60 && minutes.is_multiple_of(60) {
         format!("{}h", minutes / 60)
     } else {
         format!("{minutes}m")

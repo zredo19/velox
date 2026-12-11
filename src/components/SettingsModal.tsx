@@ -23,6 +23,7 @@ import { playCompletionSound } from "../lib/completionSound";
 import { getErrorMessage } from "../lib/errors";
 import { setShowAgentCrew, useShowAgentCrew } from "../lib/agentCrewPref";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "../lib/tauri";
+import { parsePeerInviteInput } from "../lib/teamInvite";
 import { useBackdropClose } from "../lib/useBackdropClose";
 import type { ColorMode, ThemePreference } from "../themes/types";
 import type { SceneIntensity } from "../themes/sceneIntensity";
@@ -213,11 +214,11 @@ export function SettingsModal({
       const normalizedTeam = {
         ...teamCfg,
         displayName: teamCfg.displayName.trim(),
-        bindHost: teamCfg.bindHost.trim(),
+        relayUrl: (teamCfg.relayUrl ?? "").trim(),
         peers: teamCfg.peers.map((p) => ({
           ...p,
           name: p.name.trim(),
-          host: p.host.trim(),
+          endpointId: parsePeerInviteInput(p.endpointId ?? "").endpointId,
         })),
       };
 
@@ -291,8 +292,10 @@ export function SettingsModal({
         team: config.team
           ? {
               ...config.team,
+              relayUrl: config.team.relayUrl ?? "",
               peers: config.team.peers.map((p) => ({
                 ...p,
+                endpointId: p.endpointId ?? "",
                 fullControl: Boolean(p.fullControl),
               })),
             }

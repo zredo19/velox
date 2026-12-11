@@ -1,12 +1,10 @@
 <#
 .SYNOPSIS
-Starts a second, isolated Velox instance on 127.0.0.1 for local Velox Online end-to-end testing.
+Starts a second, isolated Velox instance (separate VELOX_CONFIG_DIR and team.key) for local
+Velox Online native P2P (iroh) end-to-end testing without Tailscale.
 
 .PARAMETER Exe
-Path to velox.exe to launch.
-
-.PARAMETER Token
-Shared Velox Online team token (must match the main instance's [team].token).
+Path to velox.exe to launch (default: src-tauri\target\release\velox.exe).
 
 .PARAMETER Name
 Display name for the isolated test instance (default: TestB).
@@ -19,11 +17,7 @@ Overwrite config.toml in ConfigDir even if it already exists.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$Exe,
-
-    [Parameter(Mandatory = $true)]
-    [string]$Token,
+    [string]$Exe = (Join-Path (Split-Path $PSScriptRoot -Parent) "src-tauri\target\release\velox.exe"),
 
     [string]$Name = "TestB",
 
@@ -34,9 +28,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if ([string]::IsNullOrWhiteSpace($Token)) {
-    throw "Token must not be empty."
-}
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
     throw "Velox executable not found at: $Exe"
 }
@@ -53,7 +44,6 @@ if (-not (Test-Path -LiteralPath $ConfigDir -PathType Container)) {
 $configPath = Join-Path $ConfigDir "config.toml"
 if ($Reset -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
     $escapedName = Escape-TomlString $Name
-    $escapedToken = Escape-TomlString $Token
 
     $toml = @"
 mcpGatewayPort = 43211
@@ -63,14 +53,6 @@ autoHibernateMinutes = 0
 [team]
 enabled = true
 displayName = "$escapedName"
-listenPort = 43220
-bindHost = "127.0.0.1"
-token = "$escapedToken"
-
-[[team.peers]]
-name = "Main"
-host = "127.0.0.1"
-port = 43120
 "@
 
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -81,18 +63,13 @@ port = 43120
 }
 
 Write-Host ""
-Write-Host "Point your MAIN Velox instance (%APPDATA%\velox\config.toml) at this test instance:"
+Write-Host "How to pair both instances (zero Tailscale, zero ports/tokens):"
 Write-Host "------------------------------------------------------------------------"
-Write-Host "[team]"
-Write-Host "enabled = true"
-Write-Host "listenPort = 43120"
-Write-Host 'bindHost = "127.0.0.1"'
-Write-Host "token = `"$(Escape-TomlString $Token)`""
-Write-Host ""
-Write-Host "[[team.peers]]"
-Write-Host "name = `"$(Escape-TomlString $Name)`""
-Write-Host 'host = "127.0.0.1"'
-Write-Host "port = 43220"
+Write-Host "1. Open Settings (Ctrl+,) -> Team (Velox Online) in BOTH Velox windows."
+Write-Host "2. Ensure 'Enable team sharing' is ON in your main Velox instance."
+Write-Host "3. Click 'Copy invite' in one window, click 'Add peer' in the other, and paste."
+Write-Host "4. Repeat in reverse so both instances allowlist each other, then Save."
+Write-Host "5. Both peers should appear Online with a green 'Direct' P2P badge."
 Write-Host "------------------------------------------------------------------------"
 Write-Host ""
 Write-Host "Launching isolated Velox with VELOX_CONFIG_DIR=$ConfigDir ..."
@@ -102,7 +79,7 @@ $prev = $env:VELOX_CONFIG_DIR
 try {
     $env:VELOX_CONFIG_DIR = $ConfigDir
     $proc = Start-Process -FilePath $Exe -PassThru
-    Write-Host "Started $Name (PID $($proc.Id)) using MCP port 43211 and team port 43220."
+    Write-Host "Started $Name (PID $($proc.Id)) using MCP port 43211 and isolated team.key."
 } finally {
     if ($hadPrev) {
         $env:VELOX_CONFIG_DIR = $prev

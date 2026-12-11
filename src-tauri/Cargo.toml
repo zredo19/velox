@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Lightweight Rust Agentic Development Environment terminal with lazy sessions and scale-to-zero MCP gateway"
 authors = ["Rodolfo"]
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.91"
 
 [lib]
 name = "velox_lib"
@@ -22,8 +22,16 @@ base64 = "0.22"
 chrono = "0.4"
 dirs = "6"
 futures-util = "0.3.34"
+iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
+iroh-mdns-address-lookup = "0.6"
 portable-pty = "0.9"
 regex = "1"
+# Spotify Connect playback (Velox plays the audio itself; Premium only).
+librespot-core = "0.8"
+librespot-connect = "0.8"
+librespot-oauth = "0.8"
+librespot-metadata = "0.8"
+librespot-playback = { version = "0.8", default-features = false, features = ["rodio-backend", "native-tls"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

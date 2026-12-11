@@ -1,18 +1,14 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use futures_util::{SinkExt, StreamExt};
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::{presets, Connection, ConnectionError, RecvStream, SendStream, VarInt};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
-use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
-use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
-use tokio_tungstenite::tungstenite::Error as WsError;
-use tokio_tungstenite::tungstenite::Message;
 use velox_lib::domain::agent::AgentKind;
 use velox_lib::domain::config::{PeerConfig, TeamConfig};
 use velox_lib::domain::error::{VeloxError, VeloxResult};
@@ -21,15 +17,19 @@ use velox_lib::pty::manager::StreamPos;
 use velox_lib::pty::scrollback::RingScrollback;
 use velox_lib::session::manager::SessionTap;
 use velox_lib::team::api::{
-    LocalMessageStatus, SendLocalMessageRequest, SendTaskRequest, SessionTarget, TaskDirection,
-    TeamApi, TeamPtyOutputEvent, TeamPtySnapshotEvent, TeamSessionGoneEvent,
-    EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_PTY_OUTPUT, EVT_TEAM_PTY_SNAPSHOT, EVT_TEAM_SESSION_GONE,
+    LocalMessageStatus, PeerConnectionKind, SendLocalMessageRequest, SendTaskRequest,
+    SessionTarget, TaskDirection, TeamApi, TeamPtyOutputEvent, TeamPtySnapshotEvent,
+    TeamSessionGoneEvent, EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_PTY_OUTPUT, EVT_TEAM_PTY_SNAPSHOT,
+    EVT_TEAM_SESSION_GONE,
 };
 use velox_lib::team::delivery::build_task_input;
+use velox_lib::team::framing::{read_frame, write_frame};
 use velox_lib::team::hub::{EventSink, LocalSessions, TeamHub};
 use velox_lib::team::protocol::{
-    ClientMsg, ServerMsg, TaskState, MAX_TASK_TEXT_BYTES, PROTOCOL_VERSION, WS_PATH,
+    ClientMsg, ServerMsg, TaskState, MAX_CLIENT_FRAME_BYTES, MAX_SERVER_FRAME_BYTES,
+    MAX_TASK_TEXT_BYTES, PROTOCOL_VERSION, TEAM_ALPN,
 };
+use velox_lib::team::server::{CLOSE_CODE_REVOKED, CLOSE_CODE_UNAUTHORIZED};
 
 struct FakeLocalSessions {
     sessions: Mutex<Vec<SessionRecord>>,
@@ -144,11 +144,9 @@ impl LocalSessions for FakeLocalSessions {
     }
 
     fn is_pty_alive(&self, session_id: &str) -> bool {
-        self.sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| s.id == session_id && !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited))
+        self.sessions.lock().unwrap().iter().any(|s| {
+            s.id == session_id && !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited)
+        })
     }
 
     fn wake_session(
@@ -237,67 +235,102 @@ fn make_session(id: &str, title: &str, shared: bool, status: SessionStatus) -> S
     }
 }
 
-fn server_config(name: &str, token: &str, port: u16) -> TeamConfig {
+fn team_config(name: &str, peers: Vec<PeerConfig>) -> TeamConfig {
     TeamConfig {
         enabled: true,
         display_name: name.to_string(),
-        listen_port: port,
-        bind_host: "127.0.0.1".to_string(),
-        token: token.to_string(),
         auto_approve_local: false,
-        peers: Vec::new(),
+        relay_url: String::new(),
+        peers,
     }
 }
 
-async fn wait_for_server_addr(hub: &TeamHub) -> SocketAddr {
-    for _ in 0..100 {
-        if let Some(addr) = hub.server_addr() {
+fn peer_entry(name: &str, key: &SecretKey, full_control: bool) -> PeerConfig {
+    PeerConfig {
+        name: name.to_string(),
+        endpoint_id: key.public().to_string(),
+        full_control,
+    }
+}
+
+async fn wait_for_endpoint_addr(hub: &TeamHub) -> EndpointAddr {
+    for _ in 0..150 {
+        if let Some(addr) = hub.endpoint_addr() {
             return addr;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!(
-        "server did not bind in time; snapshot={:?}",
+        "iroh endpoint did not bind in time; snapshot={:?}",
         hub.snapshot()
     );
 }
 
-async fn ws_connect(
-    addr: SocketAddr,
-    token: Option<&str>,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    WsError,
-> {
-    let url = format!("ws://{addr}{WS_PATH}");
-    let mut req = url.into_client_request().unwrap();
-    if let Some(tok) = token {
-        req.headers_mut().insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {tok}")).unwrap(),
-        );
-    }
-    let (stream, _) = connect_async(req).await?;
-    Ok(stream)
+struct RawIrohPeer {
+    endpoint: Endpoint,
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
 }
 
-async fn recv_server_msg(
-    ws: &mut (impl StreamExt<Item = Result<Message, WsError>> + Unpin),
-) -> ServerMsg {
-    loop {
-        let item = tokio::time::timeout(Duration::from_secs(5), ws.next())
+impl RawIrohPeer {
+    async fn dial(target_addr: EndpointAddr, secret_key: SecretKey, hello: ClientMsg) -> Self {
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(secret_key)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .bind()
             .await
-            .expect("timed out waiting for ServerMsg")
-            .expect("stream ended")
-            .expect("ws frame ok");
-        if let Message::Text(text) = item {
-            return serde_json::from_str(text.as_str()).expect("valid ServerMsg");
+            .expect("bind raw test endpoint");
+        let conn = endpoint
+            .connect(target_addr, TEAM_ALPN)
+            .await
+            .expect("connect to server endpoint");
+        let (mut send, recv) = conn.open_bi().await.expect("open_bi");
+        // QUIC streams are lazy: write ClientMsg::Hello immediately so server accept_bi resolves.
+        write_frame(&mut send, &hello, MAX_CLIENT_FRAME_BYTES)
+            .await
+            .expect("write initial Hello");
+        Self {
+            endpoint,
+            conn,
+            send,
+            recv,
         }
+    }
+
+    async fn send(&mut self, msg: &ClientMsg) {
+        write_frame(&mut self.send, msg, MAX_CLIENT_FRAME_BYTES)
+            .await
+            .expect("write ClientMsg");
+    }
+
+    async fn recv(&mut self) -> ServerMsg {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            read_frame::<ServerMsg>(&mut self.recv, MAX_SERVER_FRAME_BYTES),
+        )
+        .await
+        .expect("timed out waiting for ServerMsg")
+        .expect("frame read ok")
+        .expect("unexpected EOF waiting for ServerMsg")
+    }
+
+    async fn close(self) {
+        self.conn.close(VarInt::from_u32(0), b"test complete");
+        self.endpoint.close().await;
     }
 }
 
 #[tokio::test]
-async fn test_1_wrong_or_missing_token_returns_401_no_hello() {
+async fn test_1_unauthorized_endpoint_id_rejected_immediately_no_hello() {
+    let srv_key = SecretKey::generate();
+    let allowed_key = SecretKey::generate();
+    let rogue_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let sessions = Arc::new(FakeLocalSessions::new(vec![make_session(
         "s1",
         "Shared",
@@ -305,54 +338,104 @@ async fn test_1_wrong_or_missing_token_returns_401_no_hello() {
         SessionStatus::Running,
     )]));
     let sink = Arc::new(FakeEventSink::new());
-    let hub = TeamHub::new_with_backends(
+    let hub = TeamHub::new_for_local_test(
         sessions,
         Some(sink),
-        server_config("ServerA", "secret-token-123", 0),
+        team_config("ServerA", vec![peer_entry("Allowed", &allowed_key, false)]),
+        srv_key,
+        lookup,
     );
     hub.start_headless();
-    let addr = wait_for_server_addr(&hub).await;
+    let addr = wait_for_endpoint_addr(&hub).await;
 
-    // Missing token
-    let err = ws_connect(addr, None).await.expect_err("must reject");
-    match err {
-        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
-        other => panic!("expected HTTP 401, got {other:?}"),
-    }
-
-    // Wrong token
-    let err = ws_connect(addr, Some("wrong-token"))
+    // Rogue EndpointId (not in server allowlist) connects and must be closed with code 401
+    // before receiving Hello or Sessions.
+    let rogue_ep = Endpoint::builder(presets::Minimal)
+        .secret_key(rogue_key)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .bind()
         .await
-        .expect_err("must reject");
-    match err {
-        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
-        other => panic!("expected HTTP 401, got {other:?}"),
+        .unwrap();
+
+    if let Ok(conn) = rogue_ep.connect(addr, TEAM_ALPN).await {
+        if let Ok((mut send, mut recv)) = conn.open_bi().await {
+            let _ = write_frame(
+                &mut send,
+                &ClientMsg::Hello {
+                    protocol: PROTOCOL_VERSION,
+                    peer_name: "Allowed".to_string(),
+                    full_control: true,
+                },
+                MAX_CLIENT_FRAME_BYTES,
+            )
+            .await;
+            let read_res = tokio::time::timeout(
+                Duration::from_secs(3),
+                read_frame::<ServerMsg>(&mut recv, MAX_SERVER_FRAME_BYTES),
+            )
+            .await
+            .expect("server must close unauthorized connection promptly");
+            assert!(
+                !matches!(read_res, Ok(Some(_))),
+                "unauthorized peer must NEVER receive any ServerMsg, got {read_res:?}"
+            );
+        }
+        let close_err = tokio::time::timeout(Duration::from_secs(3), conn.closed())
+            .await
+            .expect("connection must close promptly");
+        match close_err {
+            ConnectionError::ApplicationClosed(app_close) => {
+                assert_eq!(
+                    app_close.error_code.into_inner(),
+                    u64::from(CLOSE_CODE_UNAUTHORIZED)
+                );
+            }
+            other => panic!("expected ApplicationClosed(401), got {other:?}"),
+        }
     }
 
+    assert!(hub.snapshot().watchers.is_empty());
+    rogue_ep.close().await;
     hub.shutdown().await;
 }
 
 #[tokio::test]
-async fn test_2_right_token_sends_hello_and_only_shared_sessions() {
+async fn test_2_allowlisted_peer_receives_hello_and_only_shared_sessions() {
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let sessions = Arc::new(FakeLocalSessions::new(vec![
         make_session("s1", "Public One", true, SessionStatus::Running),
         make_session("s2", "Private Two", false, SessionStatus::Running),
         make_session("s3", "Asleep Shared", true, SessionStatus::Sleeping),
     ]));
     let sink = Arc::new(FakeEventSink::new());
-    let hub = TeamHub::new_with_backends(
+    let hub = TeamHub::new_for_local_test(
         sessions,
         Some(sink),
-        server_config("Rodolfo", "good-token", 0),
+        team_config("Rodolfo", vec![peer_entry("Benjamin", &cli_key, false)]),
+        srv_key,
+        lookup,
     );
     hub.start_headless();
-    let addr = wait_for_server_addr(&hub).await;
+    let addr = wait_for_endpoint_addr(&hub).await;
 
-    let mut ws = ws_connect(addr, Some("good-token"))
-        .await
-        .expect("authorized");
+    let mut raw = RawIrohPeer::dial(
+        addr,
+        cli_key,
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            peer_name: "Benjamin".to_string(),
+            full_control: false,
+        },
+    )
+    .await;
 
-    match recv_server_msg(&mut ws).await {
+    match raw.recv().await {
         ServerMsg::Hello {
             protocol,
             peer_name,
@@ -365,7 +448,9 @@ async fn test_2_right_token_sends_hello_and_only_shared_sessions() {
         other => panic!("expected Hello, got {other:?}"),
     }
 
-    match recv_server_msg(&mut ws).await {
+    assert_eq!(raw.recv().await, ServerMsg::FullControl { enabled: false });
+
+    match raw.recv().await {
         ServerMsg::Sessions { sessions } => {
             assert_eq!(sessions.len(), 1);
             assert_eq!(sessions[0].id, "s1");
@@ -375,50 +460,64 @@ async fn test_2_right_token_sends_hello_and_only_shared_sessions() {
         other => panic!("expected Sessions, got {other:?}"),
     }
 
+    raw.close().await;
     hub.shutdown().await;
 }
 
 #[tokio::test]
 async fn test_3_subscribe_sends_snapshot_then_live_output_and_blocks_unshared() {
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let sessions = Arc::new(FakeLocalSessions::new(vec![
         make_session("s1", "Shared", true, SessionStatus::Running),
         make_session("s2", "Private", false, SessionStatus::Running),
     ]));
     let sink = Arc::new(FakeEventSink::new());
-    let hub = TeamHub::new_with_backends(
+    let hub = TeamHub::new_for_local_test(
         Arc::clone(&sessions) as Arc<dyn LocalSessions>,
         Some(sink),
-        server_config("Rodolfo", "tok", 0),
+        team_config("Rodolfo", vec![peer_entry("Benjamin", &cli_key, false)]),
+        srv_key,
+        lookup,
     );
     hub.start_headless();
-    let addr = wait_for_server_addr(&hub).await;
+    let addr = wait_for_endpoint_addr(&hub).await;
 
     sessions.push_output(&hub, "s1", b"initial scrollback\r\n");
 
-    let mut ws = ws_connect(addr, Some("tok")).await.unwrap();
-    let _hello = recv_server_msg(&mut ws).await;
-    let _sessions = recv_server_msg(&mut ws).await;
+    let mut raw = RawIrohPeer::dial(
+        addr,
+        cli_key,
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            peer_name: "Benjamin".to_string(),
+            full_control: false,
+        },
+    )
+    .await;
+    let _hello = raw.recv().await;
+    let _fc = raw.recv().await;
+    let _sessions = raw.recv().await;
 
     // Subscribe to unshared session -> SessionGone, no Snapshot/Output
-    let sub_priv = serde_json::to_string(&ClientMsg::Subscribe {
+    raw.send(&ClientMsg::Subscribe {
         session_id: "s2".to_string(),
     })
-    .unwrap();
-    ws.send(Message::text(sub_priv)).await.unwrap();
-    match recv_server_msg(&mut ws).await {
+    .await;
+    match raw.recv().await {
         ServerMsg::SessionGone { session_id } => assert_eq!(session_id, "s2"),
         other => panic!("expected SessionGone for private session, got {other:?}"),
     }
     sessions.push_output(&hub, "s2", b"secret bytes");
 
     // Subscribe to shared session -> Snapshot then live Output
-    let sub_pub = serde_json::to_string(&ClientMsg::Subscribe {
+    raw.send(&ClientMsg::Subscribe {
         session_id: "s1".to_string(),
     })
-    .unwrap();
-    ws.send(Message::text(sub_pub)).await.unwrap();
-
-    match recv_server_msg(&mut ws).await {
+    .await;
+    match raw.recv().await {
         ServerMsg::Snapshot {
             session_id,
             data_b64,
@@ -436,7 +535,7 @@ async fn test_3_subscribe_sends_snapshot_then_live_output_and_blocks_unshared() 
     }
 
     sessions.push_output(&hub, "s1", b"live-chunk-2");
-    match recv_server_msg(&mut ws).await {
+    match raw.recv().await {
         ServerMsg::Output {
             session_id,
             data_b64,
@@ -449,11 +548,16 @@ async fn test_3_subscribe_sends_snapshot_then_live_output_and_blocks_unshared() 
         other => panic!("expected Output, got {other:?}"),
     }
 
+    raw.close().await;
     hub.shutdown().await;
 }
 
 #[tokio::test]
 async fn test_4_task_request_pending_accept_delivers_bytes_and_updates() {
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let sessions = Arc::new(FakeLocalSessions::new(vec![make_session(
         "s1",
         "Shared Claude",
@@ -461,38 +565,37 @@ async fn test_4_task_request_pending_accept_delivers_bytes_and_updates() {
         SessionStatus::Running,
     )]));
     let sink = Arc::new(FakeEventSink::new());
-    let hub = TeamHub::new_with_backends(
+    let hub = TeamHub::new_for_local_test(
         Arc::clone(&sessions) as Arc<dyn LocalSessions>,
         Some(sink),
-        server_config("Rodolfo", "tok", 0),
+        team_config("Rodolfo", vec![peer_entry("Benjamin", &cli_key, false)]),
+        srv_key,
+        lookup,
     );
     hub.start_headless();
-    let addr = wait_for_server_addr(&hub).await;
+    let addr = wait_for_endpoint_addr(&hub).await;
 
-    let mut ws = ws_connect(addr, Some("tok")).await.unwrap();
-    let _hello = recv_server_msg(&mut ws).await;
-    let _sessions = recv_server_msg(&mut ws).await;
+    let mut raw = RawIrohPeer::dial(
+        addr,
+        cli_key,
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            peer_name: "Benjamin".to_string(),
+            full_control: false,
+        },
+    )
+    .await;
+    let _hello = raw.recv().await;
+    assert_eq!(raw.recv().await, ServerMsg::FullControl { enabled: false });
+    let _sessions = raw.recv().await;
 
-    let hello_cli = serde_json::to_string(&ClientMsg::Hello {
-        protocol: PROTOCOL_VERSION,
-        peer_name: "Benjamin".to_string(),
-        full_control: false,
-    })
-    .unwrap();
-    ws.send(Message::text(hello_cli)).await.unwrap();
-    assert_eq!(
-        recv_server_msg(&mut ws).await,
-        ServerMsg::FullControl { enabled: false }
-    );
-
-    let req_msg = serde_json::to_string(&ClientMsg::TaskRequest {
+    raw.send(&ClientMsg::TaskRequest {
         request_id: "req-42".to_string(),
         session_id: "s1".to_string(),
         from_session: Some("Ben Agent".to_string()),
         text: "run cargo test".to_string(),
     })
-    .unwrap();
-    ws.send(Message::text(req_msg)).await.unwrap();
+    .await;
 
     // Wait for Pending ticket on the server hub
     let mut found_pending = false;
@@ -522,7 +625,7 @@ async fn test_4_task_request_pending_accept_delivers_bytes_and_updates() {
     // Client must receive Accepted then Delivered TaskUpdate frames
     let mut seen_states = Vec::new();
     for _ in 0..2 {
-        match recv_server_msg(&mut ws).await {
+        match raw.recv().await {
             ServerMsg::TaskUpdate {
                 request_id, state, ..
             } => {
@@ -534,23 +637,30 @@ async fn test_4_task_request_pending_accept_delivers_bytes_and_updates() {
     }
     assert_eq!(seen_states, vec![TaskState::Accepted, TaskState::Delivered]);
 
+    raw.close().await;
     hub.shutdown().await;
 }
 
 #[tokio::test]
 async fn test_5_read_request_returns_rendered_ansi_stripped_text() {
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let sessions = Arc::new(FakeLocalSessions::new(vec![
         make_session("s1", "Shared", true, SessionStatus::Running),
         make_session("s2", "Private", false, SessionStatus::Running),
     ]));
     let sink = Arc::new(FakeEventSink::new());
-    let hub = TeamHub::new_with_backends(
+    let hub = TeamHub::new_for_local_test(
         Arc::clone(&sessions) as Arc<dyn LocalSessions>,
         Some(sink),
-        server_config("Rodolfo", "tok", 0),
+        team_config("Rodolfo", vec![peer_entry("Benjamin", &cli_key, false)]),
+        srv_key,
+        lookup,
     );
     hub.start_headless();
-    let addr = wait_for_server_addr(&hub).await;
+    let addr = wait_for_endpoint_addr(&hub).await;
 
     sessions.push_output(
         &hub,
@@ -558,19 +668,28 @@ async fn test_5_read_request_returns_rendered_ansi_stripped_text() {
         b"\x1b[32mline one\x1b[0m\r\n\x1b[1mline two\x1b[0m\r\nline three\r\n",
     );
 
-    let mut ws = ws_connect(addr, Some("tok")).await.unwrap();
-    let _hello = recv_server_msg(&mut ws).await;
-    let _sessions = recv_server_msg(&mut ws).await;
+    let mut raw = RawIrohPeer::dial(
+        addr,
+        cli_key,
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            peer_name: "Benjamin".to_string(),
+            full_control: false,
+        },
+    )
+    .await;
+    let _hello = raw.recv().await;
+    let _fc = raw.recv().await;
+    let _sessions = raw.recv().await;
 
-    let read_req = serde_json::to_string(&ClientMsg::ReadRequest {
+    raw.send(&ClientMsg::ReadRequest {
         request_id: "read-1".to_string(),
         session_id: "s1".to_string(),
         max_lines: 2,
     })
-    .unwrap();
-    ws.send(Message::text(read_req)).await.unwrap();
+    .await;
 
-    match recv_server_msg(&mut ws).await {
+    match raw.recv().await {
         ServerMsg::ReadResult {
             request_id,
             text,
@@ -584,14 +703,13 @@ async fn test_5_read_request_returns_rendered_ansi_stripped_text() {
     }
 
     // Private session read must fail
-    let read_priv = serde_json::to_string(&ClientMsg::ReadRequest {
+    raw.send(&ClientMsg::ReadRequest {
         request_id: "read-priv".to_string(),
         session_id: "s2".to_string(),
         max_lines: 10,
     })
-    .unwrap();
-    ws.send(Message::text(read_priv)).await.unwrap();
-    match recv_server_msg(&mut ws).await {
+    .await;
+    match raw.recv().await {
         ServerMsg::ReadResult {
             request_id,
             text,
@@ -604,15 +722,15 @@ async fn test_5_read_request_returns_rendered_ansi_stripped_text() {
         other => panic!("expected ReadResult error, got {other:?}"),
     }
 
+    raw.close().await;
     hub.shutdown().await;
 }
 
 #[tokio::test]
 async fn test_6_client_reconnects_after_server_restart_and_resubscribes() {
-    // Bind a free port on 127.0.0.1, then release it so server A can bind it, restart on the same port.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
 
     let srv_sessions = Arc::new(FakeLocalSessions::new(vec![make_session(
         "s1",
@@ -621,34 +739,36 @@ async fn test_6_client_reconnects_after_server_restart_and_resubscribes() {
         SessionStatus::Running,
     )]));
     let srv_sink = Arc::new(FakeEventSink::new());
-    let srv_hub = TeamHub::new_with_backends(
+    let srv_hub = TeamHub::new_for_local_test(
         Arc::clone(&srv_sessions) as Arc<dyn LocalSessions>,
         Some(srv_sink),
-        server_config("Benjamin", "shared-secret", port),
+        team_config("Benjamin", vec![peer_entry("Rodolfo", &cli_key, false)]),
+        srv_key.clone(),
+        lookup.clone(),
     );
     srv_hub.start_headless();
-    let _ = wait_for_server_addr(&srv_hub).await;
+    let _ = wait_for_endpoint_addr(&srv_hub).await;
 
     srv_sessions.push_output(&srv_hub, "s1", b"before-restart\r\n");
 
     let cli_sessions = Arc::new(FakeLocalSessions::new(vec![]));
     let cli_sink = Arc::new(FakeEventSink::new());
-    let mut cli_cfg = server_config("Rodolfo", "shared-secret", 0);
-    cli_cfg.bind_host = "127.0.0.1".to_string();
-    cli_cfg.peers = vec![PeerConfig {
-        name: "Benjamin".to_string(),
-        host: "127.0.0.1".to_string(),
-        port,
-        full_control: false,
-    }];
-    let cli_hub = TeamHub::new_with_backends(cli_sessions, Some(cli_sink.clone()), cli_cfg);
+    let cli_hub = TeamHub::new_for_local_test(
+        cli_sessions,
+        Some(cli_sink.clone()),
+        team_config("Rodolfo", vec![peer_entry("Benjamin", &srv_key, false)]),
+        cli_key.clone(),
+        lookup.clone(),
+    );
     cli_hub.start_headless();
 
-    // Wait until client sees Benjamin online with session s1
+    // Wait until client sees Benjamin online with session s1 and live Direct path telemetry
     let mut connected = false;
-    for _ in 0..100 {
+    for _ in 0..120 {
         let snap = cli_hub.snapshot();
         if snap.peers.first().is_some_and(|p| p.online && p.sessions.len() == 1) {
+            assert_eq!(snap.peers[0].connection_kind, Some(PeerConnectionKind::Direct));
+            assert!(snap.peers[0].rtt_ms.is_some());
             connected = true;
             break;
         }
@@ -671,7 +791,7 @@ async fn test_6_client_reconnects_after_server_restart_and_resubscribes() {
     // Shutdown server and wait for client to go offline
     srv_hub.shutdown().await;
     let mut went_offline = false;
-    for _ in 0..100 {
+    for _ in 0..120 {
         if !cli_hub.snapshot().peers[0].online {
             went_offline = true;
             break;
@@ -680,7 +800,7 @@ async fn test_6_client_reconnects_after_server_restart_and_resubscribes() {
     }
     assert!(went_offline, "client did not mark peer offline");
 
-    // Restart server on the same port with new output
+    // Restart server with the SAME SecretKey (new ephemeral UDP port published into MemoryLookup)
     let srv_sessions_2 = Arc::new(FakeLocalSessions::new(vec![make_session(
         "s1",
         "Shared",
@@ -688,18 +808,20 @@ async fn test_6_client_reconnects_after_server_restart_and_resubscribes() {
         SessionStatus::Running,
     )]));
     let srv_sink_2 = Arc::new(FakeEventSink::new());
-    let srv_hub_2 = TeamHub::new_with_backends(
+    let srv_hub_2 = TeamHub::new_for_local_test(
         Arc::clone(&srv_sessions_2) as Arc<dyn LocalSessions>,
         Some(srv_sink_2),
-        server_config("Benjamin", "shared-secret", port),
+        team_config("Benjamin", vec![peer_entry("Rodolfo", &cli_key, false)]),
+        srv_key,
+        lookup,
     );
     srv_hub_2.start_headless();
-    let _ = wait_for_server_addr(&srv_hub_2).await;
+    let _ = wait_for_endpoint_addr(&srv_hub_2).await;
     srv_sessions_2.push_output(&srv_hub_2, "s1", b"after-restart\r\n");
 
     // Client reconnects (2s initial backoff) and re-subscribes automatically
     let mut reconnected = false;
-    for _ in 0..150 {
+    for _ in 0..160 {
         let snap = cli_hub.snapshot();
         if snap.peers[0].online && snap.peers[0].sessions.len() == 1 {
             reconnected = true;
@@ -741,7 +863,7 @@ async fn test_6_client_reconnects_after_server_restart_and_resubscribes() {
     let out_ev: TeamPtyOutputEvent = serde_json::from_value(out_val).unwrap();
     assert_eq!(out_ev.session_id, "s1");
 
-    // Test read_session and send_task end-to-end across client -> server
+    // Test read_session end-to-end across client -> server
     let read_back = cli_hub
         .read_session(
             SessionTarget {
@@ -769,7 +891,11 @@ async fn test_6_client_reconnects_after_server_restart_and_resubscribes() {
 }
 
 #[tokio::test]
-async fn test_refuses_0_0_0_0_bind_host_and_local_auto_approve() {
+async fn test_hot_peer_revocation_closes_active_inbound_connection_and_local_auto_approve() {
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let sessions = Arc::new(FakeLocalSessions::new(vec![make_session(
         "s1",
         "Local",
@@ -777,29 +903,71 @@ async fn test_refuses_0_0_0_0_bind_host_and_local_auto_approve() {
         SessionStatus::Running,
     )]));
     let sink = Arc::new(FakeEventSink::new());
-    let mut cfg = server_config("Rodolfo", "tok", 0);
-    cfg.bind_host = "0.0.0.0".to_string();
+    let mut cfg = team_config("Rodolfo", vec![peer_entry("Benjamin", &cli_key, false)]);
     cfg.auto_approve_local = true;
 
-    let hub = TeamHub::new_with_backends(
+    let hub = TeamHub::new_for_local_test(
         Arc::clone(&sessions) as Arc<dyn LocalSessions>,
         Some(sink),
-        cfg,
+        cfg.clone(),
+        srv_key,
+        lookup,
     );
     hub.start_headless();
+    let addr = wait_for_endpoint_addr(&hub).await;
 
-    // Wait for server check to record refusal error
-    let mut refused = false;
+    // Connect as allowlisted peer
+    let mut raw = RawIrohPeer::dial(
+        addr,
+        cli_key,
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            peer_name: "Benjamin".to_string(),
+            full_control: false,
+        },
+    )
+    .await;
+    let _hello = raw.recv().await;
+    let _fc = raw.recv().await;
+    let _sessions = raw.recv().await;
+
+    // Wait for watcher registration
+    let mut saw_watcher = false;
     for _ in 0..50 {
-        let snap = hub.snapshot();
-        if snap.server_error.is_some() {
-            assert_eq!(snap.listen_addr, None);
-            refused = true;
+        if hub.snapshot().watchers.iter().any(|w| w == "Benjamin") {
+            saw_watcher = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(refused, "0.0.0.0 must be refused with serverError");
+    assert!(saw_watcher, "watcher should be registered before revocation");
+
+    // Hot-remove peer via apply_config -> active QUIC connection must be revoked immediately
+    cfg.peers.clear();
+    hub.apply_config(cfg).await;
+
+    let closed_err = tokio::time::timeout(Duration::from_secs(3), raw.conn.closed())
+        .await
+        .expect("revoked peer connection must close promptly");
+    match closed_err {
+        ConnectionError::ApplicationClosed(app_close) => {
+            assert_eq!(
+                app_close.error_code.into_inner(),
+                u64::from(CLOSE_CODE_REVOKED)
+            );
+        }
+        other => panic!("expected ApplicationClosed(403), got {other:?}"),
+    }
+
+    let mut watcher_cleared = false;
+    for _ in 0..50 {
+        if hub.snapshot().watchers.is_empty() {
+            watcher_cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(watcher_cleared, "revoked peer should be removed from watchers");
 
     // Local send_task with autoApproveLocal = true delivers immediately without needing shared=true
     let ticket = hub
@@ -814,11 +982,16 @@ async fn test_refuses_0_0_0_0_bind_host_and_local_auto_approve() {
     assert_eq!(ticket.state, TaskState::Delivered);
     assert!(!sessions.written_bytes("s1").is_empty());
 
+    raw.endpoint.close().await;
     hub.shutdown().await;
 }
 
 #[tokio::test]
 async fn test_task_reject_and_rate_limit_20_per_min() {
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let sessions = Arc::new(FakeLocalSessions::new(vec![make_session(
         "s1",
         "Shared",
@@ -826,41 +999,51 @@ async fn test_task_reject_and_rate_limit_20_per_min() {
         SessionStatus::Running,
     )]));
     let sink = Arc::new(FakeEventSink::new());
-    let hub = TeamHub::new_with_backends(
+    let hub = TeamHub::new_for_local_test(
         Arc::clone(&sessions) as Arc<dyn LocalSessions>,
         Some(sink),
-        server_config("Rodolfo", "tok", 0),
+        team_config("Rodolfo", vec![peer_entry("Benjamin", &cli_key, false)]),
+        srv_key,
+        lookup,
     );
     hub.start_headless();
-    let addr = wait_for_server_addr(&hub).await;
+    let addr = wait_for_endpoint_addr(&hub).await;
 
-    let mut ws = ws_connect(addr, Some("tok")).await.unwrap();
-    let _hello = recv_server_msg(&mut ws).await;
-    let _sessions = recv_server_msg(&mut ws).await;
+    let mut raw = RawIrohPeer::dial(
+        addr,
+        cli_key,
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            peer_name: "Benjamin".to_string(),
+            full_control: false,
+        },
+    )
+    .await;
+    let _hello = raw.recv().await;
+    let _fc = raw.recv().await;
+    let _sessions = raw.recv().await;
 
     // Send 20 tasks (all succeed into Pending)
     for i in 0..20 {
-        let msg = serde_json::to_string(&ClientMsg::TaskRequest {
+        raw.send(&ClientMsg::TaskRequest {
             request_id: format!("r-{i}"),
             session_id: "s1".to_string(),
             from_session: None,
             text: format!("task {i}"),
         })
-        .unwrap();
-        ws.send(Message::text(msg)).await.unwrap();
+        .await;
     }
 
     // 21st task within 60 s must fail with rate limit
-    let over_msg = serde_json::to_string(&ClientMsg::TaskRequest {
+    raw.send(&ClientMsg::TaskRequest {
         request_id: "r-over".to_string(),
         session_id: "s1".to_string(),
         from_session: None,
         text: "too many".to_string(),
     })
-    .unwrap();
-    ws.send(Message::text(over_msg)).await.unwrap();
+    .await;
 
-    match recv_server_msg(&mut ws).await {
+    match raw.recv().await {
         ServerMsg::TaskUpdate {
             request_id,
             state,
@@ -878,7 +1061,7 @@ async fn test_task_reject_and_rate_limit_20_per_min() {
     assert_eq!(rejected.state, TaskState::Rejected);
     assert!(sessions.written_bytes("s1").is_empty());
 
-    match recv_server_msg(&mut ws).await {
+    match raw.recv().await {
         ServerMsg::TaskUpdate {
             request_id, state, ..
         } => {
@@ -888,6 +1071,7 @@ async fn test_task_reject_and_rate_limit_20_per_min() {
         other => panic!("expected TaskUpdate Rejected, got {other:?}"),
     }
 
+    raw.close().await;
     hub.shutdown().await;
 }
 
@@ -918,7 +1102,6 @@ async fn local_messaging_delivers_directly_without_inbox_and_formats_prompt() {
     assert!(!receipt.woke_up);
     assert_eq!(receipt.from_title, "velox 1");
     assert_eq!(receipt.to_title, "velox 2");
-    // No manual inbox approval entry created
     assert!(hub.list_tasks().is_empty());
 
     let expected_prompt = "[Velox · mensaje de \"velox 1\" (11111111)]\nRevisa auth.rs\n\n(Para responder: velox msg \"velox 1\" \"<tu respuesta>\")";
@@ -1001,7 +1184,6 @@ async fn local_messaging_wakes_sleeping_target_and_delivers_when_ready() {
     let hub_bg = Arc::clone(&hub);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(350)).await;
-        // First emit early non-ready boot output, then full Claude prompt
         sessions_bg.push_output(&hub_bg, "sleep-22", b"Windows PowerShell\r\n");
         tokio::time::sleep(Duration::from_millis(250)).await;
         sessions_bg.set_status("sleep-22", SessionStatus::Idle);
@@ -1027,7 +1209,6 @@ async fn local_messaging_wakes_sleeping_target_and_delivers_when_ready() {
     assert_eq!(*sessions.woken.lock().unwrap(), vec!["sleep-22".to_string()]);
     assert!(String::from_utf8_lossy(&sessions.written_bytes("sleep-22")).contains("Desperta!"));
 
-    // Both queued and delivered events were emitted
     sink.wait_for(Duration::from_secs(2), |n, v| {
         n == EVT_TEAM_LOCAL_MESSAGE && v["status"] == "queued"
     })
@@ -1058,7 +1239,6 @@ async fn local_messaging_queues_when_blocked_and_delivers_into_busy_agy() {
         TeamConfig::default(),
     );
 
-    // 1. Blocked AGY queues until trust/permission prompt clears
     sessions.push_output(
         &hub,
         "agy-2222",
@@ -1069,7 +1249,6 @@ async fn local_messaging_queues_when_blocked_and_delivers_into_busy_agy() {
     let hub_bg = Arc::clone(&hub);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(350)).await;
-        // Must still NOT have written while blocked
         assert!(sessions_bg.written_bytes("agy-2222").is_empty());
         sessions_bg.clear_scrollback("agy-2222");
         sessions_bg.set_status("agy-2222", SessionStatus::Idle);
@@ -1093,7 +1272,6 @@ async fn local_messaging_queues_when_blocked_and_delivers_into_busy_agy() {
     assert_eq!(blocked_receipt.status, LocalMessageStatus::Delivered);
     assert!(String::from_utf8_lossy(&sessions.written_bytes("agy-2222")).contains("Listo el fix"));
 
-    // 2. Live busy AGY accepts input directly without dropping (matches ConPTY probe)
     sessions.push_output(
         &hub,
         "agy-1111",
@@ -1115,14 +1293,11 @@ async fn local_messaging_queues_when_blocked_and_delivers_into_busy_agy() {
 }
 
 #[tokio::test]
-async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
-    // Allocate two free localhost ports so Hub A (Rodolfo) and Hub B (Benjamin) can connect bidirectionally.
-    let p_a = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port_a = p_a.local_addr().unwrap().port();
-    drop(p_a);
-    let p_b = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port_b = p_b.local_addr().unwrap().port();
-    drop(p_b);
+async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff_and_anti_spoof() {
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let key_untrusted = SecretKey::generate();
+    let lookup = MemoryLookup::new();
 
     let sessions_a = Arc::new(FakeLocalSessions::new(vec![
         make_session("s-live", "velox 1", true, SessionStatus::Idle),
@@ -1130,42 +1305,40 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
         make_session("s-sleep", "Dormida", true, SessionStatus::Sleeping),
     ]));
     let sink_a = Arc::new(FakeEventSink::new());
-    let mut cfg_a = server_config("Rodolfo", "mutual-secret", port_a);
-    cfg_a.peers = vec![PeerConfig {
-        name: "Benjamin".to_string(),
-        host: "127.0.0.1".to_string(),
-        port: port_b,
-        full_control: false,
-    }];
-    let hub_a = TeamHub::new_with_backends(
+    let mut cfg_a = team_config(
+        "Rodolfo",
+        vec![
+            peer_entry("Benjamin", &key_b, false),
+            peer_entry("UntrustedPeer", &key_untrusted, false),
+        ],
+    );
+    let hub_a = TeamHub::new_for_local_test(
         Arc::clone(&sessions_a) as Arc<dyn LocalSessions>,
         Some(Arc::clone(&sink_a) as Arc<dyn EventSink>),
         cfg_a.clone(),
+        key_a.clone(),
+        lookup.clone(),
     );
 
     let sessions_b = Arc::new(FakeLocalSessions::new(vec![]));
     let sink_b = Arc::new(FakeEventSink::new());
-    let mut cfg_b = server_config("Benjamin", "mutual-secret", port_b);
-    cfg_b.peers = vec![PeerConfig {
-        name: "Rodolfo".to_string(),
-        host: "127.0.0.1".to_string(),
-        port: port_a,
-        full_control: false,
-    }];
-    let hub_b = TeamHub::new_with_backends(
+    let mut cfg_b = team_config("Benjamin", vec![peer_entry("Rodolfo", &key_a, false)]);
+    let hub_b = TeamHub::new_for_local_test(
         Arc::clone(&sessions_b) as Arc<dyn LocalSessions>,
         Some(Arc::clone(&sink_b) as Arc<dyn EventSink>),
         cfg_b.clone(),
+        key_b.clone(),
+        lookup.clone(),
     );
 
     hub_a.start_headless();
     hub_b.start_headless();
-    let addr_a = wait_for_server_addr(&hub_a).await;
-    let _addr_b = wait_for_server_addr(&hub_b).await;
+    let addr_a = wait_for_endpoint_addr(&hub_a).await;
+    let _addr_b = wait_for_endpoint_addr(&hub_b).await;
 
     // Wait for both hubs to connect online
     let mut both_online = false;
-    for _ in 0..100 {
+    for _ in 0..120 {
         let sa = hub_a.snapshot();
         let sb = hub_b.snapshot();
         if sa.peers[0].online && sb.peers[0].online && sb.peers[0].sessions.len() == 1 {
@@ -1176,37 +1349,33 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
     }
     assert!(both_online, "both hubs must connect online");
 
-    // 1. Both OFF: remote input rejected on client AND rejected on raw WS server; task stays Pending.
+    // 1. Both OFF: remote input rejected on client AND rejected on raw QUIC stream; task stays Pending.
     assert!(hub_b
         .send_remote_input("Rodolfo", "s-live", "\x03")
         .await
         .is_err());
 
-    let mut raw_ws = ws_connect(addr_a, Some("mutual-secret")).await.unwrap();
-    let _ = recv_server_msg(&mut raw_ws).await; // Hello
-    let _ = recv_server_msg(&mut raw_ws).await; // Sessions
-    ws_send_json(
-        &mut raw_ws,
-        &ClientMsg::Hello {
+    let mut raw_b = RawIrohPeer::dial(
+        addr_a.clone(),
+        key_b.clone(),
+        ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
             peer_name: "Benjamin".to_string(),
-            full_control: true, // Spoofing remote=true while A still has local=false!
+            full_control: true, // Claiming remote=true while A still has local=false
         },
     )
     .await;
-    assert_eq!(
-        recv_server_msg(&mut raw_ws).await,
-        ServerMsg::FullControl { enabled: false }
-    );
-    ws_send_json(
-        &mut raw_ws,
-        &ClientMsg::TerminalInput {
+    let _ = raw_b.recv().await; // Hello
+    assert_eq!(raw_b.recv().await, ServerMsg::FullControl { enabled: false });
+    let _ = raw_b.recv().await; // Sessions
+
+    raw_b
+        .send(&ClientMsg::TerminalInput {
             session_id: "s-live".to_string(),
             data_b64: BASE64.encode(b"\x03"),
-        },
-    )
-    .await;
-    match recv_server_msg(&mut raw_ws).await {
+        })
+        .await;
+    match raw_b.recv().await {
         ServerMsg::Error { message } => {
             assert!(message.to_lowercase().contains("control total"));
         }
@@ -1249,7 +1418,7 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
     assert!(saw_pending, "one-sided full_control must still keep task Pending");
     assert!(sessions_a.written_bytes("s-live").is_empty());
 
-    // 3. A ALSO enables full_control -> MUTUAL ACTIVE (hot, without dropping connections!).
+    // 3. A ALSO enables full_control for Benjamin -> MUTUAL ACTIVE (hot, without dropping connections!).
     cfg_a.peers[0].full_control = true;
     hub_a.apply_config(cfg_a.clone()).await;
 
@@ -1261,7 +1430,7 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
             && sb.peers[0].full_control_active
             && sa.full_control_peers == vec!["Benjamin".to_string()]
             && sb.full_control_peers == vec!["Rodolfo".to_string()]
-            && sb.peers[0].sessions.len() == 2 // s-live + s-sleep (s-priv still hidden!)
+            && sb.peers[0].sessions.len() == 2
         {
             mutual_active = true;
             break;
@@ -1281,6 +1450,44 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
             .any(|s| s.id == "s-priv"),
         "unshared session must stay invisible even under Control total"
     );
+
+    // 3-spoof: Cryptographic anti-spoofing over real QUIC:
+    // Allowlisted UntrustedPeer (full_control=false) claims Hello.peerName="Benjamin" with
+    // full_control=true. Because EndpointId maps to UntrustedPeer, Control total MUST be denied!
+    let mut spoof_peer = RawIrohPeer::dial(
+        addr_a,
+        key_untrusted,
+        ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            peer_name: "Benjamin".to_string(),
+            full_control: true,
+        },
+    )
+    .await;
+    let _ = spoof_peer.recv().await; // Hello
+    assert_eq!(
+        spoof_peer.recv().await,
+        ServerMsg::FullControl { enabled: false },
+        "spoofed Hello.peerName from UntrustedPeer must receive FullControl(false)"
+    );
+    let _ = spoof_peer.recv().await; // Sessions
+    spoof_peer
+        .send(&ClientMsg::TerminalInput {
+            session_id: "s-live".to_string(),
+            data_b64: BASE64.encode(b"spoofed-evil\r"),
+        })
+        .await;
+    match spoof_peer.recv().await {
+        ServerMsg::Error { message } => {
+            assert!(message.to_lowercase().contains("control total"));
+        }
+        other => panic!("expected Error rejecting spoofed TerminalInput, got {other:?}"),
+    }
+    assert!(
+        sessions_a.written_bytes("s-live").is_empty(),
+        "spoofed peer must NEVER write bytes to PTY"
+    );
+    spoof_peer.close().await;
 
     // 3a. Task delivers automatically WITHOUT Accept/Reject card, stays in history, emits toast.
     let auto_ticket = hub_b
@@ -1432,15 +1639,13 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
         .await
         .is_err());
 
-    // Even a raw WS frame on the already-open raw_ws connection is rejected on the server.
-    ws_send_json(
-        &mut raw_ws,
-        &ClientMsg::TerminalInput {
+    // Even a raw QUIC frame on the already-open raw_b connection is rejected on the server.
+    raw_b
+        .send(&ClientMsg::TerminalInput {
             session_id: "s-live".to_string(),
             data_b64: BASE64.encode(b"rogue\r"),
-        },
-    )
-    .await;
+        })
+        .await;
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(
         sessions_a.written_bytes("s-live").len(),
@@ -1469,12 +1674,17 @@ async fn full_control_two_hubs_mutual_task_and_remote_input_and_hot_cutoff() {
     }
     assert!(back_to_pending, "after cutoff, tasks must require manual approval again");
 
+    raw_b.close().await;
     hub_b.shutdown().await;
     hub_a.shutdown().await;
 }
 
 #[tokio::test]
 async fn test_warm_mirror_cache_and_compact_snapshot_instant_reopen() {
+    let srv_key = SecretKey::generate();
+    let cli_key = SecretKey::generate();
+    let lookup = MemoryLookup::new();
+
     let srv_sessions = Arc::new(FakeLocalSessions::new(vec![make_session(
         "s1",
         "Benja Claude",
@@ -1482,13 +1692,15 @@ async fn test_warm_mirror_cache_and_compact_snapshot_instant_reopen() {
         SessionStatus::Running,
     )]));
     let srv_sink = Arc::new(FakeEventSink::new());
-    let srv_hub = TeamHub::new_with_backends(
+    let srv_hub = TeamHub::new_for_local_test(
         Arc::clone(&srv_sessions) as Arc<dyn LocalSessions>,
         Some(srv_sink),
-        server_config("Benjamin", "warm-secret", 0),
+        team_config("Benjamin", vec![peer_entry("Rodolfo", &cli_key, false)]),
+        srv_key.clone(),
+        lookup.clone(),
     );
     srv_hub.start_headless();
-    let addr = wait_for_server_addr(&srv_hub).await;
+    let _ = wait_for_endpoint_addr(&srv_hub).await;
 
     // Seed > 200 KiB of repetitive TUI redraws ending with a clear final screen.
     let mut noisy = Vec::with_capacity(240 * 1024);
@@ -1502,20 +1714,17 @@ async fn test_warm_mirror_cache_and_compact_snapshot_instant_reopen() {
 
     let cli_sessions = Arc::new(FakeLocalSessions::new(vec![]));
     let cli_sink = Arc::new(FakeEventSink::new());
-    let mut cli_cfg = server_config("Rodolfo", "warm-secret", 0);
-    cli_cfg.enabled = true;
-    cli_cfg.bind_host = "127.0.0.1".to_string();
-    cli_cfg.peers = vec![PeerConfig {
-        name: "Benjamin".to_string(),
-        host: "127.0.0.1".to_string(),
-        port: addr.port(),
-        full_control: false,
-    }];
-    let cli_hub = TeamHub::new_with_backends(cli_sessions, Some(cli_sink.clone()), cli_cfg);
+    let cli_hub = TeamHub::new_for_local_test(
+        cli_sessions,
+        Some(cli_sink.clone()),
+        team_config("Rodolfo", vec![peer_entry("Benjamin", &srv_key, false)]),
+        cli_key,
+        lookup,
+    );
     cli_hub.start_headless();
 
     let mut online = false;
-    for _ in 0..100 {
+    for _ in 0..120 {
         if cli_hub
             .snapshot()
             .peers
@@ -1562,7 +1771,6 @@ async fn test_warm_mirror_cache_and_compact_snapshot_instant_reopen() {
     let before_reopen_idx = cli_sink.events.lock().unwrap().len();
     cli_hub.subscribe("Benjamin", "s1").await.unwrap();
 
-    // Warm hit emits synchronously inside `subscribe` — no network wait required.
     let warm_ev: TeamPtySnapshotEvent = cli_sink.events.lock().unwrap()[before_reopen_idx..]
         .iter()
         .find_map(|(evt, val)| {
@@ -1600,12 +1808,4 @@ async fn test_warm_mirror_cache_and_compact_snapshot_instant_reopen() {
 
     cli_hub.shutdown().await;
     srv_hub.shutdown().await;
-}
-
-async fn ws_send_json(
-    ws: &mut (impl SinkExt<Message, Error = WsError> + Unpin),
-    msg: &ClientMsg,
-) {
-    let raw = serde_json::to_string(msg).unwrap();
-    ws.send(Message::text(raw)).await.unwrap();
 }
