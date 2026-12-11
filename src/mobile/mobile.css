@@ -1,0 +1,73 @@
+/* Mobile PWA layout, safe-area support, and fixed-grid terminal mirror styles.
+ * All brand colors come from CSS custom properties defined in ../index.css. */
+
+html,
+body,
+#root {
+  height: 100%;
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--velox-canvas);
+  color: var(--velox-ink);
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  font-size: 16px;
+}
+
+.velox-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.velox-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.velox-mobile-scroll {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.velox-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.velox-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Override desktop xterm sizing rules so the mirror preserves the exact desktop cols x rows. */
+.velox-mobile-xterm .xterm {
+  padding: 8px 10px !important;
+  height: auto !important;
+  width: auto !important;
+  background-color: var(--velox-canvas) !important;
+}
+
+.velox-mobile-xterm .xterm-viewport {
+  background-color: var(--velox-canvas) !important;
+  overflow-y: auto !important;
+  scrollbar-width: none;
+}
+
+.velox-mobile-xterm .xterm-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.velox-mobile-xterm .xterm-screen {
+  width: var(--velox-mobile-screen-w, auto) !important;
+  height: var(--velox-mobile-screen-h, auto) !important;
+}
+
+/* Short tactile press feedback (no hover reliance, no permanent animations). */
+.velox-tap {
+  transition: transform 110ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.velox-tap:active:not(:disabled) {
+  transform: scale(0.97);
+}
