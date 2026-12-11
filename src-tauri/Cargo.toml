@@ -35,6 +35,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
 tokio-tungstenite = "0.29.0"
 toml = "0.8"
+# == Lane K == (connectors: edit Codex config.toml keeping comments)
+toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
@@ -51,6 +53,7 @@ windows = { version = "0.62", features = [
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Credentials", # == Lane K == connector secrets
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }

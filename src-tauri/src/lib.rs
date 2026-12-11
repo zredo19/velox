@@ -6,6 +6,8 @@ pub mod session;
 pub mod team;
 pub mod telemetry;
 pub mod usage;
+// == Lane K ==
+pub mod connectors;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -108,6 +110,11 @@ pub fn run() {
             commands::graph::clear_session_graph_history,
             commands::usage::get_usage,
             commands::usage::test_usage_command,
+            // == Lane K ==
+            commands::connectors::list_connectors,
+            commands::connectors::enable_connector,
+            commands::connectors::disable_connector,
+            commands::connectors::test_connector,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

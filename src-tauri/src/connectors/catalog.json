@@ -1,0 +1,199 @@
+{
+  "connectors": [
+    {
+      "id": "github",
+      "name": "GitHub",
+      "category": "code",
+      "description": {
+        "en": "Repositories, issues, pull requests and Actions through GitHub's official remote MCP server.",
+        "es": "Repositorios, issues, pull requests y Actions con el servidor MCP remoto oficial de GitHub."
+      },
+      "icon": { "letter": "GH", "color": "#24292f" },
+      "docsUrl": "https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server",
+      "auth": "token",
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://api.githubcopilot.com/mcp/", "--header", "Authorization:${VELOX_GITHUB_AUTH_HEADER}"],
+      "env": { "VELOX_GITHUB_AUTH_HEADER": "Bearer {token}" },
+      "fields": [
+        {
+          "key": "token",
+          "label": { "en": "Personal access token", "es": "Token de acceso personal" },
+          "kind": "secret",
+          "required": true,
+          "placeholder": "github_pat_…",
+          "helpUrl": "https://github.com/settings/personal-access-tokens/new"
+        }
+      ]
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "category": "projects",
+      "description": {
+        "en": "Issues, projects and cycles from Linear. You sign in with your browser the first time.",
+        "es": "Issues, proyectos y ciclos de Linear. La primera vez inicias sesión en el navegador."
+      },
+      "icon": { "letter": "Li", "color": "#5e6ad2" },
+      "docsUrl": "https://linear.app/docs/mcp",
+      "auth": "oauth",
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.linear.app/mcp"],
+      "env": {},
+      "fields": []
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "category": "docs",
+      "description": {
+        "en": "Search, read and edit your Notion pages and databases. You sign in with your browser the first time.",
+        "es": "Busca, lee y edita tus páginas y bases de datos de Notion. La primera vez inicias sesión en el navegador."
+      },
+      "icon": { "letter": "N", "color": "#37352f" },
+      "docsUrl": "https://developers.notion.com/docs/get-started-with-mcp",
+      "auth": "oauth",
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.notion.com/mcp"],
+      "env": {},
+      "fields": []
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "category": "data",
+      "description": {
+        "en": "Projects, tables, migrations and logs of your Supabase account. You sign in with your browser the first time.",
+        "es": "Proyectos, tablas, migraciones y logs de tu cuenta de Supabase. La primera vez inicias sesión en el navegador."
+      },
+      "icon": { "letter": "Sb", "color": "#3ecf8e" },
+      "docsUrl": "https://supabase.com/docs/guides/ai-tools/mcp",
+      "auth": "oauth",
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.supabase.com/mcp"],
+      "env": {},
+      "fields": []
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "category": "code",
+      "description": {
+        "en": "Errors, issues and releases from Sentry. You sign in with your browser the first time.",
+        "es": "Errores, issues y releases de Sentry. La primera vez inicias sesión en el navegador."
+      },
+      "icon": { "letter": "Se", "color": "#362d59" },
+      "docsUrl": "https://docs.sentry.io/product/sentry-mcp/",
+      "auth": "oauth",
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.sentry.dev/mcp"],
+      "env": {},
+      "fields": []
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright",
+      "category": "web",
+      "description": {
+        "en": "A real browser your agents can drive: open pages, click, fill forms, take snapshots.",
+        "es": "Un navegador real que tus agentes pueden manejar: abrir páginas, hacer clic, llenar formularios, tomar capturas."
+      },
+      "icon": { "letter": "Pw", "color": "#2ead33" },
+      "docsUrl": "https://github.com/microsoft/playwright-mcp",
+      "auth": "none",
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"],
+      "env": {},
+      "fields": []
+    },
+    {
+      "id": "context7",
+      "name": "Context7",
+      "category": "docs",
+      "description": {
+        "en": "Up-to-date, version-specific documentation for the libraries in your code.",
+        "es": "Documentación actualizada y por versión de las librerías que usa tu código."
+      },
+      "icon": { "letter": "C7", "color": "#059669" },
+      "docsUrl": "https://github.com/upstash/context7",
+      "auth": "token",
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp"],
+      "env": { "CONTEXT7_API_KEY": "{apiKey}" },
+      "fields": [
+        {
+          "key": "apiKey",
+          "label": { "en": "API key (optional, raises the rate limit)", "es": "Clave de API (opcional, sube el límite de uso)" },
+          "kind": "secret",
+          "required": false,
+          "placeholder": "ctx7sk-…",
+          "helpUrl": "https://context7.com/dashboard"
+        }
+      ]
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "category": "web",
+      "description": {
+        "en": "Fetches web pages and turns them into markdown for your agents. Needs uv (uvx).",
+        "es": "Descarga páginas web y las convierte en markdown para tus agentes. Necesita uv (uvx)."
+      },
+      "icon": { "letter": "Fe", "color": "#0ea5e9" },
+      "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+      "auth": "none",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "env": {},
+      "fields": []
+    },
+    {
+      "id": "postgres",
+      "name": "Postgres",
+      "category": "data",
+      "description": {
+        "en": "Read-only SQL, schema and query health for a PostgreSQL database (Postgres MCP Pro). Needs uv (uvx).",
+        "es": "SQL de solo lectura, esquema y salud de consultas de una base PostgreSQL (Postgres MCP Pro). Necesita uv (uvx)."
+      },
+      "icon": { "letter": "Pg", "color": "#336791" },
+      "docsUrl": "https://github.com/crystaldba/postgres-mcp",
+      "auth": "token",
+      "command": "uvx",
+      "args": ["postgres-mcp", "--access-mode=restricted"],
+      "env": { "DATABASE_URI": "{databaseUri}" },
+      "fields": [
+        {
+          "key": "databaseUri",
+          "label": { "en": "Connection URI", "es": "URI de conexión" },
+          "kind": "secret",
+          "required": true,
+          "placeholder": "postgresql://user:password@localhost:5432/db",
+          "helpUrl": "https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS"
+        }
+      ]
+    },
+    {
+      "id": "filesystem",
+      "name": "Filesystem",
+      "category": "code",
+      "description": {
+        "en": "Read and write files inside one folder you choose, and nothing outside it.",
+        "es": "Lee y escribe archivos dentro de una carpeta que tú eliges, y nada fuera de ella."
+      },
+      "icon": { "letter": "Fs", "color": "#d97706" },
+      "docsUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+      "auth": "none",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "{folder}"],
+      "env": {},
+      "fields": [
+        {
+          "key": "folder",
+          "label": { "en": "Allowed folder", "es": "Carpeta permitida" },
+          "kind": "folder",
+          "required": true,
+          "placeholder": "C:\\Users\\…\\Projects"
+        }
+      ]
+    }
+  ]
+}
