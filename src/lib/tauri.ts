@@ -37,6 +37,7 @@ import type {
   GitRepoInfo,
   RemoveWorktreeMode,
   RemoveWorktreeResult,
+  SpawnRequestTicket,
   WorktreeRemovalPreview,
 } from "../types/ipc";
 
@@ -209,6 +210,10 @@ function createDevMockApi() {
     // == Lane I ==
     git: {
       worktreeRoot: "",
+    },
+    orchestration: {
+      maxSpawned: 6,
+      autoApproveSpawn: false,
     },
   };
 
@@ -941,6 +946,47 @@ function createDevMockApi() {
       url: "https://github.com/velox/demo/pull/42",
       stdout: "https://github.com/velox/demo/pull/42",
     }),
+    listSpawnRequests: async (): Promise<SpawnRequestTicket[]> => [],
+    respondSpawnRequest: async (
+      requestId: string,
+      accept: boolean,
+    ): Promise<SpawnRequestTicket> => ({
+      requestId,
+      state: accept ? "approved" : "rejected",
+      fromSessionId: "demo-claude",
+      fromSessionTitle: "velox-ui",
+      presetId: "claude-default",
+      presetLabel: "Claude Code",
+      repoRoot: config.defaultCwd,
+      branch: "velox/mock",
+      baseBranch: "main",
+      title: "mock",
+      task: "",
+      sessionId: accept ? `demo-wt-${Date.now().toString(36)}` : undefined,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }),
+    respondSpawnRequestsBatch: async (
+      requestIds: string[],
+      accept: boolean,
+    ): Promise<SpawnRequestTicket[]> =>
+      requestIds.map((requestId) => ({
+        requestId,
+        state: accept ? "approved" : "rejected",
+        fromSessionId: "demo-claude",
+        fromSessionTitle: "velox-ui",
+        presetId: "claude-default",
+        presetLabel: "Claude Code",
+        repoRoot: config.defaultCwd,
+        branch: "velox/mock",
+        baseBranch: "main",
+        title: "mock",
+        task: "",
+        sessionId: accept ? `demo-wt-${Date.now().toString(36)}` : undefined,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      })),
+    onSpawnRequestsUpdated: async (): Promise<UnlistenFn> => () => {},
     // == Lane K ==
     ...createConnectorsMock(),
   };
@@ -1164,6 +1210,18 @@ const tauriApi = {
       title: title ?? null,
       body: body ?? null,
     }),
+  listSpawnRequests: () => invoke<SpawnRequestTicket[]>("list_spawn_requests"),
+  respondSpawnRequest: (requestId: string, accept: boolean) =>
+    invoke<SpawnRequestTicket>("respond_spawn_request", { requestId, accept }),
+  respondSpawnRequestsBatch: (requestIds: string[], accept: boolean) =>
+    invoke<SpawnRequestTicket[]>("respond_spawn_requests_batch", {
+      requestIds,
+      accept,
+    }),
+  onSpawnRequestsUpdated: (
+    cb: (tickets: SpawnRequestTicket[]) => void,
+  ): Promise<UnlistenFn> =>
+    listen<SpawnRequestTicket[]>("orchestration-spawns-updated", (e) => cb(e.payload)),
   // == Lane K ==
   ...connectorsTauriApi,
 };

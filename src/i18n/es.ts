@@ -894,6 +894,24 @@ export const es: Record<MessageKey, string> = {
   "changes.pr.copyUrl": "Copiar enlace",
   "changes.pr.copied": "Enlace del PR copiado",
 
+  // == Lane I2 keys (orchestration) ==
+  "spawn.inbox.badge": "Nuevo trabajador",
+  "spawn.inbox.singleHeader": "{sender} quiere crear un trabajador",
+  "spawn.inbox.workerSender": "{sender} (trabajador de {leader})",
+  "spawn.inbox.groupHeader": "{sender} quiere crear {count} trabajadores",
+  "spawn.inbox.branchMeta": "{agent} · rama {branch}",
+  "spawn.inbox.approve": "Aprobar",
+  "spawn.inbox.reject": "Rechazar",
+  "spawn.inbox.approveAll": "Aprobar todas ({count})",
+  "spawn.inbox.rejectAll": "Rechazar todas",
+  "spawn.inbox.moreGroups": "+{count} grupo(s) más de solicitudes",
+  "spawn.inbox.errRespond": "No se pudo procesar la solicitud de trabajador",
+
+  "settings.orchestration.title": "Orquestación de agentes",
+  "settings.orchestration.autoApprove": "Permitir que los agentes creen trabajadores sin preguntar",
+  "settings.orchestration.autoApproveHint": "Apagado por defecto. Si lo activas, los agentes podrán crear trabajadores en worktrees al instante sin mostrar la tarjeta de aprobación.",
+  "settings.orchestration.maxSpawned": "Máximo de trabajadores vivos creados por agentes",
+
   // == Lane K keys (connectors) go below ==
   "palette.action.connectors": "Conectores",
   "palette.action.connectors.sub": "GitHub, Linear, Notion… conecta una vez para todos los agentes",

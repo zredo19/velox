@@ -4,7 +4,7 @@
 use crate::mcp::builtin::BuiltinMcp;
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageStatus, PeerStatus, SendLocalMessageRequest,
-    SendTaskRequest, SessionTarget, TeamApi, TeamSnapshot,
+    SendTaskRequest, SessionTarget, SpawnRequestState, SpawnSessionRequest, TeamApi, TeamSnapshot,
 };
 use crate::team::graph::{LeaderSource, SessionGraphNode, SessionGraphSnapshot};
 use crate::team::protocol::{RemoteSessionInfo, TaskState, MAX_READ_LINES, MAX_TASK_TEXT_BYTES};
@@ -104,6 +104,9 @@ impl TeamMcp {
             "session_send" => self.tool_session_send(&args, caller_session_id).await,
             "session_graph" => self.tool_session_graph(),
             "session_set_leader" => self.tool_session_set_leader(&args, caller_session_id),
+            // == Lane I ==
+            "session_spawn" => self.tool_session_spawn(&args, caller_session_id).await,
+            "session_spawn_result" => self.tool_session_spawn_result(&args),
             "team_list" => self.tool_list(),
             "team_send_task" => self.tool_send_task(&args, caller_session_id).await,
             "team_task_status" => self.tool_task_status(&args),
@@ -139,15 +142,20 @@ impl TeamMcp {
                 let is_self = caller_session_id
                     .is_some_and(|cid| cid.eq_ignore_ascii_case(&s.info.id));
                 let tag = if is_self { Some("current session") } else { None };
-                let leader_note = node_by_id
+                let mut extras: Vec<String> = Vec::new();
+                if let Some(ref branch) = s.branch {
+                    extras.push(format!("branch={branch}"));
+                }
+                if let Some(lid) = node_by_id
                     .get(s.info.id.as_str())
                     .and_then(|n| n.leader_id.as_deref())
-                    .map(|lid| {
-                        let ltitle = session_display_title(&titles, lid);
-                        let lshort = short_id(lid);
-                        format!("leader=\"{ltitle}\" ({lshort})")
-                    });
-                write_session_line_with_extra(&mut out, tag, &s.info, leader_note.as_deref());
+                {
+                    let ltitle = session_display_title(&titles, lid);
+                    let lshort = short_id(lid);
+                    extras.push(format!("leader=\"{ltitle}\" ({lshort})"));
+                }
+                let extra_str = (!extras.is_empty()).then(|| extras.join(", "));
+                write_session_line_with_extra(&mut out, tag, &s.info, extra_str.as_deref());
             }
         }
 
@@ -161,12 +169,14 @@ impl TeamMcp {
                 let leader_source = node.and_then(|n| n.leader_source);
                 json!({
                     "id": s.info.id,
+                    "sessionId": s.info.id,
                     "shortId": short_id(&s.info.id),
                     "title": s.info.title,
                     "agentKind": s.info.agent_kind,
                     "activeAgent": s.info.active_agent,
                     "status": s.info.status,
                     "folder": s.info.folder,
+                    "branch": s.branch,
                     "shared": s.shared,
                     "summary": s.info.summary,
                     "lastActiveAt": s.info.last_active_at,
@@ -415,6 +425,149 @@ impl TeamMcp {
             }
             Err(err) => tool_error(format!("Failed to send message: {err}")),
         }
+    }
+
+    // == Lane I ==
+    async fn tool_session_spawn(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        caller_session_id: Option<&str>,
+    ) -> Value {
+        let task = match args.get("task").and_then(Value::as_str) {
+            Some(t) if !t.trim().is_empty() => t.to_string(),
+            Some(_) => return tool_error("task must not be empty or whitespace-only"),
+            None => return tool_error("Missing required string argument: task"),
+        };
+        if task.len() > MAX_TASK_TEXT_BYTES {
+            return tool_error(format!(
+                "task is {} bytes, which exceeds the maximum of {MAX_TASK_TEXT_BYTES} bytes",
+                task.len()
+            ));
+        }
+        let preset = match optional_string_arg(args, "preset") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let branch = match optional_string_arg(args, "branch") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let base_branch = match optional_string_arg(args, "baseBranch") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let title = match optional_string_arg(args, "title") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let from_session = match optional_string_arg(args, "from_session") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+
+        let req = SpawnSessionRequest {
+            task,
+            preset,
+            branch,
+            base_branch,
+            title,
+            from_session_id: caller_session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            from_session_query: from_session,
+        };
+
+        match self.api.spawn_session(req).await {
+            Ok(res) => {
+                let text = if res.status == "pending" {
+                    format!(
+                        "Spawn request queued (requestId={}, status=pending, branch={}). Waiting for the user to approve in Velox; poll session_spawn_result with this requestId.",
+                        res.request_id, res.branch
+                    )
+                } else {
+                    format!(
+                        "Spawned worker \"{}\" (requestId={}, sessionId={}, branch={}, status={}) at {}.",
+                        res.title,
+                        res.request_id,
+                        res.session_id.as_deref().unwrap_or(""),
+                        res.branch,
+                        res.status,
+                        res.worktree_path.as_deref().unwrap_or("")
+                    )
+                };
+                let structured = serde_json::to_value(&res).unwrap_or(Value::Null);
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": structured,
+                    "isError": false
+                })
+            }
+            Err(err) => tool_error(format!("Failed to spawn worker session: {err}")),
+        }
+    }
+
+    fn tool_session_spawn_result(&self, args: &serde_json::Map<String, Value>) -> Value {
+        let request_id = match args
+            .get("requestId")
+            .or_else(|| args.get("request_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(v) => v.to_string(),
+            None => return tool_error("Missing required string argument: requestId"),
+        };
+
+        let Some(ticket) = self.api.spawn_request_status(&request_id) else {
+            return tool_error(format!("Unknown spawn requestId: {request_id}"));
+        };
+
+        let status_label = match ticket.state {
+            SpawnRequestState::Pending => "pending",
+            SpawnRequestState::Approved => "approved",
+            SpawnRequestState::Rejected => "rejected",
+            SpawnRequestState::Expired => "expired",
+        };
+
+        let text = match ticket.state {
+            SpawnRequestState::Pending => format!(
+                "Spawn request {} (branch={}) is still pending human approval in Velox.",
+                ticket.request_id, ticket.branch
+            ),
+            SpawnRequestState::Approved => format!(
+                "Spawn request {} approved: sessionId={}, title=\"{}\", branch={}.",
+                ticket.request_id,
+                ticket.session_id.as_deref().unwrap_or(""),
+                ticket.title,
+                ticket.branch
+            ),
+            SpawnRequestState::Rejected => format!(
+                "Spawn request {} was rejected by the user.",
+                ticket.request_id
+            ),
+            SpawnRequestState::Expired => format!(
+                "Spawn request {} expired after 30 minutes without approval.",
+                ticket.request_id
+            ),
+        };
+
+        let structured = json!({
+            "requestId": ticket.request_id,
+            "status": status_label,
+            "state": ticket.state,
+            "sessionId": ticket.session_id,
+            "title": ticket.title,
+            "branch": ticket.branch,
+            "worktreePath": ticket.worktree_path,
+            "message": ticket.message,
+        });
+
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": structured,
+            "isError": false
+        })
     }
 
     fn tool_list(&self) -> Value {
@@ -1219,6 +1372,54 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["session"]
             }
+        },
+        {
+            "name": "session_spawn",
+            "description": "Request spawning a new worker agent session in a dedicated git worktree of your repository with you pinned as its leader. By default requires human approval in Velox and returns { status: \"pending\", requestId } immediately; poll session_spawn_result to check approval.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "Task instructions to deliver to the new worker agent once approved and ready (non-empty, max 16384 bytes)."
+                    },
+                    "preset": {
+                        "type": "string",
+                        "description": "Optional agent preset ID or kind (claude, agy, codex, opencode, shell). Defaults to the calling session's agent."
+                    },
+                    "branch": {
+                        "type": "string",
+                        "description": "Optional git branch name for the new worktree. Defaults to velox/<slug>."
+                    },
+                    "baseBranch": {
+                        "type": "string",
+                        "description": "Optional base git branch to create the worktree from. Defaults to the repository's current branch."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional tab title for the spawned worker session."
+                    },
+                    "from_session": {
+                        "type": "string",
+                        "description": "Optional fallback caller session ID or title when X-Velox-Session header is absent."
+                    }
+                },
+                "required": ["task"]
+            }
+        },
+        {
+            "name": "session_spawn_result",
+            "description": "Check the approval status of a worker spawn request returned by session_spawn: pending, approved (with sessionId), rejected, or expired (after 30 minutes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "requestId": {
+                        "type": "string",
+                        "description": "The requestId returned by session_spawn."
+                    }
+                },
+                "required": ["requestId"]
+            }
         }
     ])
 }
@@ -1229,7 +1430,10 @@ mod tests {
     use crate::domain::agent::AgentKind;
     use crate::domain::error::VeloxError;
     use crate::domain::session::SessionStatus;
-    use crate::team::api::{LocalMessageReceipt, LocalSessionInfo, TaskDirection, TaskTicket};
+    use crate::team::api::{
+        LocalMessageReceipt, LocalSessionInfo, SpawnRequestState, SpawnRequestTicket,
+        SpawnSessionRequest, SpawnSessionResult, TaskDirection, TaskTicket,
+    };
     use crate::team::graph::{GraphMessageStatus, SessionGraphStore};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -1241,6 +1445,8 @@ mod tests {
         tickets: Mutex<HashMap<String, TaskTicket>>,
         sent_requests: Mutex<Vec<SendTaskRequest>>,
         sent_local: Mutex<Vec<SendLocalMessageRequest>>,
+        spawn_requests: Mutex<Vec<SpawnSessionRequest>>,
+        spawn_tickets: Mutex<HashMap<String, SpawnRequestTicket>>,
         read_replies: Mutex<HashMap<ReadReplyKey, String>>,
         graph: SessionGraphStore,
     }
@@ -1362,10 +1568,12 @@ mod tests {
                         LocalSessionInfo {
                             info: local_a,
                             shared: true,
+                            branch: Some("velox/api".into()),
                         },
                         LocalSessionInfo {
                             info: local_b,
                             shared: false,
+                            branch: None,
                         },
                     ],
                     watchers: vec!["Benjamin".into()],
@@ -1374,6 +1582,8 @@ mod tests {
                 tickets: Mutex::new(tickets),
                 sent_requests: Mutex::new(Vec::new()),
                 sent_local: Mutex::new(Vec::new()),
+                spawn_requests: Mutex::new(Vec::new()),
+                spawn_tickets: Mutex::new(HashMap::new()),
                 read_replies: Mutex::new(read_replies),
                 graph: SessionGraphStore::in_memory(),
             }
@@ -1490,6 +1700,59 @@ mod tests {
         ) -> crate::domain::error::VeloxResult<SessionGraphSnapshot> {
             Ok(self.graph.reset_leader(session_id, &self.local_ids()))
         }
+
+        fn spawn_session(
+            &self,
+            req: SpawnSessionRequest,
+        ) -> BoxFuture<'_, crate::domain::error::VeloxResult<SpawnSessionResult>> {
+            let branch = req
+                .branch
+                .clone()
+                .unwrap_or_else(|| "velox/mock-task".to_string());
+            let title = req.title.clone().unwrap_or_else(|| "mock-task".to_string());
+            let request_id = "spawn-req-1".to_string();
+            let ticket = SpawnRequestTicket {
+                request_id: request_id.clone(),
+                state: SpawnRequestState::Pending,
+                from_session_id: req
+                    .from_session_id
+                    .clone()
+                    .unwrap_or_else(|| "local-1111-aaaa".to_string()),
+                from_session_title: "API Server".to_string(),
+                requester_leader_title: None,
+                preset_id: req.preset.clone().unwrap_or_else(|| "claude".to_string()),
+                preset_label: "Claude Code".to_string(),
+                repo_root: r"C:\tmp\repo".to_string(),
+                branch: branch.clone(),
+                base_branch: req.base_branch.clone().unwrap_or_else(|| "main".to_string()),
+                title: title.clone(),
+                task: req.task.clone(),
+                session_id: None,
+                worktree_path: None,
+                message: None,
+                created_at: "2026-12-11T00:00:00Z".to_string(),
+                updated_at: "2026-12-11T00:00:00Z".to_string(),
+            };
+            self.spawn_requests.lock().unwrap().push(req);
+            self.spawn_tickets
+                .lock()
+                .unwrap()
+                .insert(request_id.clone(), ticket);
+            Box::pin(async move {
+                Ok(SpawnSessionResult {
+                    request_id,
+                    status: "pending".to_string(),
+                    session_id: None,
+                    title,
+                    branch,
+                    worktree_path: None,
+                })
+            })
+        }
+
+        fn spawn_request_status(&self, request_id: &str) -> Option<SpawnRequestTicket> {
+            self.spawn_tickets.lock().unwrap().get(request_id).cloned()
+        }
     }
 
     fn make_mcp() -> (TeamMcp, Arc<FakeTeam>) {
@@ -1557,7 +1820,7 @@ mod tests {
             .await
             .expect("tools/list");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 10);
 
         let names: Vec<&str> = tools
             .iter()
@@ -1573,7 +1836,9 @@ mod tests {
                 "session_list",
                 "session_send",
                 "session_graph",
-                "session_set_leader"
+                "session_set_leader",
+                "session_spawn",
+                "session_spawn_result"
             ]
         );
         for tool in tools {
@@ -2097,6 +2362,131 @@ mod tests {
         assert_eq!(
             reset_auto["result"]["structuredContent"]["nodes"][1]["leaderSource"],
             "inferred"
+        );
+    }
+
+    // == Lane I ==
+    #[tokio::test]
+    async fn session_list_exposes_session_id_and_branch_and_session_spawn_validates_and_returns_fields() {
+        let (mcp, fake) = make_mcp();
+
+        let list_resp = mcp
+            .handle_jsonrpc_with_session(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 50,
+                    "method": "tools/call",
+                    "params": { "name": "session_list", "arguments": {} }
+                }),
+                Some("local-1111-aaaa".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp["result"]["isError"], false);
+        let first = &list_resp["result"]["structuredContent"]["sessions"][0];
+        assert_eq!(first["sessionId"], "local-1111-aaaa");
+        assert_eq!(first["branch"], "velox/api");
+        assert!(list_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("branch=velox/api"));
+
+        // Oversized task rejected (> 16 KB)
+        let too_big = "x".repeat(MAX_TASK_TEXT_BYTES + 1);
+        let err_resp = mcp
+            .handle_jsonrpc_with_session(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 51,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "session_spawn",
+                        "arguments": { "task": too_big }
+                    }
+                }),
+                Some("local-1111-aaaa".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(err_resp["result"]["isError"], true);
+
+        // Valid spawn passes X-Velox-Session and returns pending + requestId immediately.
+        let ok_resp = mcp
+            .handle_jsonrpc_with_session(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 52,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "session_spawn",
+                        "arguments": {
+                            "task": "Add unit tests",
+                            "preset": "claude",
+                            "branch": "velox/tests",
+                            "baseBranch": "main",
+                            "title": "Tests"
+                        }
+                    }
+                }),
+                Some("local-1111-aaaa".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp["result"]["isError"], false);
+        let sc = &ok_resp["result"]["structuredContent"];
+        assert_eq!(sc["requestId"], "spawn-req-1");
+        assert_eq!(sc["status"], "pending");
+        assert_eq!(sc["title"], "Tests");
+        assert_eq!(sc["branch"], "velox/tests");
+        assert!(sc.get("sessionId").is_none() || sc["sessionId"].is_null());
+
+        {
+            let recorded = fake.spawn_requests.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].from_session_id.as_deref(), Some("local-1111-aaaa"));
+            assert_eq!(recorded[0].preset.as_deref(), Some("claude"));
+            assert_eq!(recorded[0].base_branch.as_deref(), Some("main"));
+        }
+
+        // Poll session_spawn_result -> pending, then simulate approval -> approved with sessionId.
+        let poll_pending = mcp
+            .handle_jsonrpc(json!({
+                "jsonrpc": "2.0",
+                "id": 53,
+                "method": "tools/call",
+                "params": {
+                    "name": "session_spawn_result",
+                    "arguments": { "requestId": "spawn-req-1" }
+                }
+            }))
+            .await
+            .unwrap();
+        assert_eq!(poll_pending["result"]["isError"], false);
+        assert_eq!(poll_pending["result"]["structuredContent"]["status"], "pending");
+
+        {
+            let mut tickets = fake.spawn_tickets.lock().unwrap();
+            let t = tickets.get_mut("spawn-req-1").unwrap();
+            t.state = SpawnRequestState::Approved;
+            t.session_id = Some("worker-9999".to_string());
+        }
+        let poll_approved = mcp
+            .handle_jsonrpc(json!({
+                "jsonrpc": "2.0",
+                "id": 54,
+                "method": "tools/call",
+                "params": {
+                    "name": "session_spawn_result",
+                    "arguments": { "requestId": "spawn-req-1" }
+                }
+            }))
+            .await
+            .unwrap();
+        assert_eq!(poll_approved["result"]["isError"], false);
+        assert_eq!(poll_approved["result"]["structuredContent"]["status"], "approved");
+        assert_eq!(
+            poll_approved["result"]["structuredContent"]["sessionId"],
+            "worker-9999"
         );
     }
 }

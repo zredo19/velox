@@ -139,6 +139,9 @@ pub fn run() {
             commands::git::git_merge_into_base,
             commands::git::git_pr_info,
             commands::git::git_create_pr,
+            commands::git::list_spawn_requests,
+            commands::git::respond_spawn_request,
+            commands::git::respond_spawn_requests_batch,
             // == Lane K ==
             commands::connectors::list_connectors,
             commands::connectors::enable_connector,

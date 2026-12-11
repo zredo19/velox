@@ -37,6 +37,8 @@ import {
   TeamSettingsSection,
   validateTeamConfig,
 } from "./team/TeamSettingsSection";
+// == Lane I ==
+import { OrchestrationSettingsSection } from "./changes/OrchestrationSettingsSection";
 
 export type SettingsSectionId =
   | "general"
@@ -756,6 +758,12 @@ export function SettingsModal({
                     ))}
                   </div>
                 </div>
+
+                {/* == Lane I2: Agent orchestration == */}
+                <OrchestrationSettingsSection
+                  value={draft.orchestration}
+                  onChange={(orchestration) => updateImmediate({ orchestration })}
+                />
               </div>
             )}
 

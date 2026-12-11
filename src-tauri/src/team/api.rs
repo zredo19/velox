@@ -42,6 +42,10 @@ pub struct LocalSessionInfo {
     #[serde(flatten)]
     pub info: RemoteSessionInfo,
     pub shared: bool,
+    // == Lane I ==
+    /// Git branch when this session runs in a Velox-managed worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// Everything the UI and the MCP tools need to know about Velox Online, in one value.
@@ -126,6 +130,8 @@ pub const EVT_TEAM_PTY_RESIZE: &str = "team-pty-resize"; // TeamPtyResizeEvent
 pub const EVT_TEAM_SESSION_GONE: &str = "team-session-gone"; // TeamSessionGoneEvent
 pub const EVT_TEAM_LOCAL_MESSAGE: &str = "team-local-message"; // LocalMessageEvent
 pub const EVT_SESSION_GRAPH_UPDATED: &str = "session-graph-updated"; // SessionGraphSnapshot
+// == Lane I ==
+pub const EVT_SPAWN_REQUESTS_UPDATED: &str = "orchestration-spawns-updated"; // Vec<SpawnRequestTicket>
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -174,6 +180,72 @@ pub struct LocalMessageReceipt {
     pub status: LocalMessageStatus,
     pub woke_up: bool,
     pub detail: Option<String>,
+}
+
+// == Lane I ==
+/// Request to spawn a new worker session in an isolated git worktree with an initial task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnSessionRequest {
+    pub task: String,
+    pub preset: Option<String>,
+    pub branch: Option<String>,
+    pub base_branch: Option<String>,
+    pub title: Option<String>,
+    pub from_session_id: Option<String>,
+    pub from_session_query: Option<String>,
+}
+
+/// Result returned by `session_spawn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnSessionResult {
+    pub request_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub title: String,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+}
+
+/// Lifecycle state of an agent-initiated worker spawn request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpawnRequestState {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+}
+
+/// Tracked worker spawn request (shown in Velox approval UI and queried via `session_spawn_result`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnRequestTicket {
+    pub request_id: String,
+    pub state: SpawnRequestState,
+    pub from_session_id: String,
+    pub from_session_title: String,
+    /// Present when the requesting session is itself a worker spawned by another session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester_leader_title: Option<String>,
+    pub preset_id: String,
+    pub preset_label: String,
+    pub repo_root: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub title: String,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 /// Resolves a session by query: exact ID -> exact title -> unique ID/title prefix (case-insensitive).
@@ -357,5 +429,42 @@ pub trait TeamApi: Send + Sync {
             .into_iter()
             .map(|s| (s.info.id, s.info.title))
             .collect()
+    }
+
+    // == Lane I ==
+    /// Queues a worker spawn request for human approval (default) or spawns immediately when
+    /// `[orchestration] autoApproveSpawn` is enabled.
+    fn spawn_session(
+        &self,
+        _req: SpawnSessionRequest,
+    ) -> BoxFuture<'_, VeloxResult<SpawnSessionResult>> {
+        Box::pin(async {
+            Err(crate::domain::error::VeloxError::InvalidInput(
+                "Session spawning is not supported by this backend".to_string(),
+            ))
+        })
+    }
+
+    /// Returns the current status of a spawn request by `requestId`.
+    fn spawn_request_status(&self, _request_id: &str) -> Option<SpawnRequestTicket> {
+        None
+    }
+
+    /// Lists recent spawn requests (newest first).
+    fn list_spawn_requests(&self) -> Vec<SpawnRequestTicket> {
+        Vec::new()
+    }
+
+    /// Approves (creating the worktree + worker session now) or rejects a pending spawn request.
+    fn respond_spawn_request(
+        &self,
+        _request_id: &str,
+        _accept: bool,
+    ) -> BoxFuture<'_, VeloxResult<SpawnRequestTicket>> {
+        Box::pin(async {
+            Err(crate::domain::error::VeloxError::InvalidInput(
+                "Session spawning is not supported by this backend".to_string(),
+            ))
+        })
     }
 }

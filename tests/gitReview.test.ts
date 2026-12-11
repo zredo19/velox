@@ -11,7 +11,8 @@ import {
 } from "../src/lib/gitReview.ts";
 import { groupSessionsByWorkspace } from "../src/lib/workspaces.ts";
 import { isVeloxGlobalShortcut } from "../src/lib/shortcuts.ts";
-import type { SessionRecord, WorkspaceConfig } from "../src/types/ipc.ts";
+import { groupPendingSpawnRequests, truncateTaskPreview } from "../src/lib/spawnInbox.ts";
+import type { SessionRecord, SpawnRequestTicket, WorkspaceConfig } from "../src/types/ipc.ts";
 
 test("slugifyBranchSegment normalizes accents, punctuation, velox prefix, and length", () => {
   assert.equal(slugifyBranchSegment("Arreglar Login!"), "arreglar-login");
@@ -156,4 +157,48 @@ test("Ctrl+Shift+D is treated as a Velox global shortcut while plain Ctrl+D stay
     } as KeyboardEvent),
     false,
   );
+});
+
+test("groupPendingSpawnRequests groups same-leader pending requests and ignores resolved ones", () => {
+  const mk = (
+    requestId: string,
+    fromSessionId: string,
+    fromSessionTitle: string,
+    state: SpawnRequestTicket["state"],
+    requesterLeaderTitle?: string,
+  ): SpawnRequestTicket => ({
+    requestId,
+    state,
+    fromSessionId,
+    fromSessionTitle,
+    requesterLeaderTitle,
+    presetId: "claude-default",
+    presetLabel: "Claude Code",
+    repoRoot: "C:\\Projects\\velox",
+    branch: `velox/${requestId}`,
+    baseBranch: "main",
+    title: requestId,
+    task: `Task for ${requestId}`,
+    createdAt: "2026-12-11T00:00:00Z",
+    updatedAt: "2026-12-11T00:00:00Z",
+  });
+
+  const groups = groupPendingSpawnRequests([
+    mk("r1", "lead-1", "srdip", "pending"),
+    mk("r2", "lead-1", "srdip", "approved"),
+    mk("r3", "worker-1", "fix-auth", "pending", "srdip"),
+    mk("r4", "lead-1", "srdip", "pending"),
+    mk("r5", "lead-2", "other", "rejected"),
+  ]);
+
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].leaderSessionId, "lead-1");
+  assert.deepEqual(
+    groups[0].requests.map((r) => r.requestId),
+    ["r1", "r4"],
+  );
+  assert.equal(groups[1].leaderSessionId, "worker-1");
+  assert.equal(groups[1].requesterLeaderTitle, "srdip");
+  assert.equal(truncateTaskPreview("  fix\n  the   login  ", 12), "fix the log…");
+  assert.equal(truncateTaskPreview("short", 12), "short");
 });

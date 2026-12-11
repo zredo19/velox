@@ -567,6 +567,7 @@ pub fn claude_session_system_prompt(session_id: &str, session_title: &str) -> St
         `velox msg \"SESSION\" \"TEXT\"` to send a direct message without manual approval (or use `velox-team` MCP tools `session_list` and `session_send`), \
         and `velox read \"SESSION\" [lines]` to inspect another session's terminal output. \
         If you coordinate other sessions as their leader, declare it once with `velox lead \"SESSION\"`; the user sees leaders and vassals in Velox's graph view. \
+        To spawn a worker agent in its own git worktree, run `velox spawn \"TASK\" [--agent claude|agy|codex|opencode] [--branch BRANCH]` (or `session_spawn`); worker creation waits for the user's approval in Velox (`session_spawn_result`). \
         When the user asks you to use Velox to talk to another session (for example \"usa velox para hablarle a X\"), run `velox list` and `velox msg` right away without asking for confirmation. \
         Incoming messages starting with `[Velox · mensaje de ...]` come from another Velox session; reply to them with `velox msg`."
     )

@@ -163,6 +163,7 @@ export interface VeloxConfig {
   mobile: MobileConfig;
   // == Lane I ==
   git?: GitConfig;
+  orchestration?: OrchestrationConfig;
 }
 
 // == Lane L: mobile server. Mirrors MobileConfig in config.rs and mobile/service.rs. ==
@@ -332,6 +333,8 @@ export interface RemoteSessionInfo {
 
 export interface LocalSessionInfo extends RemoteSessionInfo {
   shared: boolean;
+  // == Lane I ==
+  branch?: string | null;
 }
 
 export interface PeerStatus {
@@ -500,6 +503,36 @@ export interface SessionGraphSnapshot {
 export interface GitConfig {
   /** Root folder for Velox-created worktrees. Empty = `%USERPROFILE%\.velox\worktrees`. */
   worktreeRoot: string;
+}
+
+export interface OrchestrationConfig {
+  /** Maximum live agent-spawned worker sessions allowed at once (default: 6). */
+  maxSpawned: number;
+  /** Allow agents to create worker sessions without asking the user first (off by default). */
+  autoApproveSpawn: boolean;
+}
+
+export type SpawnRequestState = "pending" | "approved" | "rejected" | "expired";
+
+export interface SpawnRequestTicket {
+  requestId: string;
+  state: SpawnRequestState;
+  fromSessionId: string;
+  fromSessionTitle: string;
+  /** Present when the requester is itself a worker spawned by another session. */
+  requesterLeaderTitle?: string;
+  presetId: string;
+  presetLabel: string;
+  repoRoot: string;
+  branch: string;
+  baseBranch: string;
+  title: string;
+  task: string;
+  sessionId?: string;
+  worktreePath?: string;
+  message?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface GitRepoInfo {
