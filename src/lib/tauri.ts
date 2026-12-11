@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
+  DetectedMcpServer,
   LocalMessageEvent,
   McpGatewaySnapshot,
   PtyOutputEvent,
-  ScrollbackSnapshot,
   SessionRecord,
   SessionSpawnFailedEvent,
   SessionUpdatedEvent,
@@ -43,8 +44,12 @@ function isTauriRuntime(): boolean {
 /* ---- Multiplexed PTY output dispatcher --------------------------------------------------
  * Instead of attaching one global Tauri `pty-output` listener per open TerminalPane (O(N)
  * fan-out on every chunk), share a single IPC listener and route in O(1) by sessionId.
+ *
+ * Live output stays a base64 JSON event on purpose: on WebView2, a binary Tauri Channel sends
+ * every message of 1 KiB or more through its own fetch round trip, which measured 1.5-10x
+ * slower than this event for the 1-32 KiB chunks agents usually emit (see REPORTE-C.md).
  */
-type PtyListener = (ev: PtyOutputEvent) => void;
+type PtyListener = (chunk: PtyChunk) => void;
 const ptySubscribers = new Map<string, Set<PtyListener>>();
 let sharedPtyUnlisten: UnlistenFn | null = null;
 let sharedPtyInitPromise: Promise<void> | null = null;
@@ -55,7 +60,12 @@ async function ensureSharedPtyListener(): Promise<void> {
     sharedPtyInitPromise = listen<PtyOutputEvent>("pty-output", (e) => {
       const listeners = ptySubscribers.get(e.payload.sessionId);
       if (!listeners) return;
-      for (const cb of listeners) cb(e.payload);
+      const chunk: PtyChunk = {
+        generation: e.payload.generation,
+        endOffset: e.payload.endOffset,
+        data: decodeBase64ToBytes(e.payload.dataB64),
+      };
+      for (const cb of listeners) cb(chunk);
     })
       .then((unlisten) => {
         if (ptySubscribers.size === 0) {
@@ -159,6 +169,7 @@ function createDevMockApi() {
     fontSize: 13,
     animatedBackgrounds: true,
     completionSound: true,
+    notifications: true,
     recentDirs: [
       "C:\\Users\\dev\\Projects\\velox",
       "C:\\Users\\dev\\Projects\\api-gateway",
@@ -321,6 +332,65 @@ function createDevMockApi() {
     ],
   };
 
+  // Stdio MCP servers as the agent configs declare them (see SharedStdioSection).
+  let stdioServers: DetectedMcpServer[] = [
+    {
+      name: "winhands",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "C:\\Users\\dev\\scoop\\persist\\uv\\tools\\winhands\\Scripts\\python.exe",
+      args: ["-m", "winhands"],
+      state: "local",
+      backend: null,
+      runningInstances: 3,
+      memoryMb: 1257,
+    },
+    {
+      name: "winhands",
+      configPath: "C:\\Users\\dev\\.claude-trabajo\\.claude.json",
+      profile: "trabajo",
+      command: "C:\\Users\\dev\\scoop\\persist\\uv\\tools\\winhands\\Scripts\\python.exe",
+      args: ["-m", "winhands"],
+      state: "local",
+      backend: null,
+      runningInstances: 3,
+      memoryMb: 1257,
+    },
+    {
+      name: "github",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      state: "local",
+      backend: null,
+      runningInstances: 1,
+      memoryMb: 110,
+    },
+    {
+      name: "sqlite",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "uvx",
+      args: ["mcp-server-sqlite", "--db-path", "C:\\data\\dev.db"],
+      state: "local",
+      backend: null,
+      runningInstances: 0,
+      memoryMb: 0,
+    },
+    {
+      name: "playwright",
+      configPath: "C:\\Users\\dev\\.claude.json",
+      profile: null,
+      command: "npx",
+      args: ["@playwright/mcp@latest"],
+      state: "shared",
+      backend: "playwright",
+      runningInstances: 0,
+      memoryMb: 0,
+    },
+  ];
+
   const ptyStreams = new Map<string, { gen: number; offset: number }>();
 
   const makeBanner = (s: SessionRecord) => {
@@ -334,7 +404,11 @@ function createDevMockApi() {
             : s.agentKind === "opencode"
               ? "\x1b[38;2;196;181;253m"
               : "\x1b[38;2;148;163;184m";
+    // Claude Code reports its task as the window title ("✳ <summary>"); mimic it so the
+    // sidebar / title bar task labels show up in the browser preview.
+    const osc = s.agentKind === "claude" ? "\x1b]0;✳ Polish the title bar and sidebar\x07" : "";
     return (
+      osc +
       `${color}╭───────────────────────────────────────────────────────────╮\r\n` +
       `│  Velox Preview · ${s.title.padEnd(20)} (${s.agentKind})`.padEnd(60) +
       `│\r\n` +
@@ -442,25 +516,16 @@ function createDevMockApi() {
       ptyStreams.set(sessionId, state);
       const listeners = ptySubscribers.get(sessionId);
       if (listeners) {
-        const ev: PtyOutputEvent = {
-          sessionId,
-          dataB64: encodeBytesToBase64(bytes),
-          generation: state.gen,
-          endOffset: state.offset,
-        };
-        for (const cb of listeners) cb(ev);
+        const chunk: PtyChunk = { generation: state.gen, endOffset: state.offset, data: bytes };
+        for (const cb of listeners) cb(chunk);
       }
     },
     resizePty: async () => {},
-    getScrollback: async (sessionId: string): Promise<ScrollbackSnapshot> => {
+    getScrollback: async (sessionId: string): Promise<PtyChunk> => {
       const session = sessions.find((s) => s.id === sessionId);
       const bytes = encoder.encode(session ? makeBanner(session) : "");
       ptyStreams.set(sessionId, { gen: 1, offset: bytes.length });
-      return {
-        dataB64: encodeBytesToBase64(bytes),
-        generation: 1,
-        endOffset: bytes.length,
-      };
+      return { generation: 1, endOffset: bytes.length, data: bytes };
     },
     pasteImage: async () => "[image-pasted.png]",
     pasteFiles: async (_sessionId: string, paths: string[]) => paths.join(" "),
@@ -493,6 +558,48 @@ function createDevMockApi() {
         })),
       };
       return mcp;
+    },
+    listStdioMcpServers: async () => {
+      await new Promise((r) => setTimeout(r, 250));
+      return stdioServers.map((s) => ({ ...s }));
+    },
+    shareStdioMcpServer: async (configPath: string, name: string) => {
+      await new Promise((r) => setTimeout(r, 400));
+      stdioServers = stdioServers.map((s) =>
+        s.configPath === configPath && s.name === name
+          ? { ...s, state: "shared", backend: name, runningInstances: 0, memoryMb: 0 }
+          : s,
+      );
+      if (!mcp.backends.some((b) => b.name === name)) {
+        mcp = {
+          ...mcp,
+          totalBackends: mcp.totalBackends + 1,
+          backends: [
+            ...mcp.backends,
+            {
+              name,
+              running: false,
+              pid: null,
+              memoryMb: 0,
+              idleMs: 120000,
+              remainingIdleMs: null,
+              inFlight: 0,
+              cachedMethods: 0,
+              lastUsedAt: null,
+            },
+          ],
+        };
+      }
+      return stdioServers.map((s) => ({ ...s }));
+    },
+    restoreStdioMcpServer: async (configPath: string, name: string) => {
+      await new Promise((r) => setTimeout(r, 400));
+      stdioServers = stdioServers.map((s) =>
+        s.configPath === configPath && s.name === name
+          ? { ...s, state: "local", backend: null, runningInstances: 0, memoryMb: 0 }
+          : s,
+      );
+      return stdioServers.map((s) => ({ ...s }));
     },
     getTelemetry: async () => getTelemetry(),
     getConfig: async () => ({ ...config }),
@@ -695,8 +802,9 @@ const tauriApi = {
     invoke<void>("write_pty", { sessionId, data }),
   resizePty: (sessionId: string, cols: number, rows: number) =>
     invoke<void>("resize_pty", { sessionId, cols, rows }),
-  getScrollback: (sessionId: string) =>
-    invoke<ScrollbackSnapshot>("get_scrollback", { sessionId }),
+  /** Scrollback snapshot, sent by the backend as one raw binary frame (see ptyFrame.ts). */
+  getScrollback: async (sessionId: string): Promise<PtyChunk> =>
+    decodePtyFrame(await invoke<ArrayBuffer>("get_scrollback", { sessionId })),
 
   // Paste & drop: both resolve to the text that should be pasted into the terminal
   pasteImage: (sessionId: string, extension: string, dataB64: string) =>
@@ -717,6 +825,14 @@ const tauriApi = {
   sleepMcpBackend: (name: string) =>
     invoke<McpGatewaySnapshot>("sleep_mcp_backend", { name }),
   sleepAllMcps: () => invoke<McpGatewaySnapshot>("sleep_all_mcps"),
+  /** Stdio MCP servers in the Claude Code configs, with an estimate of their RAM. */
+  listStdioMcpServers: () => invoke<DetectedMcpServer[]>("list_stdio_mcp_servers"),
+  /** Rewrites the agent config entry to the gateway (backup first); returns the fresh list. */
+  shareStdioMcpServer: (configPath: string, name: string) =>
+    invoke<DetectedMcpServer[]>("share_stdio_mcp_server", { configPath, name }),
+  /** Puts the original agent config entry back; returns the fresh list. */
+  restoreStdioMcpServer: (configPath: string, name: string) =>
+    invoke<DetectedMcpServer[]>("restore_stdio_mcp_server", { configPath, name }),
 
   // Telemetry & config
   getTelemetry: () => invoke<SystemTelemetry>("get_telemetry"),

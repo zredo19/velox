@@ -1,4 +1,5 @@
 import type { SessionStatus, TaskState } from "../../types/ipc";
+import { t } from "../../i18n";
 
 export function getTaskStateBadge(state: TaskState): {
   label: string;
@@ -7,32 +8,32 @@ export function getTaskStateBadge(state: TaskState): {
   switch (state) {
     case "pending":
       return {
-        label: "Pending",
+        label: t("tasks.state.pending"),
         className: "bg-amber-500/15 text-[var(--velox-warning-text)] border-amber-500/28",
       };
     case "accepted":
       return {
-        label: "Accepted",
+        label: t("tasks.state.accepted"),
         className: "bg-sky-500/15 text-[var(--velox-info-text)] border-sky-500/28",
       };
     case "delivered":
       return {
-        label: "Delivered",
+        label: t("tasks.state.delivered"),
         className: "bg-emerald-500/15 text-[var(--velox-success-text)] border-emerald-500/28",
       };
     case "rejected":
       return {
-        label: "Rejected",
+        label: t("tasks.state.rejected"),
         className: "bg-rose-500/15 text-[var(--velox-danger-text)] border-rose-500/28",
       };
     case "failed":
       return {
-        label: "Failed",
+        label: t("tasks.state.failed"),
         className: "bg-rose-500/15 text-[var(--velox-danger-text)] border-rose-500/28",
       };
     case "expired":
       return {
-        label: "Expired",
+        label: t("tasks.state.expired"),
         className: "bg-slate-500/15 text-[var(--velox-ink-secondary)] border-slate-500/28",
       };
   }

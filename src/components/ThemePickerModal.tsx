@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { Check, Moon, Palette, Sparkles, Sun, X } from "lucide-react";
 import { THEME_OPTIONS } from "../themes/registry";
+import { SCENE_INTENSITY_OPTIONS, type SceneIntensity } from "../themes/sceneIntensity";
+import { useT, type MessageKey } from "../i18n";
 import type { ColorMode, ThemeMeta, ThemePreference } from "../themes/types";
 import { useBackdropClose } from "../lib/useBackdropClose";
 
@@ -13,6 +15,8 @@ export interface ThemePickerModalProps {
   onSelectTheme: (pref: ThemePreference) => void;
   onChangeColorMode: (mode: ColorMode) => void;
   onToggleAnimated: () => void;
+  sceneIntensity: SceneIntensity;
+  onChangeSceneIntensity: (value: SceneIntensity) => void;
 }
 
 function ThemeCard({
@@ -28,8 +32,18 @@ function ThemeCard({
 }) {
   const isLight = colorMode === "light";
   const [canvas, surface, accent, accentSoft] = isLight ? meta.lightSwatches : meta.swatches;
-  const label = isLight ? (meta.lightLabel ?? meta.label) : meta.label;
-  const description = isLight ? (meta.lightDescription ?? meta.description) : meta.description;
+  const t = useT();
+  // Theme names are proper names (kept as is); "Auto" and the descriptions are translated.
+  const label =
+    meta.id === "auto"
+      ? t("themes.label.auto")
+      : isLight
+        ? (meta.lightLabel ?? meta.label)
+        : meta.label;
+  const description =
+    isLight && meta.lightDescription
+      ? t(`themes.descLight.${meta.id}` as MessageKey)
+      : t(`themes.desc.${meta.id}` as MessageKey);
 
   return (
     <button
@@ -139,7 +153,10 @@ export function ThemePickerModal({
   onSelectTheme,
   onChangeColorMode,
   onToggleAnimated,
+  sceneIntensity,
+  onChangeSceneIntensity,
 }: ThemePickerModalProps) {
+  const t = useT();
   const backdropClose = useBackdropClose(onClose);
 
   useEffect(() => {
@@ -179,10 +196,10 @@ export function ThemePickerModal({
                 id="velox-themes-title"
                 className="text-[14.5px] font-medium text-[var(--velox-ink)]"
               >
-                Themes & wallpapers
+                {t("themes.title")}
               </h2>
               <p className="text-[11.5px] text-[var(--velox-ink-soft)] truncate">
-                Switch live between dark or light palettes and per-agent scenes
+                {t("themes.subtitle")}
               </p>
             </div>
           </div>
@@ -191,7 +208,7 @@ export function ThemePickerModal({
             {/* Dark / Light mode segmented switch */}
             <div
               role="group"
-              aria-label="Color mode"
+              aria-label={t("themes.colorMode")}
               className={`h-7 p-0.5 rounded-lg border border-[var(--velox-border)] inline-flex items-center ${
                 colorMode === "light" ? "bg-[var(--velox-surface)]" : "bg-[var(--velox-canvas)]"
               }`}
@@ -207,7 +224,7 @@ export function ThemePickerModal({
                 }`}
               >
                 <Moon className="w-3 h-3" />
-                <span>Dark</span>
+                <span>{t("themes.dark")}</span>
               </button>
               <button
                 type="button"
@@ -220,7 +237,7 @@ export function ThemePickerModal({
                 }`}
               >
                 <Sun className="w-3 h-3" />
-                <span>Light</span>
+                <span>{t("themes.light")}</span>
               </button>
             </div>
 
@@ -234,13 +251,13 @@ export function ThemePickerModal({
               }`}
             >
               <Sparkles className="w-3 h-3" />
-              <span>{animatedBackgrounds ? "Animated ON" : "Animated OFF"}</span>
+              <span>{animatedBackgrounds ? t("themes.animatedOn") : t("themes.animatedOff")}</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close themes"
+              aria-label={t("themes.close")}
               className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -250,10 +267,41 @@ export function ThemePickerModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {animatedBackgrounds && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[var(--velox-ink)]">{t("themes.intensity.title")}</div>
+                <p className="text-[11px] text-[var(--velox-ink-soft)]">
+                  {t("themes.intensity.hint")}
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label={t("themes.intensity.title")}
+                className="h-7 p-0.5 shrink-0 rounded-lg border border-[var(--velox-border)] bg-[var(--velox-canvas)] inline-flex items-center"
+              >
+                {SCENE_INTENSITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeSceneIntensity(opt.id)}
+                    aria-pressed={sceneIntensity === opt.id}
+                    className={`h-full px-2.5 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+                      sceneIntensity === opt.id
+                        ? "bg-[var(--velox-active)] text-[var(--velox-ink)] shadow-xs"
+                        : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
+                    }`}
+                  >
+                    {t(`themes.intensity.${opt.id}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {autoOpt && (
             <section>
               <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-                Dynamic
+                {t("themes.section.dynamic")}
               </h3>
               <div className="grid grid-cols-1">
                 <ThemeCard
@@ -268,7 +316,7 @@ export function ThemePickerModal({
 
           <section>
             <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-              Custom themes
+              {t("themes.section.custom")}
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {customOpts.map((meta) => (
@@ -285,7 +333,7 @@ export function ThemePickerModal({
 
           <section>
             <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-              Agent themes (pin globally)
+              {t("themes.section.agents")}
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {agentOpts.map((meta) => (

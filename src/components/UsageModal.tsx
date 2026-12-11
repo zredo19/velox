@@ -35,6 +35,7 @@ import type {
 } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
 import { NumberedAgentIcon } from "./UsageMeters";
+import { useT, type MessageKey } from "../i18n";
 
 export interface UsageModalProps {
   open: boolean;
@@ -47,10 +48,10 @@ export interface UsageModalProps {
   onSave: (next: UsageConfig) => Promise<void>;
 }
 
-const DISPLAY_OPTIONS: { value: UsageDisplay; label: string }[] = [
-  { value: "max", label: "El más lleno" },
-  { value: "short", label: "Ventana 5 h" },
-  { value: "long", label: "Semanal" },
+const DISPLAY_OPTIONS: { value: UsageDisplay; label: MessageKey }[] = [
+  { value: "max", label: "usage.display.max" },
+  { value: "short", label: "usage.display.short" },
+  { value: "long", label: "usage.display.long" },
 ];
 
 const REFRESH_OPTIONS = [1, 2, 5, 10, 15, 30];
@@ -60,7 +61,7 @@ const ICON_OPTIONS: { value: AgentKind; label: string }[] = [
   { value: "agy", label: "Antigravity" },
   { value: "codex", label: "Codex" },
   { value: "opencode", label: "OpenCode" },
-  { value: "shell", label: "Terminal" },
+  { value: "shell", label: "" }, // translated at render time (usage.icon.shell)
 ];
 
 const inputClass =
@@ -90,6 +91,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
 }
 
 function WindowBar({ w, cfg }: { w: UsageWindow; cfg: UsageConfig }) {
+  const t = useT();
   const color = LEVEL_COLORS[usageLevel(w.usedPercent, cfg)];
   const reset = formatReset(w.resetsAt);
   return (
@@ -105,7 +107,7 @@ function WindowBar({ w, cfg }: { w: UsageWindow; cfg: UsageConfig }) {
         {formatPercent(w.usedPercent)}
       </span>
       <span className="w-28 shrink-0 text-[var(--velox-ink-faint)] truncate">
-        {reset ? `reinicia ${reset}` : ""}
+        {reset ? t("usage.resets", { when: reset }) : ""}
       </span>
     </div>
   );
@@ -127,6 +129,7 @@ export function UsageModal({
   onRefresh,
   onSave,
 }: UsageModalProps) {
+  const t = useT();
   const backdropClose = useBackdropClose(onClose);
   const [draft, setDraft] = useState<UsageConfig>(() => ({
     ...DEFAULT_USAGE_CONFIG,
@@ -190,7 +193,7 @@ export function UsageModal({
         ...draft.sources,
         {
           id: newSourceId(draft.sources),
-          label: "Mi medidor",
+          label: t("usage.newSource"),
           icon: "shell",
           command: "Write-Output '{\"percent\": 42}'",
           enabled: true,
@@ -202,12 +205,13 @@ export function UsageModal({
     patch({ sources: draft.sources.filter((s) => s.id !== id) });
 
   const testSource = async (source: CustomUsageSource) => {
-    setTests((t) => ({ ...t, [source.id]: { running: true } }));
+    setTests((prev) => ({ ...prev, [source.id]: { running: true } }));
     try {
       const result = await veloxApi.testUsageCommand(source.command);
-      setTests((t) => ({ ...t, [source.id]: { result } }));
+      setTests((prev) => ({ ...prev, [source.id]: { result } }));
     } catch (err) {
-      setTests((t) => ({ ...t, [source.id]: { error: getErrorMessage(err, "Falló el comando") } }));
+      const error = getErrorMessage(err, t("usage.testFailed"));
+      setTests((prev) => ({ ...prev, [source.id]: { error } }));
     }
   };
 
@@ -231,7 +235,7 @@ export function UsageModal({
       });
       onClose();
     } catch (err) {
-      setSaveError(getErrorMessage(err, "No se pudo guardar"));
+      setSaveError(getErrorMessage(err, t("usage.saveFailed")));
     } finally {
       setSaving(false);
     }
@@ -251,7 +255,7 @@ export function UsageModal({
             value={draft.labels[account.id] ?? ""}
             onChange={(e) => setLabel(account.id, e.target.value)}
             placeholder={accountName(account, { ...draft, labels: {} })}
-            aria-label={`Nombre para ${account.id}`}
+            aria-label={t("usage.account.nameFor", { id: account.id })}
             className={`${inputClass} flex-1 min-w-0 ml-1`}
           />
           {account.account && (
@@ -263,7 +267,7 @@ export function UsageModal({
             type="button"
             onClick={() => move(account.id, -1)}
             disabled={i === 0}
-            title="Subir"
+            title={t("usage.moveUp")}
             className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:bg-[var(--velox-hover)] disabled:opacity-30 cursor-pointer disabled:cursor-default"
           >
             <ArrowUp className="w-3.5 h-3.5" />
@@ -272,7 +276,7 @@ export function UsageModal({
             type="button"
             onClick={() => move(account.id, 1)}
             disabled={i === accounts.length - 1}
-            title="Bajar"
+            title={t("usage.moveDown")}
             className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:bg-[var(--velox-hover)] disabled:opacity-30 cursor-pointer disabled:cursor-default"
           >
             <ArrowDown className="w-3.5 h-3.5" />
@@ -280,7 +284,7 @@ export function UsageModal({
           <button
             type="button"
             onClick={() => toggleHidden(account.id)}
-            title={hidden ? "Mostrar en la barra" : "Ocultar de la barra"}
+            title={hidden ? t("usage.showInBar") : t("usage.hideFromBar")}
             className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:bg-[var(--velox-hover)] cursor-pointer"
           >
             {hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -298,7 +302,9 @@ export function UsageModal({
             }`}
           >
             {account.message}
-            {account.updatedAt ? `${account.message ? " · " : ""}medido ${formatAgo(account.updatedAt)}` : ""}
+            {account.updatedAt
+              ? `${account.message ? " · " : ""}${t("usage.measured", { ago: formatAgo(account.updatedAt) })}`
+              : ""}
           </p>
         )}
       </div>
@@ -318,11 +324,11 @@ export function UsageModal({
           <div className="flex items-center gap-2">
             <Gauge className="w-4 h-4 text-[var(--velox-accent-soft)]" />
             <h2 id="velox-usage-title" className="text-[14.5px] font-medium text-[var(--velox-ink)]">
-              Uso de planes
+              {t("usage.title")}
             </h2>
             {snapshot && (
               <span className="text-[11px] text-[var(--velox-ink-faint)]">
-                actualizado {formatAgo(snapshot.refreshedAt)}
+                {t("usage.updated", { ago: formatAgo(snapshot.refreshedAt) })}
               </span>
             )}
           </div>
@@ -331,8 +337,8 @@ export function UsageModal({
               type="button"
               onClick={onRefresh}
               disabled={loading}
-              title="Actualizar ahora"
-              aria-label="Actualizar uso"
+              title={t("usage.refresh.tooltip")}
+              aria-label={t("usage.refresh.aria")}
               className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -340,7 +346,7 @@ export function UsageModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Cerrar"
+              aria-label={t("common.close")}
               className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -352,18 +358,18 @@ export function UsageModal({
           {/* General */}
           <section className="space-y-2.5">
             <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-              Barra superior
+              {t("usage.section.titlebar")}
             </h3>
             <div className="flex items-center justify-between text-[12.5px] text-[var(--velox-ink-secondary)]">
-              <span>Mostrar medidores de uso</span>
-              <Toggle checked={draft.enabled} onChange={(v) => patch({ enabled: v })} label="Mostrar medidores" />
+              <span>{t("usage.showMeters")}</span>
+              <Toggle checked={draft.enabled} onChange={(v) => patch({ enabled: v })} label={t("usage.showMeters.aria")} />
             </div>
             <div className="flex items-center justify-between text-[12.5px] text-[var(--velox-ink-secondary)]">
-              <span>Mostrar porcentaje (si no, un anillo)</span>
-              <Toggle checked={draft.showPercent} onChange={(v) => patch({ showPercent: v })} label="Mostrar porcentaje" />
+              <span>{t("usage.showPercent")}</span>
+              <Toggle checked={draft.showPercent} onChange={(v) => patch({ showPercent: v })} label={t("usage.showPercent.aria")} />
             </div>
             <div className="flex items-center justify-between gap-3 text-[12.5px] text-[var(--velox-ink-secondary)]">
-              <span>Ventana que se muestra</span>
+              <span>{t("usage.window")}</span>
               <select
                 value={draft.display}
                 onChange={(e) => patch({ display: e.target.value as UsageDisplay })}
@@ -371,13 +377,13 @@ export function UsageModal({
               >
                 {DISPLAY_OPTIONS.map((o) => (
                   <option key={o.value} value={o.value}>
-                    {o.label}
+                    {t(o.label)}
                   </option>
                 ))}
               </select>
             </div>
             <div className="flex items-center justify-between gap-3 text-[12.5px] text-[var(--velox-ink-secondary)]">
-              <span>Actualizar cada</span>
+              <span>{t("usage.refreshEvery")}</span>
               <select
                 value={draft.refreshMinutes}
                 onChange={(e) => patch({ refreshMinutes: Number(e.target.value) })}
@@ -385,15 +391,15 @@ export function UsageModal({
               >
                 {REFRESH_OPTIONS.map((m) => (
                   <option key={m} value={m}>
-                    {m} min
+                    {t("usage.minutes", { n: m })}
                   </option>
                 ))}
               </select>
             </div>
             <div className="flex items-center justify-between gap-3 text-[12.5px] text-[var(--velox-ink-secondary)]">
-              <span>Avisos de color</span>
+              <span>{t("usage.colors")}</span>
               <div className="flex items-center gap-2 text-[11.5px]">
-                <span style={{ color: LEVEL_COLORS.warn }}>ámbar ≥</span>
+                <span style={{ color: LEVEL_COLORS.warn }}>{t("usage.amber")}</span>
                 <input
                   type="number"
                   min={1}
@@ -402,7 +408,7 @@ export function UsageModal({
                   onChange={(e) => patch({ warnPercent: Number(e.target.value) })}
                   className={`${inputClass} w-14`}
                 />
-                <span style={{ color: LEVEL_COLORS.critical }}>rojo ≥</span>
+                <span style={{ color: LEVEL_COLORS.critical }}>{t("usage.red")}</span>
                 <input
                   type="number"
                   min={2}
@@ -415,7 +421,7 @@ export function UsageModal({
             </div>
             {!warnValid && (
               <p className="text-[11px] text-[var(--velox-danger-text)]">
-                El umbral ámbar debe ser menor que el rojo (1–100).
+                {t("usage.thresholdError")}
               </p>
             )}
           </section>
@@ -423,19 +429,19 @@ export function UsageModal({
           {/* Accounts */}
           <section className="space-y-2">
             <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-              Cuentas detectadas
+              {t("usage.section.accounts")}
             </h3>
             {error && <p className="text-[11.5px] text-[var(--velox-danger-text)]">{error}</p>}
             {accounts.length === 0 ? (
               <p className="text-[12px] text-[var(--velox-ink-muted)]">
-                {loading ? "Midiendo…" : "No se encontró ninguna cuenta de Claude, Codex ni Antigravity."}
+                {loading ? t("usage.measuring") : t("usage.noAccounts")}
               </p>
             ) : (
               accounts.map(renderAccount)
             )}
             <p className="text-[11px] text-[var(--velox-ink-faint)]">
-              Cada perfil (<code>~/.claude-&lt;nombre&gt;</code>, <code>~/.codex-&lt;nombre&gt;</code>) es una cuenta;
-              si hay varias del mismo agente se numeran 1, 2…
+              {t("usage.accountsHint.prefix")} (<code>~/.claude-&lt;{t("usage.accountsHint.name")}&gt;</code>,{" "}
+              <code>~/.codex-&lt;{t("usage.accountsHint.name")}&gt;</code>) {t("usage.accountsHint.suffix")}
             </p>
           </section>
 
@@ -443,7 +449,7 @@ export function UsageModal({
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-                Medidores personalizados
+                {t("usage.section.custom")}
               </h3>
               <button
                 type="button"
@@ -451,14 +457,14 @@ export function UsageModal({
                 className="h-6 px-2 flex items-center gap-1 rounded-md text-[11.5px] text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 border border-[var(--velox-accent)]/28 cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
-                Añadir
+                {t("common.add")}
               </button>
             </div>
             <p className="text-[11px] text-[var(--velox-ink-faint)] leading-relaxed">
-              Un comando de PowerShell que imprima JSON: <code>{"{\"percent\": 42}"}</code>,{" "}
-              <code>{"{\"used\": 30, \"limit\": 120}"}</code> o{" "}
-              <code>{"{\"windows\": [{\"label\": \"5h\", \"percent\": 12}]}"}</code>. Sirve para
-              OpenRouter, créditos de una API o lo que quieras.
+              {t("usage.customHint.prefix")} <code>{"{\"percent\": 42}"}</code>,{" "}
+              <code>{"{\"used\": 30, \"limit\": 120}"}</code> {t("usage.customHint.or")}{" "}
+              <code>{"{\"windows\": [{\"label\": \"5h\", \"percent\": 12}]}"}</code>.{" "}
+              {t("usage.customHint.suffix")}
             </p>
             {draft.sources.map((source) => {
               const test = tests[source.id];
@@ -472,31 +478,31 @@ export function UsageModal({
                     <input
                       value={source.label}
                       onChange={(e) => updateSource(source.id, { label: e.target.value })}
-                      placeholder="Nombre"
-                      aria-label="Nombre del medidor"
+                      placeholder={t("common.name")}
+                      aria-label={t("usage.source.name.aria")}
                       className={`${inputClass} flex-1 min-w-0`}
                     />
                     <select
                       value={source.icon}
                       onChange={(e) => updateSource(source.id, { icon: e.target.value as AgentKind })}
-                      aria-label="Icono"
+                      aria-label={t("usage.source.icon")}
                       className={inputClass}
                     >
                       {ICON_OPTIONS.map((o) => (
                         <option key={o.value} value={o.value}>
-                          {o.label}
+                          {o.label || t("usage.icon.shell")}
                         </option>
                       ))}
                     </select>
                     <Toggle
                       checked={source.enabled}
                       onChange={(v) => updateSource(source.id, { enabled: v })}
-                      label="Activado"
+                      label={t("usage.source.enabled")}
                     />
                     <button
                       type="button"
                       onClick={() => removeSource(source.id)}
-                      title="Eliminar"
+                      title={t("common.remove")}
                       className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:text-rose-500 hover:bg-[var(--velox-hover)] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -508,7 +514,7 @@ export function UsageModal({
                       onChange={(e) => updateSource(source.id, { command: e.target.value })}
                       rows={2}
                       spellCheck={false}
-                      aria-label="Comando"
+                      aria-label={t("usage.source.command")}
                       className={`${inputClass} h-auto py-1.5 flex-1 font-mono text-[11.5px] resize-y`}
                     />
                     <button
@@ -518,7 +524,7 @@ export function UsageModal({
                       className="h-7 px-2 flex items-center gap-1 rounded-md text-[11.5px] text-[var(--velox-ink-secondary)] border border-[var(--velox-border)] hover:bg-[var(--velox-hover)] disabled:opacity-50 cursor-pointer"
                     >
                       <FlaskConical className="w-3 h-3" />
-                      {test?.running ? "…" : "Probar"}
+                      {test?.running ? "…" : t("usage.source.test")}
                     </button>
                   </div>
                   {test?.error && (
@@ -539,7 +545,7 @@ export function UsageModal({
               onClick={onClose}
               className="h-8 px-3 rounded-lg text-[12px] text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-hover)] cursor-pointer"
             >
-              Cancelar
+              {t("common.cancel")}
             </button>
             <button
               type="button"
@@ -547,7 +553,7 @@ export function UsageModal({
               disabled={!canSave}
               className="h-8 px-4 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 text-[var(--velox-accent-fg)] text-[12px] font-semibold disabled:opacity-50 cursor-pointer disabled:cursor-default"
             >
-              {saving ? "Guardando…" : "Guardar"}
+              {saving ? t("common.saving") : t("common.save")}
             </button>
           </div>
         </div>

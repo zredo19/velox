@@ -19,6 +19,7 @@ import {
   parsePeerInviteInput,
 } from "../../lib/teamInvite";
 import type { PeerConfig, PeerStatus, TeamConfig, TeamSnapshot } from "../../types/ipc";
+import { t, useT } from "../../i18n";
 
 export const DEFAULT_TEAM_CONFIG: TeamConfig = {
   enabled: false,
@@ -47,16 +48,16 @@ export function validateTeamConfig(team: TeamConfig): TeamValidationResult {
   team.peers.forEach((peer, index) => {
     const trimmedName = peer.name.trim();
     if (!trimmedName) {
-      peerErrors[index] = "Name is required.";
+      peerErrors[index] = t("team.err.nameRequired");
       return;
     }
 
     const key = trimmedName.toLowerCase();
     const firstIndex = seenNames.get(key);
     if (firstIndex !== undefined) {
-      peerErrors[index] = `Duplicate peer name "${trimmedName}".`;
+      peerErrors[index] = t("team.err.duplicate", { name: trimmedName });
       if (!peerErrors[firstIndex]) {
-        peerErrors[firstIndex] = `Duplicate peer name "${trimmedName}".`;
+        peerErrors[firstIndex] = t("team.err.duplicate", { name: trimmedName });
       }
       return;
     }
@@ -140,6 +141,7 @@ export function TeamSettingsSection({
   onTogglePeerFullControl,
   onChange,
 }: TeamSettingsSectionProps) {
+  useT();
   const [copiedMode, setCopiedMode] = useState<"invite" | "id" | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(
@@ -223,7 +225,7 @@ export function TeamSettingsSection({
       } catch (err) {
         updatePeer(index, { fullControl: !nextEnabled });
         setFullControlError(
-          getErrorMessage(err, "Failed to update Control total"),
+          getErrorMessage(err, t("team.err.fullControl")),
         );
       } finally {
         setTogglingPeer(null);
@@ -280,7 +282,7 @@ export function TeamSettingsSection({
     <section className="space-y-3.5 pt-4 border-t border-[var(--velox-border-subtle)]">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
-          Team (Velox Online)
+          {t("team.title")}
         </h3>
         <span
           title={statusPillTitle}
@@ -359,10 +361,10 @@ export function TeamSettingsSection({
       <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
         <div>
           <div className="text-[12.5px] text-[var(--velox-ink)]">
-            Enable team sharing
+            {t("team.enable")}
           </div>
           <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
-            See teammates&apos; shared sessions and exchange task requests over encrypted P2P
+            {t("team.enable.hint")}
           </div>
         </div>
         <input
@@ -375,7 +377,7 @@ export function TeamSettingsSection({
 
       <div>
         <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-          Display name
+          {t("team.displayName")}
         </label>
         <input
           type="text"
@@ -391,10 +393,10 @@ export function TeamSettingsSection({
       <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
         <div>
           <div className="text-[12.5px] text-[var(--velox-ink)]">
-            Auto-approve tasks from this PC
+            {t("team.autoApprove")}
           </div>
           <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
-            Skip confirmation for tasks sent between your own local sessions
+            {t("team.autoApprove.hint")}
           </div>
         </div>
         <input
@@ -410,14 +412,14 @@ export function TeamSettingsSection({
       {/* Peers editor */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[12px] text-[var(--velox-ink-secondary)]">Teammate peers</span>
+          <span className="text-[12px] text-[var(--velox-ink-secondary)]">{t("team.peers")}</span>
           <button
             type="button"
             onClick={addPeer}
             className="h-7 px-2.5 rounded-md bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 border border-[var(--velox-accent)]/30 text-[11.5px] font-medium text-[var(--velox-accent-soft)] inline-flex items-center gap-1 cursor-pointer"
           >
             <Plus className="w-3 h-3" />
-            <span>Add peer</span>
+            <span>{t("team.addPeer")}</span>
           </button>
         </div>
 
@@ -431,8 +433,7 @@ export function TeamSettingsSection({
             {value.peers.map((peer, index) => {
               const rowError = validation.peerErrors[index];
               const peerStatus = findPeerStatus(peer.name);
-              const peerLabel =
-                peerStatus?.displayName || peer.name.trim() || "el compañero";
+              const peerLabel = peerStatus?.displayName || peer.name.trim() || t("team.peerFallback");
               const localOn = Boolean(peer.fullControl);
               const remoteOn = Boolean(peerStatus?.remoteFullControl);
               const mutualActive = Boolean(peerStatus?.fullControlActive && localOn);
@@ -441,18 +442,18 @@ export function TeamSettingsSection({
                 togglingPeer === peer.name.trim().toLowerCase();
               const missingId = !peer.endpointId?.trim();
 
-              let fcStatusLabel = "Apagado";
+              let fcStatusLabel = t("team.fullControl.off");
               let fcStatusClass = "text-[var(--velox-ink-soft)]";
               if (mutualActive) {
-                fcStatusLabel = "Activo";
+                fcStatusLabel = t("team.fullControl.active");
                 fcStatusClass =
                   "px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[var(--velox-success-text)] font-medium";
               } else if (localOn) {
-                fcStatusLabel = `Esperando a que ${peerLabel} lo active`;
+                fcStatusLabel = t("team.fullControl.waiting", { peer: peerLabel });
                 fcStatusClass =
                   "px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-[var(--velox-warning-text)]";
               } else if (remoteOn) {
-                fcStatusLabel = `${peerLabel} lo activó · actívalo aquí para conectar`;
+                fcStatusLabel = t("team.fullControl.remoteOn", { peer: peerLabel });
                 fcStatusClass = "text-[var(--velox-info-text)]";
               }
 
@@ -465,7 +466,7 @@ export function TeamSettingsSection({
                     <input
                       type="text"
                       value={peer.name}
-                      placeholder="Name (e.g. Benjamin)"
+                      placeholder={t("team.peer.name")}
                       onChange={(e) =>
                         updatePeer(index, { name: e.target.value })
                       }
@@ -494,8 +495,8 @@ export function TeamSettingsSection({
                     <button
                       type="button"
                       onClick={() => removePeer(index)}
-                      title="Remove peer"
-                      aria-label="Remove peer"
+                      title={t("team.peer.remove")}
+                      aria-label={t("team.peer.remove")}
                       className="h-8 w-8 flex items-center justify-center rounded-lg text-[var(--velox-ink-soft)] hover:text-[var(--velox-danger-text)] hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -530,7 +531,7 @@ export function TeamSettingsSection({
                                 : "text-[var(--velox-ink-soft)]"
                           }`}
                         />
-                        <span>Control total</span>
+                        <span>{t("team.fullControl")}</span>
                       </span>
                       <span className={`text-[11px] truncate ${fcStatusClass}`}>
                         {fcStatusLabel}
@@ -541,7 +542,7 @@ export function TeamSettingsSection({
                       type="button"
                       role="switch"
                       aria-checked={localOn}
-                      aria-label={`Control total para ${peerLabel}`}
+                      aria-label={t("team.fullControl.aria", { peer: peerLabel })}
                       disabled={isBusy}
                       onClick={() => void handleToggleFullControl(index, peer, !localOn)}
                       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${

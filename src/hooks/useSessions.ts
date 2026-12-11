@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getErrorMessage } from "../lib/errors";
+import { uniqueSessionTitle } from "../lib/sessionTitles";
+import { getFolderBasename } from "../lib/workspaces";
 import { veloxApi } from "../lib/tauri";
 import type {
   AgentPreset,
@@ -64,6 +66,9 @@ export function useSessions() {
 
   const sessionsRef = useRef<SessionRecord[]>([]);
   sessionsRef.current = sessions;
+
+  const configRef = useRef<VeloxConfig | null>(null);
+  configRef.current = config;
 
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeSessionId;
@@ -164,10 +169,21 @@ export function useSessions() {
     async (presetId: string, cwd?: string, title?: string) => {
       try {
         setError(null);
+        // Several tabs in one folder all used to be called after it ("portafolio" x5), which made
+        // them hard to tell apart and ambiguous for `velox msg`: number repeats ("portafolio #2").
+        const explicit = title?.trim();
+        const folder = getFolderBasename(cwd || configRef.current?.defaultCwd || "");
+        // A drive root has no folder name: the backend falls back to the agent's label there.
+        const base = explicit || (/^[a-z]:$/i.test(folder) ? "" : folder);
+        const unique = base
+          ? uniqueSessionTitle(base, sessionsRef.current.map((s) => s.title))
+          : undefined;
         const session = await veloxApi.createSession({
           presetId,
           cwd,
-          title,
+          // Without an explicit title the backend names the tab after its folder; only override
+          // that when the name is already taken.
+          title: explicit || unique !== base ? unique : undefined,
           cols: 120,
           rows: 34,
         });
@@ -207,6 +223,11 @@ export function useSessions() {
     },
     [wakeSession],
   );
+
+  /** Makes a session the active one without waking it (a sleeping pane of the split view). */
+  const focusSession = useCallback((id: string) => {
+    if (sessionsRef.current.some((s) => s.id === id)) setActiveSessionId(id);
+  }, []);
 
   const sleepSession = useCallback(async (id: string) => {
     try {
@@ -326,6 +347,7 @@ export function useSessions() {
     clearError,
     createSession,
     selectSession,
+    focusSession,
     wakeSession,
     sleepSession,
     sleepIdleSessions,

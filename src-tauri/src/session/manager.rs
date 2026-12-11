@@ -5,9 +5,7 @@ use crate::domain::agent::{
 };
 use crate::domain::config::VeloxConfig;
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::domain::session::{
-    PtyOutputEvent, ScrollbackSnapshot, SessionRecord, SessionStatus, SessionUpdatedEvent,
-};
+use crate::domain::session::{PtyOutputEvent, SessionRecord, SessionStatus, SessionUpdatedEvent};
 use crate::pty::manager::{ExitCallback, OutputCallback, PtyManager, StreamPos};
 use crate::session::bootstrap::velox_cli_bin_dir;
 use crate::session::detector::{
@@ -21,6 +19,7 @@ use crate::session::links::{
     agent_links_dir, claude_profile_has_velox_hook, ensure_agent_hooks, read_agent_link_from,
     remove_agent_link, AgentLinkRecord,
 };
+use crate::session::frame::encode_frame;
 use crate::session::store::{awake_session_ids, load_sessions, save_sessions};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -1442,13 +1441,10 @@ impl SessionManager {
         Ok(())
     }
 
-    pub fn get_scrollback_snapshot(&self, session_id: &str) -> ScrollbackSnapshot {
+    /// Scrollback snapshot as one binary frame (16-byte stream-position header, see `frame`).
+    pub fn get_scrollback_frame(&self, session_id: &str) -> Vec<u8> {
         let (bytes, pos) = self.pty.get_scrollback_with_pos(session_id);
-        ScrollbackSnapshot {
-            data_b64: BASE64.encode(bytes),
-            generation: pos.generation,
-            end_offset: pos.end_offset,
-        }
+        encode_frame(pos, &bytes)
     }
 
     pub fn apply_ram_telemetry(&self, session_ram: &HashMap<String, f64>) {

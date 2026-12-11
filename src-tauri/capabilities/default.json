@@ -12,6 +12,14 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",
     "core:window:allow-start-dragging",
-    "core:window:allow-set-title"
+    "core:window:allow-set-title",
+    "core:window:allow-request-user-attention",
+    "core:window:allow-unminimize",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "notification:allow-notify",
+    "notification:allow-is-permission-granted",
+    "notification:allow-register-listener",
+    "notification:allow-remove-listener"
   ]
 }

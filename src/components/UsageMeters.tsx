@@ -10,6 +10,7 @@ import {
 } from "../lib/usage";
 import type { UsageAccount, UsageConfig, UsageSnapshot } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
+import { t, useT } from "../i18n";
 
 /** Agent icon with its account number (1, 2, ...) when several accounts share the icon. */
 export const NumberedAgentIcon = memo(function NumberedAgentIcon({
@@ -21,12 +22,13 @@ export const NumberedAgentIcon = memo(function NumberedAgentIcon({
   className?: string;
   dimmed?: boolean;
 }) {
+  useT(); // re-render on language change: the label below comes from t()
   return (
     <span className="relative inline-flex shrink-0">
       <AgentIcon kind={account.icon} className={className} active={!dimmed} />
       {account.groupSize > 1 && (
         <span
-          aria-label={`cuenta ${account.index}`}
+          aria-label={t("usage.meter.accountBadge", { n: account.index })}
           className="absolute -bottom-1 -right-1.5 min-w-[11px] h-[11px] px-[2px] rounded-full bg-[var(--velox-ink)] text-[var(--velox-surface)] text-[8.5px] font-bold leading-[11px] text-center tabular-nums ring-1 ring-[var(--velox-surface)]"
         >
           {account.index}
@@ -66,6 +68,7 @@ const UsageMeter = memo(function UsageMeter({
   cfg: UsageConfig;
   onClick: () => void;
 }) {
+  useT(); // the tooltip and label are built with t()
   const win = pickWindow(account, cfg.display);
   if (!win) return null;
   const color = LEVEL_COLORS[usageLevel(win.usedPercent, cfg)];
@@ -76,7 +79,11 @@ const UsageMeter = memo(function UsageMeter({
       type="button"
       onClick={onClick}
       title={accountTooltip(account, cfg)}
-      aria-label={`Uso ${account.label} ${account.index}: ${formatPercent(win.usedPercent)}`}
+      aria-label={t("usage.meter.aria", {
+        label: account.label,
+        index: account.index,
+        percent: formatPercent(win.usedPercent),
+      })}
       className={`h-6 pl-1.5 pr-2 shrink-0 flex items-center gap-1.5 rounded-md hover:bg-[var(--velox-hover)] text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
         stale ? "opacity-60" : ""
       }`}
@@ -102,6 +109,7 @@ export const UsageMeters = memo(function UsageMeters({
   config: UsageConfig;
   onOpen: () => void;
 }) {
+  useT();
   const accounts = snapshot ? visibleAccounts(snapshot.accounts, config) : [];
 
   if (accounts.length === 0) {
@@ -109,8 +117,8 @@ export const UsageMeters = memo(function UsageMeters({
       <button
         type="button"
         onClick={onOpen}
-        title="Uso de planes: personalizar medidores"
-        aria-label="Personalizar medidores de uso"
+        title={t("usage.meters.tooltip")}
+        aria-label={t("usage.meters.aria")}
         className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
       >
         <Gauge className="w-3.5 h-3.5" />

@@ -1,4 +1,5 @@
 import type { UsageAccount, UsageConfig, UsageDisplay, UsageWindow } from "../types/ipc";
+import { t } from "../i18n";
 
 /** The window a meter shows for the chosen display mode (falls back to the fullest one). */
 export function pickWindow(account: UsageAccount, display: UsageDisplay): UsageWindow | null {
@@ -34,28 +35,28 @@ export function accountName(account: UsageAccount, cfg: UsageConfig): string {
   return account.profile ? `${base} · ${account.profile}` : base;
 }
 
-/** "en 2 h 10 min", "en 3 d 4 h" or "" when unknown. */
+/** "in 2 h 10 min" / "en 2 h 10 min", "in 3 d 4 h", or "" when unknown. */
 export function formatReset(iso: string | null, now = Date.now()): string {
   if (!iso) return "";
   const ms = new Date(iso).getTime() - now;
   if (!Number.isFinite(ms)) return "";
-  if (ms <= 0) return "ya reiniciado";
+  if (ms <= 0) return t("time.resetDone");
   const mins = Math.round(ms / 60_000);
-  if (mins < 60) return `en ${mins} min`;
+  if (mins < 60) return t("time.inMin", { n: mins });
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `en ${hours} h ${mins % 60} min`;
-  return `en ${Math.floor(hours / 24)} d ${hours % 24} h`;
+  if (hours < 24) return t("time.inHoursMin", { h: hours, m: mins % 60 });
+  return t("time.inDaysHours", { d: Math.floor(hours / 24), h: hours % 24 });
 }
 
 export function formatAgo(iso: string | null, now = Date.now()): string {
   if (!iso) return "";
   const mins = Math.round((now - new Date(iso).getTime()) / 60_000);
   if (!Number.isFinite(mins)) return "";
-  if (mins < 1) return "ahora";
-  if (mins < 60) return `hace ${mins} min`;
+  if (mins < 1) return t("time.now");
+  if (mins < 60) return t("time.agoMin", { n: mins });
   const hours = Math.floor(mins / 60);
-  if (hours < 48) return `hace ${hours} h`;
-  return `hace ${Math.floor(hours / 24)} d`;
+  if (hours < 48) return t("time.agoHours", { n: hours });
+  return t("time.agoDays", { n: Math.floor(hours / 24) });
 }
 
 /** Accounts in the user's order (unlisted ones keep detection order, after the listed ones). */
@@ -82,10 +83,10 @@ export function accountTooltip(account: UsageAccount, cfg: UsageConfig): string 
   const lines = [accountName(account, cfg) + (account.account ? ` (${account.account})` : "")];
   for (const w of account.windows) {
     const reset = formatReset(w.resetsAt);
-    lines.push(`${w.label}: ${formatPercent(w.usedPercent)}${reset ? ` · reinicia ${reset}` : ""}`);
+    lines.push(`${w.label}: ${formatPercent(w.usedPercent)}${reset ? ` · ${t("usage.resets", { when: reset })}` : ""}`);
   }
   if (account.status === "stale" && account.message) lines.push(`⚠ ${account.message}`);
-  if (account.updatedAt) lines.push(`Medido ${formatAgo(account.updatedAt)}`);
-  lines.push("Clic para personalizar");
+  if (account.updatedAt) lines.push(t("usage.measuredTooltip", { ago: formatAgo(account.updatedAt) }));
+  lines.push(t("usage.clickToCustomize"));
   return lines.join("\n");
 }

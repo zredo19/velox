@@ -32,6 +32,7 @@ import {
   useFlow,
 } from "../hooks/useFlow";
 import { DEFAULT_STATIONS, GENERATIVE_SCENES, type GenerativeSceneId } from "../lib/flowMusic";
+import { useT, type MessageKey } from "../i18n";
 import { useSpotify } from "../hooks/useSpotify";
 import { SPOTIFY_GREEN, SpotifyGlyph } from "./icons/SpotifyGlyph";
 
@@ -76,6 +77,7 @@ function Equalizer({ active, color }: { active: boolean; color?: string }) {
 }
 
 function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: React.RefObject<HTMLButtonElement | null> }) {
+  const t = useT();
   const flow = useFlow();
   const ref = useRef<HTMLDivElement | null>(null);
   const [adding, setAdding] = useState(false);
@@ -136,7 +138,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
     <div
       ref={ref}
       role="dialog"
-      aria-label="Música para programar"
+      aria-label={t("flow.panel.aria")}
       className={`fixed right-3 top-11 z-50 w-[360px] max-w-[calc(100vw-1.5rem)] rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in ${
         tab === "spotify" ? "h-[min(620px,80vh)]" : "max-h-[78vh]"
       }`}
@@ -182,9 +184,9 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
       <div className="px-3.5 pt-3 pb-3 border-b border-[var(--velox-border-subtle)] space-y-2.5">
         <div className="flex items-center gap-2">
           <Headphones className="w-4 h-4 text-[var(--velox-accent-soft)]" />
-          <span className="text-[13px] font-medium text-[var(--velox-ink)]">Modo flow</span>
+          <span className="text-[13px] font-medium text-[var(--velox-ink)]">{t("flow.title")}</span>
           <span className="ml-auto text-[11px] text-[var(--velox-ink-muted)] truncate">
-            {flow.playing ? `♪ ${sourceName(flow.selected)}` : flow.loading ? "Conectando…" : ""}
+            {flow.playing ? `♪ ${sourceName(flow.selected)}` : flow.loading ? t("flow.connecting") : ""}
           </span>
         </div>
 
@@ -199,8 +201,8 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
         >
           <Timer className="w-4 h-4" />
           {focusRunning
-            ? `Terminar flow · ${formatRemaining(flow.focusEndsAt!)}`
-            : `Entrar en modo flow · ${flow.focusMinutes} min`}
+            ? t("flow.end", { remaining: formatRemaining(flow.focusEndsAt!) })
+            : t("flow.start", { minutes: flow.focusMinutes })}
         </button>
 
         <div className="flex items-center gap-1.5">
@@ -216,7 +218,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
                   : "border-[var(--velox-border)] text-[var(--velox-ink-muted)] hover:bg-[var(--velox-hover)]"
               }`}
             >
-              {m} min
+              {t("flow.minutes", { n: m })}
             </button>
           ))}
         </div>
@@ -225,7 +227,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
           <button
             type="button"
             onClick={toggleFlowMusic}
-            aria-label={flow.playing ? "Pausar música" : "Reproducir música"}
+            aria-label={flow.playing ? t("flow.pause") : t("flow.play")}
             className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center bg-[var(--velox-pill-bg)] border border-[var(--velox-pill-border)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer"
           >
             {flow.playing || flow.loading ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
@@ -238,7 +240,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
             step={0.01}
             value={flow.volume}
             onChange={(e) => setFlowVolume(Number(e.target.value))}
-            aria-label="Volumen"
+            aria-label={t("flow.volume")}
             className="flex-1 accent-[var(--velox-accent)] cursor-pointer"
           />
         </div>
@@ -257,7 +259,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
       <div className="overflow-y-auto p-2 space-y-3">
         <div>
           <div className="px-1.5 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-            Generativa · sin conexión
+            {t("flow.section.generative")}
           </div>
           {GENERATIVE_SCENES.map((scene) => {
             const key = `scene:${scene.id}`;
@@ -266,8 +268,8 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
               <button key={key} type="button" onClick={() => void playFlow(key)} className={itemClass(key)}>
                 <Icon className="w-4 h-4 text-[var(--velox-accent-soft)] shrink-0" />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[12.5px] text-[var(--velox-ink)]">{scene.name}</span>
-                  <span className="block text-[11px] text-[var(--velox-ink-muted)] truncate">{scene.description}</span>
+                  <span className="block text-[12.5px] text-[var(--velox-ink)]">{t(`flow.scene.${scene.id}.name`)}</span>
+                  <span className="block text-[11px] text-[var(--velox-ink-muted)] truncate">{t(`flow.scene.${scene.id}.desc`)}</span>
                 </span>
                 {isOn(key) && <Equalizer active={flow.playing} />}
               </button>
@@ -278,16 +280,16 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
         <div>
           <div className="px-1.5 pb-1 flex items-center justify-between">
             <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-              Radios online
+              {t("flow.section.radios")}
             </span>
             <button
               type="button"
               onClick={() => setAdding((v) => !v)}
-              title="Añadir una radio"
+              title={t("flow.addRadio.tooltip")}
               className="h-5 px-1.5 flex items-center gap-1 rounded text-[11px] text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] cursor-pointer"
             >
               <Plus className="w-3 h-3" />
-              Añadir
+              {t("common.add")}
             </button>
           </div>
 
@@ -296,7 +298,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Nombre"
+                placeholder={t("common.name")}
                 className="w-full h-7 px-2 rounded-md bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink)] focus:outline-none"
               />
               <input
@@ -312,7 +314,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
                 disabled={!name.trim() || !urlValid}
                 className="w-full h-7 rounded-md bg-[var(--velox-accent)] text-[var(--velox-accent-fg)] text-[12px] font-semibold disabled:opacity-50 cursor-pointer disabled:cursor-default"
               >
-                Guardar radio
+                {t("flow.saveRadio")}
               </button>
             </div>
           )}
@@ -327,7 +329,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
                   <span className="min-w-0 flex-1">
                     <span className="block text-[12.5px] text-[var(--velox-ink)]">{station.name}</span>
                     <span className="block text-[11px] text-[var(--velox-ink-muted)] truncate">
-                      {station.description ?? station.url}
+                      {custom ? t("flow.customStation") : t(`flow.station.${station.id}` as MessageKey)}
                     </span>
                   </span>
                   {isOn(key) && <Equalizer active={flow.playing} />}
@@ -336,7 +338,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
                   <button
                     type="button"
                     onClick={() => removeStation(station.id)}
-                    title="Quitar radio"
+                    title={t("flow.removeRadio")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 h-6 w-6 hidden group-hover:flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:text-rose-500 bg-[var(--velox-elevated)] cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -355,6 +357,7 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
 
 /** Title bar button: headphones, or a live equalizer and the focus countdown while playing. */
 export const FlowMusicButton = memo(function FlowMusicButton() {
+  const t = useT();
   const flow = useFlow();
   const sp = useSpotify();
   const [open, setOpen] = useState(false);
@@ -371,12 +374,12 @@ export const FlowMusicButton = memo(function FlowMusicButton() {
         onClick={() => setOpen((v) => !v)}
         title={
           spotifyOn && sp.track
-            ? `Spotify: ${sp.track.name} · ${sp.track.artists} (Ctrl+Shift+F para pausar)`
+            ? t("flow.button.spotify", { name: sp.track.name, artists: sp.track.artists })
             : active
-              ? `Sonando: ${sourceName(flow.selected)} (Ctrl+Shift+F para pausar)`
-              : "Música: modo flow y Spotify (Ctrl+Shift+F)"
+              ? t("flow.button.playing", { name: sourceName(flow.selected) })
+              : t("flow.button.idle")
         }
-        aria-label="Música y modo flow"
+        aria-label={t("flow.button.aria")}
         aria-expanded={open}
         className={`h-6 shrink-0 flex items-center gap-1.5 rounded-md transition-colors cursor-pointer ${
           active || focusRunning

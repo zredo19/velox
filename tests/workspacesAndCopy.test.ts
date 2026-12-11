@@ -14,6 +14,8 @@ import {
   attachTerminalSelectionCopy,
   formatCopiedNotice,
 } from "../src/lib/terminalSelectionCopy.ts";
+import { format } from "../src/i18n/core.ts";
+import { es } from "../src/i18n/es.ts";
 
 function makeSession(
   id: string,
@@ -45,6 +47,12 @@ test("formatCopiedNotice counts Unicode code points and multiline selections", (
   assert.equal(formatCopiedNotice("🔥🚀"), "Copied 2 chars");
   assert.equal(formatCopiedNotice("line1\r\nline2\r\nline3"), "Copied 17 chars · 3 lines");
   assert.equal(formatCopiedNotice("single line\n"), "Copied 12 chars");
+
+  const tEs = (key: keyof typeof es, vars?: Record<string, string | number>) =>
+    format(es[key], vars);
+  assert.equal(formatCopiedNotice("a", tEs), "Copiado 1 carácter");
+  assert.equal(formatCopiedNotice("hello world", tEs), "Copiados 11 caracteres");
+  assert.equal(formatCopiedNotice("line1\nline2", tEs), "Copiados 11 caracteres · 2 líneas");
 });
 
 test("workspace path matching prefers the most specific nested workspace", () => {

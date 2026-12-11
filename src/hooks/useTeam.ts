@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
+import { t } from "../i18n";
 import type {
   LocalMessageEvent,
   LocalSessionInfo,
@@ -213,7 +214,7 @@ export function useTeam(options?: UseTeamOptions): UseTeamResult {
         setError((prev) => (prev === null ? prev : null));
         return;
       } else {
-        setError(getErrorMessage(statusResult.reason, "Failed to load team status"));
+        setError(getErrorMessage(statusResult.reason, t("team.err.load")));
       }
 
       if (tasksResult.status === "fulfilled") {
@@ -230,7 +231,7 @@ export function useTeam(options?: UseTeamOptions): UseTeamResult {
         setError((prev) => (prev === null ? prev : null));
         return;
       }
-      setError(getErrorMessage(err, "Failed to load team status"));
+      setError(getErrorMessage(err, t("team.err.load")));
     }
   }, []);
 
@@ -332,7 +333,7 @@ export function useTeam(options?: UseTeamOptions): UseTeamResult {
         return updated;
       } catch (err) {
         if (!isUnavailableTeamError(err)) {
-          setError(getErrorMessage(err, "Failed to update session sharing"));
+          setError(getErrorMessage(err, t("team.err.share")));
         }
         return null;
       }

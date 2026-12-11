@@ -1,4 +1,6 @@
 import type { Terminal } from "@xterm/xterm";
+import { format } from "../i18n/core.ts";
+import { en } from "../i18n/en.ts";
 import { decodeBase64ToBytes } from "./tauri.ts";
 
 const CLICK_DRAG_THRESHOLD_PX = 4;
@@ -42,22 +44,54 @@ function getCore(term: Terminal): XtermInternalCore | undefined {
   return (term as unknown as { _core?: XtermInternalCore })._core;
 }
 
+const quietSelectionTerminals = new WeakSet<Terminal>();
+
+/**
+ * Runs `fn` without auto-copying the selections it makes. Find-in-terminal selects each match
+ * through `term.select`, and that must not overwrite the user's clipboard.
+ */
+export function withoutSelectionCopy<T>(term: Terminal, fn: () => T): T {
+  if (quietSelectionTerminals.has(term)) return fn();
+  quietSelectionTerminals.add(term);
+  try {
+    return fn();
+  } finally {
+    quietSelectionTerminals.delete(term);
+  }
+}
+
+export type CopiedNoticeKey =
+  | "terminal.copied.one"
+  | "terminal.copied.many"
+  | "terminal.copied.multiline";
+
+export type CopiedNoticeTranslator = (
+  key: CopiedNoticeKey,
+  vars?: Record<string, string | number>,
+) => string;
+
+const defaultCopiedNoticeT: CopiedNoticeTranslator = (key, vars) => format(en[key], vars);
+
 /**
  * Formats a concise clipboard confirmation message with Unicode character count
  * (and line count when multiple lines are selected).
  */
-export function formatCopiedNotice(text: string): string {
+export function formatCopiedNotice(
+  text: string,
+  translate: CopiedNoticeTranslator = defaultCopiedNoticeT,
+): string {
   const normalized = text.replace(/\r\n/g, "\n");
   const chars = [...normalized].length;
   const trimmedTrailingNewline = normalized.endsWith("\n")
     ? normalized.slice(0, -1)
     : normalized;
   const lines = trimmedTrailingNewline ? trimmedTrailingNewline.split("\n").length : 1;
-  const charLabel = chars === 1 ? "1 char" : `${chars} chars`;
   if (lines > 1) {
-    return `Copied ${charLabel} · ${lines} lines`;
+    return translate("terminal.copied.multiline", { chars, lines });
   }
-  return `Copied ${charLabel}`;
+  return chars === 1
+    ? translate("terminal.copied.one")
+    : translate("terminal.copied.many", { chars });
 }
 
 /**
@@ -129,6 +163,8 @@ export interface TerminalSelectionOptions {
    * forwarding a raw mouse click to mouse-reporting TUIs.
    */
   onSingleClick?: (coords: XtermMouseCoords, event: MouseEvent) => boolean;
+  /** Translator for the copy confirmation notice (defaults to English). */
+  translate?: CopiedNoticeTranslator;
 }
 
 export function attachTerminalSelectionCopy(
@@ -170,7 +206,7 @@ export function attachTerminalSelectionCopy(
     const seq = ++copyRequestSeq;
     void copyTextToClipboard(selection).then((ok) => {
       if (disposed || !ok || seq !== copyRequestSeq) return;
-      onCopied(formatCopiedNotice(selection));
+      onCopied(formatCopiedNotice(selection, options?.translate));
     });
   };
 
@@ -309,6 +345,7 @@ export function attachTerminalSelectionCopy(
   container.addEventListener("mousedown", onContainerMouseDown, true);
 
   const selectionDisposable = term.onSelectionChange(() => {
+    if (quietSelectionTerminals.has(term)) return;
     if (mouseDragging) {
       selectionChangedDuringDrag = true;
       return;

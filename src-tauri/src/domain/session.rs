@@ -96,15 +96,6 @@ pub struct PtyOutputEvent {
     pub end_offset: u64,
 }
 
-/// Scrollback snapshot together with the stream position it covers.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScrollbackSnapshot {
-    pub data_b64: String,
-    pub generation: u64,
-    pub end_offset: u64,
-}
-
 /// Session state update emitted via Tauri event `"session-updated"`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

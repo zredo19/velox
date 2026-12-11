@@ -2,6 +2,11 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { AgentTheme, Rect, SceneMode } from "./types";
 import { runScene, type SceneLoop } from "./shared/sceneLoop";
 import type { SceneWorkerReply, SceneWorkerRequest } from "./sceneWorkerProtocol";
+import {
+  DEFAULT_SCENE_INTENSITY,
+  SCENE_INTENSITY_OPACITY,
+  type SceneIntensity,
+} from "./sceneIntensity";
 
 const MAX_DPR = 1.25;
 /** Every sprite scene has 4 layers: starfield, sky, emblem, mascot. */
@@ -263,11 +268,28 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
   );
 }
 
-export const ThemeBackground = memo(function ThemeBackground({ theme }: { theme: AgentTheme }) {
+export const ThemeBackground = memo(function ThemeBackground({
+  theme,
+  intensity = DEFAULT_SCENE_INTENSITY,
+}: {
+  theme: AgentTheme;
+  intensity?: SceneIntensity;
+}) {
   if (!theme.hasScene) return null;
+  const { scene, emblem } = SCENE_INTENSITY_OPACITY[intensity];
 
   return (
-    <div aria-hidden="true" className="velox-scene absolute inset-0 pointer-events-none">
+    <div
+      aria-hidden="true"
+      className="velox-scene absolute inset-0 pointer-events-none"
+      // Plain CSS opacity: the GPU compositor applies it, so the scene loop does no extra work.
+      style={
+        {
+          "--velox-scene-opacity": scene,
+          "--velox-emblem-opacity": emblem,
+        } as React.CSSProperties
+      }
+    >
       <SceneLayers theme={theme} />
     </div>
   );
