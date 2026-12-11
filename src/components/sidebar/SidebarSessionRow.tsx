@@ -360,12 +360,12 @@ export const SessionRow = memo(function SessionRow({
                 onRenameCancel();
               }
             }}
-            className="w-full bg-[var(--velox-canvas)] border border-[var(--velox-accent)]/55 rounded-[var(--velox-radius-sm)] px-1.5 py-0.5 text-[var(--velox-text-md)] text-[var(--velox-ink)] outline-none"
+            className="w-full bg-[var(--velox-canvas)] border border-[var(--velox-accent)]/55 rounded-[var(--velox-radius-sm)] px-1.5 py-0.5 text-[length:var(--velox-text-md)] text-[var(--velox-ink)] outline-none"
           />
         ) : (
           <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className={`truncate text-[var(--velox-text-md)] font-medium leading-[1.3] flex-1 min-w-0 ${
+              className={`truncate text-[length:var(--velox-text-md)] font-medium leading-[1.3] flex-1 min-w-0 ${
                 isAsleep ? "text-[var(--velox-ink-soft)]" : "text-[var(--velox-ink)]"
               }`}
             >
@@ -399,7 +399,7 @@ export const SessionRow = memo(function SessionRow({
 
         <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
           <span
-            className={`truncate text-[var(--velox-text-xs)] text-[var(--velox-ink-muted)] flex-1 min-w-0 ${
+            className={`truncate text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] flex-1 min-w-0 ${
               subtitleIsPath ? "font-mono" : ""
             }`}
           >

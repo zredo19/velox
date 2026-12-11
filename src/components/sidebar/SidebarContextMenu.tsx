@@ -278,7 +278,7 @@ export function SidebarContextMenu({
               onCloseMenu();
               onCloseSession(menuSession.id);
             }}
-            className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t("sidebar.menu.close")}</span>
@@ -334,7 +334,7 @@ export function SidebarContextMenu({
               onCloseMenu();
               onRemoveWorkspace?.(menuWorkspace.id);
             }}
-            className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t("sidebar.workspace.remove")}</span>

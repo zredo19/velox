@@ -1252,6 +1252,11 @@ export function App() {
             onTogglePeerFullControl={handleTogglePeerFullControl}
             onToggleCompletionSound={handleSetCompletionSound}
             onSave={handleSaveConfig}
+            // == Lane J ==
+            sceneIntensity={sceneIntensity}
+            onChangeSceneIntensity={handleChangeSceneIntensity}
+            onOpenMcpDrawer={handleToggleMcpDrawer}
+            onOpenUsage={handleOpenUsage}
           />
         )}
 

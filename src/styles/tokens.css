@@ -80,24 +80,26 @@
   --velox-info-border: rgba(3, 105, 161, 0.28);
 }
 
-/* Consistent visible keyboard focus across interactive controls */
-:where(
-  button,
-  a,
-  input,
-  select,
-  textarea,
-  [role="button"],
-  [role="menuitem"],
-  [role="tab"],
-  [role="switch"]
-):focus-visible {
-  outline: 2px solid var(--velox-focus-ring);
-  outline-offset: 1px;
-}
+/* Consistent visible keyboard focus across interactive controls (in @layer base so utilities can override on borderless inputs) */
+@layer base {
+  :where(
+    button,
+    a,
+    input,
+    select,
+    textarea,
+    [role="button"],
+    [role="menuitem"],
+    [role="tab"],
+    [role="switch"]
+  ):focus-visible {
+    outline: 2px solid var(--velox-focus-ring);
+    outline-offset: 1px;
+  }
 
-/* Dialog containers and xterm's hidden input should not display a focus outline */
-[tabindex="-1"]:focus-visible,
-.xterm-helper-textarea:focus-visible {
-  outline: none;
+  /* Dialog containers and xterm's hidden input should not display a focus outline */
+  [tabindex="-1"]:focus-visible,
+  .xterm-helper-textarea:focus-visible {
+    outline: none;
+  }
 }

@@ -115,7 +115,7 @@ const RamMcpPill = memo(function RamMcpPill({
       aria-label={t("titlebar.ramMcp.aria")}
       aria-pressed={mcpDrawerOpen}
       style={{ boxShadow: mcpDrawerOpen ? undefined : "var(--velox-pill-shadow)" }}
-      className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[var(--velox-text-xs)] font-mono tabular-nums transition-colors duration-[var(--velox-dur-fast)] cursor-pointer shrink-0 ${
+      className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[length:var(--velox-text-xs)] font-mono tabular-nums transition-colors duration-[var(--velox-dur-fast)] cursor-pointer shrink-0 ${
         mcpDrawerOpen
           ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/45 text-[var(--velox-ink)]"
           : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -321,7 +321,7 @@ export const TitleBar = memo(function TitleBar({
 
         <div className="flex items-center gap-1.5 pl-0.5 pr-1">
           <VeloxLogo className="w-[18px] h-[18px]" />
-          <span className="text-[var(--velox-text-md)] font-medium tracking-[-0.01em] text-[var(--velox-ink)]">
+          <span className="text-[length:var(--velox-text-md)] font-medium tracking-[-0.01em] text-[var(--velox-ink)]">
             Velox
           </span>
         </div>
@@ -333,7 +333,7 @@ export const TitleBar = memo(function TitleBar({
             onClick={onOpenLauncher}
             title={t("titlebar.new.tooltip")}
             aria-label={t("titlebar.new.aria")}
-            className="velox-accent-btn h-6 px-2 flex items-center gap-1 rounded-[var(--velox-radius-sm)] text-[var(--velox-text-sm)] font-medium text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 active:scale-[0.97] border border-[var(--velox-accent)]/28 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="velox-accent-btn h-6 px-2 flex items-center gap-1 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 active:scale-[0.97] border border-[var(--velox-accent)]/28 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{t("titlebar.new")}</span>
@@ -346,7 +346,7 @@ export const TitleBar = memo(function TitleBar({
           title={t("titlebar.palette.tooltip")}
           aria-label={t("titlebar.palette.aria")}
           style={{ boxShadow: "var(--velox-pill-shadow)" }}
-          className="h-6 px-2 inline-flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[var(--velox-text-xs)] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+          className="h-6 px-2 inline-flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
         >
           <Search className="w-3 h-3 shrink-0" />
           <span className="hidden md:inline">{t("titlebar.search")}</span>
@@ -375,13 +375,13 @@ export const TitleBar = memo(function TitleBar({
             <span
               data-tauri-drag-region
               title={activeSession.title}
-              className="text-[var(--velox-text-md)] font-medium text-[var(--velox-ink)] truncate shrink-0 max-w-[220px]"
+              className="text-[length:var(--velox-text-md)] font-medium text-[var(--velox-ink)] truncate shrink-0 max-w-[220px]"
             >
               {activeSession.title}
             </span>
             {activeSession.profile && (
               <span
-                className="text-[var(--velox-text-xs)] px-1.5 py-0.2 rounded-[var(--velox-radius-sm)] font-medium shrink-0 pointer-events-none"
+                className="text-[length:var(--velox-text-xs)] px-1.5 py-0.2 rounded-[var(--velox-radius-sm)] font-medium shrink-0 pointer-events-none"
                 style={{
                   backgroundColor:
                     activeSession.profile === "trabajo"
@@ -400,7 +400,7 @@ export const TitleBar = memo(function TitleBar({
               <span
                 data-tauri-drag-region
                 title={activeTaskTitle}
-                className="min-w-0 shrink text-[var(--velox-text-sm)] text-[var(--velox-ink-muted)] truncate hidden xl:inline"
+                className="min-w-0 shrink text-[length:var(--velox-text-sm)] text-[var(--velox-ink-muted)] truncate hidden xl:inline"
               >
                 · {activeTaskTitle}
               </span>
@@ -410,7 +410,7 @@ export const TitleBar = memo(function TitleBar({
               onClick={() => onCopyPath?.(activeSession.cwd)}
               title={t("titlebar.copyPath", { path: activeSession.cwd })}
               aria-label={t("titlebar.copyPath", { path: activeSession.cwd })}
-              className="shrink-0 text-[var(--velox-text-xs)] font-mono text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] truncate hidden lg:inline-flex items-center px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] hover:bg-[var(--velox-tint)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+              className="shrink-0 text-[length:var(--velox-text-xs)] font-mono text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] truncate hidden lg:inline-flex items-center px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] hover:bg-[var(--velox-tint)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
             >
               {cwdRepeatsTitle ? <Folder className="w-3 h-3" /> : cwdBasename}
             </button>
@@ -418,7 +418,7 @@ export const TitleBar = memo(function TitleBar({
         ) : (
           <span
             data-tauri-drag-region
-            className="text-[var(--velox-text-sm)] text-[var(--velox-ink-muted)] pointer-events-none"
+            className="text-[length:var(--velox-text-sm)] text-[var(--velox-ink-muted)] pointer-events-none"
           >
             {t("titlebar.ready")}
           </span>
@@ -434,7 +434,7 @@ export const TitleBar = memo(function TitleBar({
               onClick={onOpenSettings}
               title={t("titlebar.fullControl.tooltip", { label: fullControlLabel })}
               aria-label={fullControlLabel}
-              className="h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-warning-bg)] hover:brightness-110 border border-[var(--velox-warning-border)] text-[var(--velox-text-xs)] font-medium text-[var(--velox-warning-text-strong)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer shrink-0"
+              className="h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-warning-bg)] hover:brightness-110 border border-[var(--velox-warning-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-warning-text-strong)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer shrink-0"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--velox-warning)] animate-pulse shrink-0" />
               <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)] shrink-0" />
@@ -483,7 +483,7 @@ export const TitleBar = memo(function TitleBar({
                 aria-label={t("titlebar.team.aria")}
                 aria-expanded={teamPopoverOpen}
                 style={{ boxShadow: teamPopoverOpen ? undefined : "var(--velox-pill-shadow)" }}
-                className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[var(--velox-text-xs)] font-mono tabular-nums transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+                className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[length:var(--velox-text-xs)] font-mono tabular-nums transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
                   teamPopoverOpen
                     ? "bg-[var(--velox-active)] border-[var(--velox-border-strong)] text-[var(--velox-ink)]"
                     : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -559,7 +559,7 @@ export const TitleBar = memo(function TitleBar({
                 ref={moreMenuRef}
                 role="menu"
                 aria-label={t("titlebar.more.aria")}
-                className="fixed right-3 top-11 z-50 w-[248px] py-1.5 rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] animate-velox-pop-in"
+                className="fixed right-3 top-11 z-50 w-[268px] py-1.5 rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] animate-velox-pop-in"
               >
                 <div className="px-3 pt-1 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
                   {t("titlebar.more.section.views")}
@@ -570,14 +570,14 @@ export const TitleBar = memo(function TitleBar({
                     type="button"
                     role="menuitem"
                     onClick={() => runMoreAction(onToggleGraph)}
-                    className={`w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+                    className={`w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
                       graphOpen
                         ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
                         : "text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
                     }`}
                   >
                     <Network className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
-                    <span className="flex-1 truncate">{t("titlebar.graph.aria")}</span>
+                    <span className="flex-1 truncate">{t("titlebar.more.graph")}</span>
                     <span className="velox-kbd shrink-0">Ctrl+Shift+G</span>
                   </button>
                 )}
@@ -586,7 +586,7 @@ export const TitleBar = memo(function TitleBar({
                   type="button"
                   role="menuitem"
                   onClick={() => runMoreAction(() => setFlowOpen(true))}
-                  className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                 >
                   <Headphones className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
                   <span className="flex-1 truncate">{t("titlebar.more.flow")}</span>
@@ -598,7 +598,7 @@ export const TitleBar = memo(function TitleBar({
                     type="button"
                     role="menuitem"
                     onClick={() => runMoreAction(onOpenUsage)}
-                    className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                    className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                   >
                     <Gauge className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
                     <span className="flex-1 truncate">{t("titlebar.more.usage")}</span>
@@ -615,10 +615,10 @@ export const TitleBar = memo(function TitleBar({
                   type="button"
                   role="menuitem"
                   onClick={() => runMoreAction(onOpenThemes)}
-                  className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                 >
                   <Palette className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
-                  <span className="flex-1 truncate">{t("titlebar.themes.aria")}</span>
+                  <span className="flex-1 truncate">{t("titlebar.more.themes")}</span>
                   <span className="velox-kbd shrink-0">Ctrl+Shift+T</span>
                 </button>
 
@@ -626,7 +626,7 @@ export const TitleBar = memo(function TitleBar({
                   type="button"
                   role="menuitem"
                   onClick={() => runMoreAction(onToggleColorMode)}
-                  className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                 >
                   {colorMode === "dark" ? (
                     <Sun className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
@@ -634,7 +634,7 @@ export const TitleBar = memo(function TitleBar({
                     <Moon className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
                   )}
                   <span className="flex-1 truncate">
-                    {colorMode === "dark" ? t("titlebar.toLight.aria") : t("titlebar.toDark.aria")}
+                    {colorMode === "dark" ? t("titlebar.more.toLight") : t("titlebar.more.toDark")}
                   </span>
                   <span className="velox-kbd shrink-0">Ctrl+Shift+L</span>
                 </button>
@@ -643,7 +643,7 @@ export const TitleBar = memo(function TitleBar({
                   type="button"
                   role="menuitem"
                   onClick={() => runMoreAction(onOpenShortcuts)}
-                  className="w-full px-3 py-1.5 text-left text-[var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                 >
                   <Keyboard className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
                   <span className="flex-1 truncate">{t("titlebar.shortcuts.aria")}</span>

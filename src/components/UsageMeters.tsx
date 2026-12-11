@@ -160,7 +160,7 @@ export const UsageMeters = memo(function UsageMeters({
         style={{
           boxShadow: highest.level === "ok" ? "var(--velox-pill-shadow)" : undefined,
         }}
-        className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[var(--velox-text-xs)] font-mono tabular-nums transition-all duration-[var(--velox-dur-fast)] cursor-pointer ${
+        className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[length:var(--velox-text-xs)] font-mono tabular-nums transition-all duration-[var(--velox-dur-fast)] cursor-pointer ${
           LEVEL_CHIP_STYLES[highest.level]
         } ${stale ? "opacity-65" : ""}`}
       >
@@ -183,15 +183,15 @@ export const UsageMeters = memo(function UsageMeters({
           className="fixed top-11 z-50 w-[308px] max-w-[calc(100vw-24px)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] p-3 space-y-2.5 animate-velox-pop-in"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--velox-text-sm)] font-medium text-[var(--velox-ink)]">
+            <span className="text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink)] whitespace-nowrap">
               {t("usage.compact.title", { count: accounts.length })}
             </span>
             <button
               type="button"
               onClick={handleClick}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] text-[var(--velox-text-xs)] text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <SlidersHorizontal className="w-3 h-3" />
+              <SlidersHorizontal className="w-3 h-3 shrink-0" />
               <span>{t("usage.compact.customize")}</span>
             </button>
           </div>
@@ -212,19 +212,19 @@ export const UsageMeters = memo(function UsageMeters({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <NumberedAgentIcon account={account} className="w-3.5 h-3.5" />
-                      <span className="text-[var(--velox-text-sm)] font-medium text-[var(--velox-ink)] truncate">
+                      <span className="text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink)] truncate">
                         {accountName(account, config)}
                       </span>
                     </div>
                     <span
                       style={{ color: pctColor }}
-                      className="text-[var(--velox-text-xs)] font-mono font-medium tabular-nums shrink-0"
+                      className="text-[length:var(--velox-text-xs)] font-mono font-medium tabular-nums shrink-0"
                     >
                       {formatPercent(win.usedPercent)}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[var(--velox-text-xs)] text-[var(--velox-ink-muted)] shrink-0">
+                    <span className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] shrink-0">
                       {win.label}
                     </span>
                     <div className="flex-1 h-1.5 rounded-full bg-[var(--velox-tint-strong)] overflow-hidden">
@@ -237,7 +237,7 @@ export const UsageMeters = memo(function UsageMeters({
                       />
                     </div>
                     {reset && (
-                      <span className="text-[var(--velox-text-xs)] text-[var(--velox-ink-faint)] truncate max-w-[96px]">
+                      <span className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-faint)] truncate max-w-[96px]">
                         {reset}
                       </span>
                     )}

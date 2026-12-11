@@ -873,10 +873,10 @@ export const Sidebar = memo(function Sidebar({
     >
       {/* Header with filter toggle & "+ New" launcher button (Add Workspace lives in Workspaces section) */}
       <div className="flex items-center justify-between h-10 px-3 border-b border-[var(--velox-border-subtle)]">
-        <span className="text-[var(--velox-text-md)] font-medium text-[var(--velox-ink-secondary)]">
+        <span className="text-[length:var(--velox-text-md)] font-medium text-[var(--velox-ink-secondary)]">
           {t("sidebar.sessions")}
           {sessions.length > 0 && (
-            <span className="ml-1.5 font-mono text-[var(--velox-text-xs)] text-[var(--velox-ink-muted)] tabular-nums">
+            <span className="ml-1.5 font-mono text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] tabular-nums">
               {totalAwakeCount}/{sessions.length}
             </span>
           )}
@@ -902,7 +902,7 @@ export const Sidebar = memo(function Sidebar({
             onClick={onOpenLauncher}
             title={t("titlebar.new.tooltip")}
             aria-label={t("titlebar.new.aria")}
-            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-[var(--velox-radius-sm)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 active:scale-[0.97] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30 text-[var(--velox-text-sm)] font-medium transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-[var(--velox-radius-sm)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 active:scale-[0.97] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30 text-[length:var(--velox-text-sm)] font-medium transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t("titlebar.new")}</span>
