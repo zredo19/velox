@@ -105,6 +105,28 @@ fn archive_corrupt_file(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Ids of the sessions that were awake (not sleeping or exited) when `sessions.json` was last
+/// written: Velox saves the live statuses on exit, before killing the PTYs, so reopening can wake
+/// the same sessions again. Read before [`load_sessions`] normalizes everything to Sleeping.
+pub fn awake_session_ids() -> Vec<String> {
+    awake_session_ids_from(&sessions_file_path())
+}
+
+pub fn awake_session_ids_from(path: &Path) -> Vec<String> {
+    let sessions = match try_read_sessions_file(path) {
+        ReadParseOutcome::Parsed(s) => s,
+        _ => match try_read_sessions_file(&sessions_backup_path(path)) {
+            ReadParseOutcome::Parsed(s) => s,
+            _ => return Vec::new(),
+        },
+    };
+    sessions
+        .into_iter()
+        .filter(|s| !matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited))
+        .map(|s| s.id)
+        .collect()
+}
+
 enum ReadParseOutcome {
     Parsed(Vec<SessionRecord>),
     Corrupt(String),
@@ -336,6 +358,30 @@ mod tests {
             exit_code: Some(0),
             shared: false,
         }
+    }
+
+    #[test]
+    fn awake_ids_are_the_sessions_not_sleeping_or_exited() {
+        let dir = std::env::temp_dir().join(format!("velox-store-awake-{}", uuid::Uuid::new_v4()));
+        let file = dir.join("sessions.json");
+        let with = |id: &str, status| SessionRecord {
+            status,
+            ..sample_session(id, AgentKind::Claude, None)
+        };
+        let sessions = vec![
+            with("running", SessionStatus::Running),
+            with("idle", SessionStatus::Idle),
+            with("sleeping", SessionStatus::Sleeping),
+            with("exited", SessionStatus::Exited),
+            with("blocked", SessionStatus::Blocked),
+        ];
+        save_sessions_to(&file, &sessions).expect("save should succeed");
+        let awake = awake_session_ids_from(&file);
+        let missing = awake_session_ids_from(&dir.join("nope.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(awake, ["running", "idle", "blocked"]);
+        assert!(missing.is_empty());
     }
 
     #[test]

@@ -12,33 +12,40 @@ use crate::session::detector::{
 use crate::session::manager::{SessionManager, SessionTap};
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageEvent, LocalMessageReceipt,
-    LocalMessageStatus, LocalSessionInfo, PeerStatus, SendLocalMessageRequest, SendTaskRequest,
-    SessionTarget, TaskDirection, TaskTicket, TeamApi, TeamSnapshot, EVT_TEAM_LOCAL_MESSAGE,
-    EVT_TEAM_TASKS_UPDATED, EVT_TEAM_UPDATED,
+    LocalMessageStatus, LocalSessionInfo, PeerConnectionKind, PeerStatus, SendLocalMessageRequest,
+    SendTaskRequest, SessionTarget, TaskDirection, TaskTicket, TeamApi, TeamSnapshot,
+    EVT_TEAM_LOCAL_MESSAGE, EVT_TEAM_TASKS_UPDATED, EVT_TEAM_UPDATED,
 };
 use crate::team::client::PeerClient;
 use crate::team::delivery::{build_task_input, CHUNK_DELAY_MS};
+use crate::team::identity::{
+    format_invite_code, load_or_create_secret_key, parse_peer_input, team_key_path,
+};
 use crate::team::protocol::{
     RemoteSessionInfo, ServerMsg, TaskState, MAX_READ_LINES, MAX_SNAPSHOT_BYTES,
-    MAX_TASK_TEXT_BYTES, MAX_TERMINAL_INPUT_BYTES,
+    MAX_TASK_TEXT_BYTES, MAX_TERMINAL_INPUT_BYTES, TEAM_ALPN,
 };
-use crate::team::server::spawn_server;
+use crate::team::server::spawn_accept_loop;
 use crate::team::summary::{
     refresh_summary_batch, SummaryBatchItem, SummaryBatchResult, TranscriptFileMeta,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::Utc;
+use futures_util::StreamExt;
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::{presets, QuicTransportConfig};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -141,11 +148,17 @@ enum HubEventSink {
     Custom(Arc<dyn EventSink>),
 }
 
+enum TransportProfile {
+    Production,
+    LocalTest { lookup: MemoryLookup },
+}
+
 #[derive(Default)]
 struct ServerRuntimeState {
-    listen_addr: Option<SocketAddr>,
+    endpoint_ready: bool,
+    endpoint_addr: Option<EndpointAddr>,
+    home_relay_url: Option<String>,
     server_error: Option<String>,
-    tailscale_ip: Option<Ipv4Addr>,
 }
 
 #[derive(Default, Clone)]
@@ -153,54 +166,47 @@ struct PeerRuntimeState {
     online: bool,
     display_name: Option<String>,
     last_error: Option<String>,
+    connection_kind: Option<PeerConnectionKind>,
+    rtt_ms: Option<u32>,
     sessions: Vec<RemoteSessionInfo>,
     remote_full_control: bool,
 }
 
 struct ConnectionEntry {
     tx: mpsc::Sender<ServerMsg>,
-    remote_ip: Option<IpAddr>,
+    remote_id: EndpointId,
     peer_name: Option<String>,
-    /// Canonical `PeerConfig.name` verified against `remote_ip` (never spoofable via `Hello.peerName`).
-    verified_peer: Option<String>,
+    /// Canonical `PeerConfig.name` verified cryptographically via `conn.remote_id()`
+    /// (never spoofable via `Hello.peerName`).
+    verified_peer: String,
+    revoke_tx: watch::Sender<bool>,
     remote_full_control: bool,
     last_sent_full_control: Option<bool>,
     last_sent_include_sleeping: bool,
     task_timestamps: VecDeque<Instant>,
 }
 
-fn canonical_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
-        IpAddr::V4(_) => ip,
-    }
-}
-
-async fn resolve_peer_ips(host: &str, port: u16) -> Vec<IpAddr> {
-    let trimmed = host.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        return vec![canonical_ip(ip)];
-    }
-    let port = if port == 0 { 43120 } else { port };
-    match tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::net::lookup_host((trimmed, port)),
-    )
-    .await
-    {
-        Ok(Ok(addrs)) => addrs.map(|a| canonical_ip(a.ip())).collect(),
-        _ => Vec::new(),
-    }
+fn normalized_peer_id(raw: &str) -> String {
+    parse_peer_input(raw)
+        .map(|(id, _)| id.to_string())
+        .unwrap_or_else(|_| raw.trim().to_string())
 }
 
 fn peers_topology_eq(a: &[PeerConfig], b: &[PeerConfig]) -> bool {
     a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| x.name == y.name && x.host == y.host && x.port == y.port)
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.name == y.name
+                && normalized_peer_id(&x.endpoint_id) == normalized_peer_id(&y.endpoint_id)
+        })
+}
+
+fn build_quic_transport_config() -> QuicTransportConfig {
+    let mut builder =
+        QuicTransportConfig::builder().keep_alive_interval(Duration::from_secs(10));
+    if let Ok(idle) = Duration::from_secs(30).try_into() {
+        builder = builder.max_idle_timeout(Some(idle));
+    }
+    builder.build()
 }
 
 #[derive(Default)]
@@ -288,7 +294,9 @@ struct ServerTaskHandle {
 }
 
 struct LifecycleHandles {
+    endpoint: Option<Endpoint>,
     server: Option<ServerTaskHandle>,
+    relay_task: Option<JoinHandle<()>>,
     peers: Vec<(PeerConfig, Arc<PeerClient>)>,
     tick_shutdown: Option<oneshot::Sender<()>>,
     tick_task: Option<JoinHandle<()>>,
@@ -338,6 +346,9 @@ pub struct TeamHub {
     self_weak: Weak<Self>,
     sessions: Arc<dyn LocalSessions>,
     event_sink: RwLock<Option<HubEventSink>>,
+    profile: TransportProfile,
+    secret_key: Option<SecretKey>,
+    identity_error: Option<String>,
     config: RwLock<TeamConfig>,
     server_state: RwLock<ServerRuntimeState>,
     peer_states: RwLock<HashMap<String, PeerRuntimeState>>,
@@ -362,7 +373,21 @@ pub struct TeamHub {
 
 impl TeamHub {
     pub fn new(sessions: Arc<SessionManager>, config: TeamConfig) -> Arc<Self> {
-        Self::new_with_backends(sessions, None, config)
+        let (secret_key, identity_error) = match load_or_create_secret_key(&team_key_path()) {
+            Ok(key) => (Some(key), None),
+            Err(err) => {
+                tracing::error!(%err, "Failed to load Velox team identity key");
+                (None, Some(err.to_string()))
+            }
+        };
+        Self::new_inner(
+            sessions,
+            None,
+            config,
+            TransportProfile::Production,
+            secret_key,
+            identity_error,
+        )
     }
 
     pub fn new_with_backends(
@@ -370,12 +395,55 @@ impl TeamHub {
         event_sink: Option<Arc<dyn EventSink>>,
         config: TeamConfig,
     ) -> Arc<Self> {
+        Self::new_for_local_test(
+            sessions,
+            event_sink,
+            config,
+            SecretKey::generate(),
+            MemoryLookup::new(),
+        )
+    }
+
+    /// Constructs a `TeamHub` bound to an offline loopback `iroh` profile (`presets::Minimal`,
+    /// `RelayMode::Disabled`, shared `MemoryLookup`) for deterministic integration tests.
+    pub fn new_for_local_test(
+        sessions: Arc<dyn LocalSessions>,
+        event_sink: Option<Arc<dyn EventSink>>,
+        config: TeamConfig,
+        secret_key: SecretKey,
+        lookup: MemoryLookup,
+    ) -> Arc<Self> {
+        Self::new_inner(
+            sessions,
+            event_sink,
+            config,
+            TransportProfile::LocalTest { lookup },
+            Some(secret_key),
+            None,
+        )
+    }
+
+    fn new_inner(
+        sessions: Arc<dyn LocalSessions>,
+        event_sink: Option<Arc<dyn EventSink>>,
+        config: TeamConfig,
+        profile: TransportProfile,
+        secret_key: Option<SecretKey>,
+        identity_error: Option<String>,
+    ) -> Arc<Self> {
+        let initial_server_state = ServerRuntimeState {
+            server_error: identity_error.clone(),
+            ..ServerRuntimeState::default()
+        };
         Arc::new_cyclic(|self_weak| Self {
             self_weak: self_weak.clone(),
             sessions,
             event_sink: RwLock::new(event_sink.map(HubEventSink::Custom)),
+            profile,
+            secret_key,
+            identity_error,
             config: RwLock::new(config),
-            server_state: RwLock::new(ServerRuntimeState::default()),
+            server_state: RwLock::new(initial_server_state),
             peer_states: RwLock::new(HashMap::new()),
             shared_sessions: RwLock::new(SharedSessionsCache::default()),
             connections: Mutex::new(HashMap::new()),
@@ -392,7 +460,9 @@ impl TeamHub {
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
+                endpoint: None,
                 server: None,
+                relay_task: None,
                 peers: Vec::new(),
                 tick_shutdown: None,
                 tick_task: None,
@@ -406,7 +476,7 @@ impl TeamHub {
         self.start_headless();
     }
 
-    /// Starts server, peer clients, and background tick using the configured `EventSink`.
+    /// Starts endpoint, accept loop, peer clients, and background tick using the configured `EventSink`.
     pub fn start_headless(self: &Arc<Self>) {
         let hub = Arc::clone(self);
         spawn_on_runtime(async move {
@@ -416,7 +486,7 @@ impl TeamHub {
                 if hub.shutting_down.load(Ordering::SeqCst) {
                     return;
                 }
-                hub.restart_server_locked(&mut lc).await;
+                hub.restart_endpoint_locked(&mut lc).await;
                 hub.restart_clients_locked(&mut lc).await;
                 hub.start_tick_task_locked(&mut lc).await;
             }
@@ -437,24 +507,21 @@ impl TeamHub {
             prev
         };
 
-        let server_changed = prev.enabled != next.enabled
-            || prev.listen_port != next.listen_port
-            || prev.bind_host != next.bind_host
-            || prev.token != next.token
-            || prev.display_name != next.display_name;
+        let endpoint_changed = prev.enabled != next.enabled
+            || prev.relay_url.trim() != next.relay_url.trim();
 
-        let clients_changed = prev.enabled != next.enabled
-            || prev.token != next.token
+        let clients_changed = endpoint_changed
             || prev.display_name != next.display_name
             || !peers_topology_eq(&prev.peers, &next.peers);
 
-        if server_changed {
-            self.restart_server_locked(&mut lc).await;
+        if endpoint_changed {
+            self.stop_clients_locked(&mut lc).await;
+            self.restart_endpoint_locked(&mut lc).await;
         }
         if clients_changed {
             self.restart_clients_locked(&mut lc).await;
         } else {
-            // Hot-toggle full_control over existing PeerClient sockets without tearing down mirrors.
+            // Hot-toggle full_control over existing PeerClient streams without tearing down mirrors.
             for (peer_cfg, client) in lc.peers.iter_mut() {
                 if let Some(updated) = next.peers.iter().find(|p| p.name == peer_cfg.name) {
                     if peer_cfg.full_control != updated.full_control {
@@ -467,7 +534,7 @@ impl TeamHub {
         drop(lc);
 
         if clients_changed {
-            self.reverify_inbound_connections().await;
+            self.sync_inbound_allowlist();
         }
 
         // Immediately propagate full_control changes to every connected inbound teammate.
@@ -504,21 +571,22 @@ impl TeamHub {
             h.abort();
             let _ = h.await;
         }
-        if let Some(srv) = lc.server.take() {
-            let _ = srv.shutdown_tx.send(());
-            let _ = srv.task.await;
-        }
-        let peers = std::mem::take(&mut lc.peers);
-        for (_, client) in peers {
-            client.shutdown().await;
-        }
+        self.stop_clients_locked(&mut lc).await;
+        self.stop_endpoint_locked(&mut lc).await;
     }
 
-    pub fn server_addr(&self) -> Option<SocketAddr> {
+    /// Returns this machine's persistent `EndpointId` (Ed25519 public key), if loaded.
+    pub fn endpoint_id(&self) -> Option<EndpointId> {
+        self.secret_key.as_ref().map(SecretKey::public)
+    }
+
+    /// Returns the currently bound `EndpointAddr` while the iroh endpoint is active.
+    pub fn endpoint_addr(&self) -> Option<EndpointAddr> {
         self.server_state
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .listen_addr
+            .endpoint_addr
+            .clone()
     }
 
     pub async fn subscribe(&self, peer: &str, session_id: &str) -> VeloxResult<()> {
@@ -550,9 +618,9 @@ impl TeamHub {
 
         let peer_local_fc = {
             let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
-            if !cfg.enabled || cfg.token.trim().is_empty() {
+            if !cfg.enabled {
                 return Err(VeloxError::InvalidInput(
-                    "Team mode is disabled or token is empty".to_string(),
+                    "Team mode is disabled".to_string(),
                 ));
             }
             cfg.peers
@@ -692,11 +760,98 @@ impl TeamHub {
     // Internal & server/client coordination helpers
     // -----------------------------------------------------------------------
 
-    async fn restart_server_locked(self: &Arc<Self>, lc: &mut LifecycleHandles) {
+    async fn stop_clients_locked(&self, lc: &mut LifecycleHandles) {
+        let old_peers = std::mem::take(&mut lc.peers);
+        for (_, client) in old_peers {
+            client.shutdown().await;
+        }
+    }
+
+    async fn stop_endpoint_locked(&self, lc: &mut LifecycleHandles) {
         if let Some(srv) = lc.server.take() {
             let _ = srv.shutdown_tx.send(());
             let _ = srv.task.await;
         }
+        if let Some(relay_task) = lc.relay_task.take() {
+            relay_task.abort();
+            let _ = relay_task.await;
+        }
+        if let Some(ep) = lc.endpoint.take() {
+            if let TransportProfile::LocalTest { ref lookup } = self.profile {
+                lookup.remove_endpoint_info(ep.id());
+            }
+            ep.close().await;
+        }
+        self.set_endpoint_state(false, None, None, self.identity_error.clone());
+    }
+
+    async fn bind_endpoint(&self, cfg: &TeamConfig) -> Result<Endpoint, String> {
+        let Some(secret_key) = self.secret_key.clone() else {
+            return Err(self
+                .identity_error
+                .clone()
+                .unwrap_or_else(|| "Team identity key is unavailable".to_string()));
+        };
+
+        let transport_cfg = build_quic_transport_config();
+
+        match &self.profile {
+            TransportProfile::LocalTest { lookup } => {
+                let ep = Endpoint::builder(presets::Minimal)
+                    .secret_key(secret_key)
+                    .alpns(vec![TEAM_ALPN.to_vec()])
+                    .relay_mode(RelayMode::Disabled)
+                    .clear_ip_transports()
+                    .bind_addr((Ipv4Addr::LOCALHOST, 0))
+                    .map_err(|err| format!("Failed to configure loopback bind address: {err}"))?
+                    .address_lookup(lookup.clone())
+                    .transport_config(transport_cfg)
+                    .bind()
+                    .await
+                    .map_err(|err| format!("Failed to bind local test iroh endpoint: {err}"))?;
+                lookup.set_endpoint_info(ep.addr());
+                Ok(ep)
+            }
+            TransportProfile::Production => {
+                let mut builder = Endpoint::builder(presets::N0)
+                    .secret_key(secret_key)
+                    .alpns(vec![TEAM_ALPN.to_vec()])
+                    .transport_config(transport_cfg);
+
+                let relay_trimmed = cfg.relay_url.trim();
+                if !relay_trimmed.is_empty() {
+                    let relay_url: RelayUrl = relay_trimmed
+                        .parse()
+                        .map_err(|err| format!("Invalid custom relay URL '{relay_trimmed}': {err}"))?;
+                    builder = builder.relay_mode(RelayMode::custom([relay_url]));
+                }
+
+                let ep = builder
+                    .bind()
+                    .await
+                    .map_err(|err| format!("Failed to bind iroh P2P endpoint: {err}"))?;
+
+                match iroh_mdns_address_lookup::MdnsAddressLookup::builder().build(ep.id()) {
+                    Ok(mdns) => {
+                        if let Ok(lookup) = ep.address_lookup() {
+                            lookup.add(mdns);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            %err,
+                            "LAN mDNS address lookup unavailable; continuing with WAN discovery"
+                        );
+                    }
+                }
+
+                Ok(ep)
+            }
+        }
+    }
+
+    async fn restart_endpoint_locked(self: &Arc<Self>, lc: &mut LifecycleHandles) {
+        self.stop_endpoint_locked(lc).await;
 
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
@@ -704,22 +859,61 @@ impl TeamHub {
 
         let cfg = self.config_snapshot();
         if !cfg.enabled {
-            self.set_server_state(None, None, None);
             return;
         }
+
+        let endpoint = match self.bind_endpoint(&cfg).await {
+            Ok(ep) => ep,
+            Err(err) => {
+                tracing::warn!(%err, "Team iroh endpoint failed to start");
+                self.set_endpoint_state(false, None, None, Some(err));
+                return;
+            }
+        };
+
+        let addr = endpoint.addr();
+        tracing::info!(
+            endpoint_id = %endpoint.id().fmt_short(),
+            "Team iroh P2P endpoint ready"
+        );
+        self.set_endpoint_state(true, Some(addr), None, None);
+
         let (tx, rx) = oneshot::channel();
-        let task = spawn_server(Arc::clone(self), rx);
+        let task = spawn_accept_loop(endpoint.clone(), Arc::clone(self), rx);
         lc.server = Some(ServerTaskHandle {
             shutdown_tx: tx,
             task,
         });
+
+        if matches!(self.profile, TransportProfile::Production) {
+            let relay_hub = Arc::clone(self);
+            let relay_ep = endpoint.clone();
+            let relay_task = tokio::spawn(async move {
+                let mut stream = relay_ep.home_relay_status().stream();
+                let closed = relay_ep.closed();
+                tokio::pin!(closed);
+                loop {
+                    tokio::select! {
+                        _ = &mut closed => break,
+                        maybe_relays = stream.next() => {
+                            let Some(relays) = maybe_relays else { break; };
+                            let connected_url = relays
+                                .iter()
+                                .find(|r| r.is_connected())
+                                .map(|r| r.url().to_string());
+                            relay_hub.set_home_relay_url(connected_url);
+                        }
+                    }
+                }
+            });
+            lc.relay_task = Some(relay_task);
+        }
+
+        lc.endpoint = Some(endpoint);
     }
 
     async fn restart_clients_locked(self: &Arc<Self>, lc: &mut LifecycleHandles) {
-        let old_peers = std::mem::take(&mut lc.peers);
-        for (_, client) in old_peers {
-            client.shutdown().await;
-        }
+        self.stop_clients_locked(lc).await;
 
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
@@ -734,17 +928,21 @@ impl TeamHub {
             }
         }
 
-        if !cfg.enabled || cfg.token.trim().is_empty() {
+        if !cfg.enabled {
             return;
         }
+        let Some(endpoint) = lc.endpoint.clone() else {
+            return;
+        };
 
         let mut started = Vec::with_capacity(cfg.peers.len());
         for peer in cfg.peers {
             let client = PeerClient::start(
                 peer.clone(),
-                cfg.token.clone(),
+                endpoint.clone(),
                 cfg.display_name.clone(),
                 Arc::clone(self),
+                None,
             );
             started.push((peer, client));
         }
@@ -1021,14 +1219,6 @@ impl TeamHub {
             .clone()
     }
 
-    pub(crate) fn token_snapshot(&self) -> String {
-        self.config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .token
-            .clone()
-    }
-
     pub(crate) fn display_name(&self) -> String {
         self.config
             .read()
@@ -1089,88 +1279,65 @@ impl TeamHub {
             .collect()
     }
 
-    /// Matches an incoming `Hello.peerName` against configured `PeerConfig` entries AND verifies
-    /// that the socket's `remote_ip` resolves to that peer's configured `host` so a teammate
-    /// sharing the team token cannot impersonate another peer to obtain Control total.
-    async fn verify_peer_for_connection(
-        &self,
-        incoming_name: &str,
-        remote_ip: Option<IpAddr>,
-    ) -> Option<String> {
-        let cfg = self.config_snapshot();
-        let learned_display_names: HashMap<String, String> = {
-            let ps = self.peer_states.read().unwrap_or_else(|e| e.into_inner());
-            ps.iter()
-                .filter_map(|(k, st)| st.display_name.as_ref().map(|dn| (k.clone(), dn.clone())))
-                .collect()
-        };
-
-        let mut candidates: Vec<PeerConfig> = cfg
-            .peers
-            .iter()
-            .filter(|p| p.name.eq_ignore_ascii_case(incoming_name))
-            .cloned()
-            .collect();
-        if candidates.is_empty() {
-            candidates = cfg
-                .peers
-                .iter()
-                .filter(|p| {
-                    learned_display_names
-                        .get(&p.name)
-                        .is_some_and(|dn| dn.eq_ignore_ascii_case(incoming_name))
-                })
-                .cloned()
-                .collect();
+    /// Checks whether a TLS-authenticated `EndpointId` is allowlisted in `config.team.peers`,
+    /// returning the canonical `PeerConfig.name` if allowed.
+    pub(crate) fn resolve_allowed_peer_by_id(&self, remote_id: EndpointId) -> Option<String> {
+        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+        if !cfg.enabled {
+            return None;
         }
-
-        let Some(remote_ip) = remote_ip.map(canonical_ip) else {
-            return candidates.into_iter().next().map(|p| p.name);
-        };
-
-        for peer in &candidates {
-            let allowed_ips = resolve_peer_ips(&peer.host, peer.port).await;
-            if allowed_ips.contains(&remote_ip) {
-                return Some(peer.name.clone());
-            }
-        }
-
-        if !candidates.is_empty() {
-            tracing::warn!(
-                claimed_peer = %incoming_name,
-                %remote_ip,
-                "Rejecting Control total peer identity: remote IP does not match configured peer host"
-            );
-        }
-        None
+        cfg.peers.iter().find_map(|p| {
+            let (parsed_id, _) = parse_peer_input(&p.endpoint_id).ok()?;
+            (parsed_id == remote_id).then(|| p.name.clone())
+        })
     }
 
-    async fn reverify_inbound_connections(&self) {
-        let snapshot: Vec<(u64, String, Option<IpAddr>)> = {
+    /// Re-evaluates all active inbound connections after a peer-list update:
+    /// revokes (immediately terminates) any connection whose `EndpointId` was removed,
+    /// and updates `verified_peer` if a peer was renamed.
+    fn sync_inbound_allowlist(&self) {
+        let snapshot: Vec<(u64, EndpointId)> = {
             self.connections
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
-                .filter_map(|(&cid, c)| {
-                    c.peer_name
-                        .as_ref()
-                        .map(|n| (cid, n.clone(), c.remote_ip))
-                })
+                .map(|(&cid, c)| (cid, c.remote_id))
                 .collect()
         };
 
-        for (cid, name, remote_ip) in snapshot {
-            let verified = self.verify_peer_for_connection(&name, remote_ip).await;
+        let resolved: Vec<(u64, Option<String>)> = snapshot
+            .into_iter()
+            .map(|(cid, rid)| (cid, self.resolve_allowed_peer_by_id(rid)))
+            .collect();
+
+        let mut to_revoke = Vec::new();
+        {
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = conns.get_mut(&cid) {
-                if entry.peer_name.as_deref() == Some(name.as_str()) {
-                    entry.verified_peer = verified;
+            for (cid, maybe_name) in resolved {
+                if let Some(entry) = conns.get_mut(&cid) {
+                    match maybe_name {
+                        Some(canonical_name) => {
+                            entry.verified_peer = canonical_name;
+                        }
+                        None => {
+                            tracing::info!(
+                                conn_id = cid,
+                                remote_id = %entry.remote_id.fmt_short(),
+                                "Revoking inbound iroh connection after peer removal"
+                            );
+                            to_revoke.push(entry.revoke_tx.clone());
+                        }
+                    }
                 }
             }
         }
+
+        for revoke_tx in to_revoke {
+            let _ = revoke_tx.send(true);
+        }
     }
 
-    /// Resolves whether THIS machine enabled `full_control` for a verified `PeerConfig.name`.
+    /// Resolves whether THIS machine enabled `full_control` for a cryptographically verified `PeerConfig.name`.
     fn local_full_control_for_verified_peer(&self, verified_peer: &str) -> bool {
         self.config
             .read()
@@ -1189,14 +1356,11 @@ impl TeamHub {
                 None => return false,
             }
         };
-        let Some(name) = verified_peer else {
-            return false;
-        };
-        remote_fc && self.local_full_control_for_verified_peer(&name)
+        remote_fc && self.local_full_control_for_verified_peer(&verified_peer)
     }
 
     fn sync_inbound_full_control(&self) {
-        let conn_peers: Vec<(u64, Option<String>, bool)> = {
+        let conn_peers: Vec<(u64, String, bool)> = {
             self.connections
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1210,10 +1374,7 @@ impl TeamHub {
         let mut drop_sleeping_conns: Vec<u64> = Vec::new();
 
         for (cid, verified_peer, remote_fc) in conn_peers {
-            let local_fc = verified_peer
-                .as_deref()
-                .map(|n| self.local_full_control_for_verified_peer(n))
-                .unwrap_or(false);
+            let local_fc = self.local_full_control_for_verified_peer(&verified_peer);
             let mutual = local_fc && remote_fc;
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = conns.get_mut(&cid) {
@@ -1282,8 +1443,11 @@ impl TeamHub {
     pub(crate) fn register_connection(
         &self,
         tx: mpsc::Sender<ServerMsg>,
-        remote_ip: Option<IpAddr>,
-    ) -> u64 {
+        remote_id: EndpointId,
+        verified_peer: String,
+        revoke_tx: watch::Sender<bool>,
+    ) -> Option<(u64, bool)> {
+        let initial_local_fc = self.local_full_control_for_verified_peer(&verified_peer);
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         self.connections
             .lock()
@@ -1292,16 +1456,26 @@ impl TeamHub {
                 conn_id,
                 ConnectionEntry {
                     tx,
-                    remote_ip: remote_ip.map(canonical_ip),
+                    remote_id,
                     peer_name: None,
-                    verified_peer: None,
+                    verified_peer,
+                    revoke_tx,
                     remote_full_control: false,
-                    last_sent_full_control: None,
+                    last_sent_full_control: Some(initial_local_fc),
                     last_sent_include_sleeping: false,
                     task_timestamps: VecDeque::new(),
                 },
             );
-        conn_id
+
+        // Re-check allowlist after insertion to close any race with a concurrent `apply_config`.
+        if self.resolve_allowed_peer_by_id(remote_id).is_none() {
+            self.connections
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&conn_id);
+            return None;
+        }
+        Some((conn_id, initial_local_fc))
     }
 
     pub(crate) fn unregister_connection(&self, conn_id: u64) {
@@ -1328,42 +1502,45 @@ impl TeamHub {
         }
     }
 
-    pub(crate) async fn handle_client_hello(
+    pub(crate) fn handle_client_hello(
         &self,
         conn_id: u64,
         peer_name: String,
         remote_full_control: bool,
     ) {
-        let remote_ip = {
+        let verified_peer = {
             let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             match conns.get(&conn_id) {
-                Some(entry) => entry.remote_ip,
+                Some(entry) => entry.verified_peer.clone(),
                 None => return,
             }
         };
-        let verified_peer = self
-            .verify_peer_for_connection(&peer_name, remote_ip)
-            .await;
-        let local_fc = verified_peer
-            .as_deref()
-            .map(|n| self.local_full_control_for_verified_peer(n))
-            .unwrap_or(false);
+        let local_fc = self.local_full_control_for_verified_peer(&verified_peer);
         let mutual = local_fc && remote_full_control;
-        let tx = {
+        let display = if peer_name.trim().is_empty() {
+            verified_peer
+        } else {
+            peer_name
+        };
+
+        let (tx, send_fc, send_sleeping) = {
             let mut conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             let Some(entry) = conns.get_mut(&conn_id) else {
                 return;
             };
-            entry.peer_name = Some(peer_name);
-            entry.verified_peer = verified_peer;
+            entry.peer_name = Some(display);
             entry.remote_full_control = remote_full_control;
+            let send_fc = entry.last_sent_full_control != Some(local_fc);
             entry.last_sent_full_control = Some(local_fc);
+            let send_sleeping = mutual && !entry.last_sent_include_sleeping;
             entry.last_sent_include_sleeping = mutual;
-            entry.tx.clone()
+            (entry.tx.clone(), send_fc, send_sleeping)
         };
 
-        let _ = tx.try_send(ServerMsg::FullControl { enabled: local_fc });
-        if mutual {
+        if send_fc {
+            let _ = tx.try_send(ServerMsg::FullControl { enabled: local_fc });
+        }
+        if send_sleeping {
             let _ = tx.try_send(ServerMsg::Sessions {
                 sessions: self.shared_sessions_for_full_control(true),
             });
@@ -1374,14 +1551,12 @@ impl TeamHub {
     pub(crate) fn handle_client_full_control(&self, conn_id: u64, remote_full_control: bool) {
         let verified_peer = {
             let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            conns
-                .get(&conn_id)
-                .and_then(|c| c.verified_peer.clone())
+            match conns.get(&conn_id) {
+                Some(c) => c.verified_peer.clone(),
+                None => return,
+            }
         };
-        let local_fc = verified_peer
-            .as_deref()
-            .map(|n| self.local_full_control_for_verified_peer(n))
-            .unwrap_or(false);
+        let local_fc = self.local_full_control_for_verified_peer(&verified_peer);
         let mutual = local_fc && remote_full_control;
 
         let update = {
@@ -1725,6 +1900,7 @@ impl TeamHub {
         self.emit_tasks_updated();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fail_remote_task_delivery(
         &self,
         request_id: &str,
@@ -2179,21 +2355,36 @@ impl TeamHub {
         });
     }
 
-    pub(crate) fn set_server_state(
+    fn set_endpoint_state(
         &self,
-        listen_addr: Option<SocketAddr>,
+        endpoint_ready: bool,
+        endpoint_addr: Option<EndpointAddr>,
+        home_relay_url: Option<String>,
         server_error: Option<String>,
-        tailscale_ip: Option<Ipv4Addr>,
     ) {
         {
             let mut st = self.server_state.write().unwrap_or_else(|e| e.into_inner());
-            st.listen_addr = listen_addr;
+            st.endpoint_ready = endpoint_ready;
+            st.endpoint_addr = endpoint_addr;
+            st.home_relay_url = home_relay_url;
             st.server_error = server_error;
-            if tailscale_ip.is_some() || listen_addr.is_none() {
-                st.tailscale_ip = tailscale_ip;
-            }
         }
         self.emit_snapshot_if_changed(false, None);
+    }
+
+    fn set_home_relay_url(&self, home_relay_url: Option<String>) {
+        let changed = {
+            let mut st = self.server_state.write().unwrap_or_else(|e| e.into_inner());
+            if st.home_relay_url != home_relay_url {
+                st.home_relay_url = home_relay_url;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.emit_snapshot_if_changed(false, None);
+        }
     }
 
     pub(crate) fn set_peer_hello(&self, peer_name: &str, display_name: String, full_control: bool) {
@@ -2203,13 +2394,32 @@ impl TeamHub {
             entry.online = true;
             entry.display_name = Some(display_name);
             entry.last_error = None;
-            if full_control {
-                entry.remote_full_control = true;
-            }
+            entry.remote_full_control = full_control;
         }
-        // Re-sync inbound connections in case this peer was matched by its newly announced displayName.
         self.sync_inbound_full_control();
         self.emit_snapshot_if_changed(false, None);
+    }
+
+    pub(crate) fn set_peer_path(
+        &self,
+        peer_name: &str,
+        connection_kind: Option<PeerConnectionKind>,
+        rtt_ms: Option<u32>,
+    ) {
+        let changed = {
+            let mut ps = self.peer_states.write().unwrap_or_else(|e| e.into_inner());
+            let entry = ps.entry(peer_name.to_string()).or_default();
+            if entry.connection_kind != connection_kind || entry.rtt_ms != rtt_ms {
+                entry.connection_kind = connection_kind;
+                entry.rtt_ms = rtt_ms;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.emit_snapshot_if_changed(false, None);
+        }
     }
 
     pub(crate) fn set_peer_remote_full_control(&self, peer_name: &str, enabled: bool) {
@@ -2237,6 +2447,8 @@ impl TeamHub {
             let entry = ps.entry(peer_name.to_string()).or_default();
             entry.online = false;
             entry.remote_full_control = false;
+            entry.connection_kind = None;
+            entry.rtt_ms = None;
             entry.sessions.clear();
             entry.last_error = error;
         }
@@ -3243,7 +3455,7 @@ impl TeamHub {
             .read()
             .unwrap_or_else(|e| e.into_inner());
 
-        let conn_snapshot: Vec<(String, Option<String>, bool)> = {
+        let conn_snapshot: Vec<(String, String, bool)> = {
             self.connections
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -3271,11 +3483,9 @@ impl TeamHub {
             .iter()
             .map(|p| {
                 let st = peer_states.get(&p.name).cloned().unwrap_or_default();
-                let inbound_remote_fc = conn_snapshot.iter().any(|(_, verified, rfc)| {
-                    *rfc && verified
-                        .as_deref()
-                        .is_some_and(|vn| vn.eq_ignore_ascii_case(&p.name))
-                });
+                let inbound_remote_fc = conn_snapshot
+                    .iter()
+                    .any(|(_, verified, rfc)| *rfc && verified.eq_ignore_ascii_case(&p.name));
                 let remote_full_control = if st.online {
                     st.remote_full_control
                 } else {
@@ -3288,11 +3498,12 @@ impl TeamHub {
                 }
                 PeerStatus {
                     name: p.name.clone(),
-                    host: p.host.clone(),
-                    port: p.port,
+                    endpoint_id: normalized_peer_id(&p.endpoint_id),
                     online: st.online,
                     display_name: st.display_name,
                     last_error: st.last_error,
+                    connection_kind: if st.online { st.connection_kind } else { None },
+                    rtt_ms: if st.online { st.rtt_ms } else { None },
                     sessions: st.sessions,
                     local_full_control: p.full_control,
                     remote_full_control,
@@ -3305,13 +3516,18 @@ impl TeamHub {
             .unwrap_or_else(|| self.collect_local_sessions(true, refresh_summaries_if_disabled));
 
         let watchers: Vec<String> = conn_snapshot.into_iter().map(|(n, _, _)| n).collect();
+        let endpoint_id_val = self.secret_key.as_ref().map(SecretKey::public);
+        let endpoint_id = endpoint_id_val.map(|id| id.to_string());
+        let invite_code = endpoint_id_val.map(|id| format_invite_code(id, &cfg.display_name));
 
         TeamSnapshot {
             enabled: cfg.enabled,
             display_name: cfg.display_name,
-            listen_addr: srv.listen_addr.map(|a| a.to_string()),
+            endpoint_id,
+            invite_code,
+            endpoint_ready: srv.endpoint_ready,
+            home_relay_url: srv.home_relay_url.clone(),
             server_error: srv.server_error.clone(),
-            tailscale_ip: srv.tailscale_ip.map(|ip| ip.to_string()),
             peers,
             local_sessions,
             watchers,
@@ -3387,9 +3603,9 @@ impl TeamApi for TeamHub {
                     Ok(ticket)
                 }
                 Some(peer_name) => {
-                    if !cfg.enabled || cfg.token.trim().is_empty() {
+                    if !cfg.enabled {
                         return Err(VeloxError::InvalidInput(
-                            "Team mode is disabled or token is empty".to_string(),
+                            "Team mode is disabled".to_string(),
                         ));
                     }
 
@@ -3632,9 +3848,10 @@ pub fn compact_snapshot_bytes(raw: &[u8], cols: u16, rows: u16) -> Vec<u8> {
             }
             // Push all `actual_sb` lines above the visible viewport into scrollback so
             // `state_formatted()`'s ClearScreen (`\x1b[2J`) clears only blank viewport rows.
-            for _ in 0..usize::from(safe_rows).saturating_sub(1) {
-                out.push(b'\n');
-            }
+            out.extend(std::iter::repeat_n(
+                b'\n',
+                usize::from(safe_rows).saturating_sub(1),
+            ));
             parser.screen_mut().set_scrollback(0);
         }
         out.extend_from_slice(&parser.screen().state_formatted());
@@ -3840,17 +4057,15 @@ mod render_tests {
 
     #[tokio::test]
     async fn mutual_full_control_hot_toggle_all_four_states_and_instant_cutoff() {
+        let ben_id = SecretKey::generate().public();
         let mut cfg = TeamConfig {
             enabled: true,
             display_name: "Rodolfo".to_string(),
-            listen_port: 0,
-            bind_host: "127.0.0.1".to_string(),
-            token: "tok".to_string(),
             auto_approve_local: false,
+            relay_url: String::new(),
             peers: vec![PeerConfig {
                 name: "Benjamin".to_string(),
-                host: "127.0.0.1".to_string(),
-                port: 43220,
+                endpoint_id: ben_id.to_string(),
                 full_control: false,
             }],
         };
@@ -3861,13 +4076,15 @@ mod render_tests {
             cfg.clone(),
         );
         let (tx, mut rx) = mpsc::channel::<ServerMsg>(32);
-        let conn_id = hub.register_connection(tx, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        let (revoke_tx, _revoke_rx) = watch::channel(false);
+        let (conn_id, initial_fc) = hub
+            .register_connection(tx, ben_id, "Benjamin".to_string(), revoke_tx)
+            .expect("allowlisted peer");
+        assert!(!initial_fc);
 
         // (local=false, remote=false) -> inactive
-        hub.handle_client_hello(conn_id, "Benjamin".to_string(), false)
-            .await;
+        hub.handle_client_hello(conn_id, "Benjamin".to_string(), false);
         assert!(!hub.is_conn_mutual_full_control(conn_id));
-        assert_eq!(rx.try_recv().ok(), Some(ServerMsg::FullControl { enabled: false }));
         assert!(hub.snapshot().full_control_peers.is_empty());
 
         // (local=false, remote=true) -> still inactive
@@ -3915,25 +4132,23 @@ mod render_tests {
     }
 
     #[tokio::test]
-    async fn spoofed_peer_name_from_wrong_ip_cannot_activate_full_control() {
+    async fn spoofed_peer_name_from_wrong_endpoint_id_cannot_activate_full_control() {
+        let trusted_id = SecretKey::generate().public();
+        let untrusted_id = SecretKey::generate().public();
         let cfg = TeamConfig {
             enabled: true,
             display_name: "Rodolfo".to_string(),
-            listen_port: 0,
-            bind_host: "127.0.0.1".to_string(),
-            token: "shared-team-token".to_string(),
             auto_approve_local: false,
+            relay_url: String::new(),
             peers: vec![
                 PeerConfig {
                     name: "TrustedPeer".to_string(),
-                    host: "100.64.0.10".to_string(),
-                    port: 43220,
+                    endpoint_id: trusted_id.to_string(),
                     full_control: true,
                 },
                 PeerConfig {
                     name: "UntrustedPeer".to_string(),
-                    host: "100.64.0.20".to_string(),
-                    port: 43220,
+                    endpoint_id: untrusted_id.to_string(),
                     full_control: false,
                 },
             ],
@@ -3945,33 +4160,31 @@ mod render_tests {
             cfg,
         );
 
-        // UntrustedPeer connects from 100.64.0.20 claiming to be "TrustedPeer" with full_control=true.
-        let (tx, mut rx) = mpsc::channel::<ServerMsg>(32);
-        let spoof_conn = hub.register_connection(tx, Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 20))));
-        hub.handle_client_hello(spoof_conn, "TrustedPeer".to_string(), true)
-            .await;
+        // UntrustedPeer connects with its verified EndpointId claiming Hello.peerName="TrustedPeer" and full_control=true.
+        let (tx, _rx) = mpsc::channel::<ServerMsg>(32);
+        let (revoke_tx, _revoke_rx) = watch::channel(false);
+        let (spoof_conn, initial_fc) = hub
+            .register_connection(tx, untrusted_id, "UntrustedPeer".to_string(), revoke_tx)
+            .expect("allowlisted untrusted peer");
+        assert!(!initial_fc);
+        hub.handle_client_hello(spoof_conn, "TrustedPeer".to_string(), true);
 
         assert!(
             !hub.is_conn_mutual_full_control(spoof_conn),
-            "spoofed peerName from mismatched IP must NEVER gain Control total"
-        );
-        assert_eq!(
-            rx.try_recv().ok(),
-            Some(ServerMsg::FullControl { enabled: false })
+            "spoofed peerName from mismatched EndpointId must NEVER gain Control total"
         );
         assert!(hub.snapshot().full_control_peers.is_empty());
 
-        // Real TrustedPeer connecting from 100.64.0.10 MUST succeed.
-        let (tx2, mut rx2) = mpsc::channel::<ServerMsg>(32);
-        let legit_conn = hub.register_connection(tx2, Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10))));
-        hub.handle_client_hello(legit_conn, "TrustedPeer".to_string(), true)
-            .await;
+        // Real TrustedPeer connecting with trusted_id MUST succeed.
+        let (tx2, _rx2) = mpsc::channel::<ServerMsg>(32);
+        let (revoke_tx2, _revoke_rx2) = watch::channel(false);
+        let (legit_conn, initial_fc2) = hub
+            .register_connection(tx2, trusted_id, "TrustedPeer".to_string(), revoke_tx2)
+            .expect("allowlisted trusted peer");
+        assert!(initial_fc2);
+        hub.handle_client_hello(legit_conn, "TrustedPeer".to_string(), true);
 
         assert!(hub.is_conn_mutual_full_control(legit_conn));
-        assert_eq!(
-            rx2.try_recv().ok(),
-            Some(ServerMsg::FullControl { enabled: true })
-        );
         assert_eq!(
             hub.snapshot().full_control_peers,
             vec!["TrustedPeer".to_string()]
@@ -4152,17 +4365,15 @@ mod render_tests {
             }
         }
 
+        let ben_id = SecretKey::generate().public();
         let cfg = TeamConfig {
             enabled: true,
             display_name: "Host".to_string(),
-            listen_port: 0,
-            bind_host: "127.0.0.1".to_string(),
-            token: "tok".to_string(),
             auto_approve_local: false,
+            relay_url: String::new(),
             peers: vec![PeerConfig {
                 name: "Benja".to_string(),
-                host: "127.0.0.1".to_string(),
-                port: 43220,
+                endpoint_id: ben_id.to_string(),
                 full_control: true,
             }],
         };
@@ -4173,9 +4384,11 @@ mod render_tests {
         });
         let hub = TeamHub::new_with_backends(sess.clone(), None, cfg);
         let (tx, mut rx) = mpsc::channel::<ServerMsg>(32);
-        let conn_id = hub.register_connection(tx, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        hub.handle_client_hello(conn_id, "Benja".to_string(), true)
-            .await;
+        let (revoke_tx, _revoke_rx) = watch::channel(false);
+        let (conn_id, _) = hub
+            .register_connection(tx, ben_id, "Benja".to_string(), revoke_tx)
+            .expect("allowlisted peer");
+        hub.handle_client_hello(conn_id, "Benja".to_string(), true);
         while rx.try_recv().is_ok() {}
 
         // Send 3 keystrokes while the session is Sleeping / async Starting

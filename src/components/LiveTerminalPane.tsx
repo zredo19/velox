@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -37,6 +37,8 @@ const WEBGL_RELEASE_DELAY_MS = 15_000;
 const HIDDEN_FLUSH_MS = 250;
 /** Cap queued bytes for a hidden tab so large bursts flush rather than growing unboundedly. */
 const HIDDEN_MAX_QUEUED_BYTES = 512 * 1024;
+/** A scroll this soon after a wheel/key/pointer action is the user's; later ones come from output. */
+const USER_SCROLL_WINDOW_MS = 400;
 
 export const LiveTerminalPane = memo(function LiveTerminalPane({
   session,
@@ -58,6 +60,10 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
   const flushPendingWritesRef = useRef<(() => void) | null>(null);
   const pinnedToBottomRef = useRef(true);
   const savedViewportYRef = useRef<number | null>(null);
+  // Line the user scrolled to, tracked through scrollback trimming (gone if output clears it).
+  const viewportAnchorRef = useRef<IMarker | null>(null);
+  const lastUserScrollAtRef = useRef(0);
+  const userPointerDownRef = useRef(false);
   const suppressScrollTrackRef = useRef(false);
   const scrollVerifyRafRef = useRef<number | null>(null);
   const scrollReleaseRafRef = useRef<number | null>(null);
@@ -394,6 +400,36 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       term.focus();
     }
 
+    const setAnchor = (viewportY: number | null) => {
+      viewportAnchorRef.current?.dispose();
+      viewportAnchorRef.current = null;
+      if (viewportY === null) return;
+      const buf = term.buffer.active;
+      viewportAnchorRef.current = term.registerMarker(viewportY - (buf.baseY + buf.cursorY)) ?? null;
+    };
+
+    // Only the user decides whether the pane follows the output. Scrolls caused by the output
+    // itself (an agent clearing and redrawing its scrollback, for one) must not re-pin it.
+    const markUserScroll = () => {
+      lastUserScrollAtRef.current = performance.now();
+    };
+    const onWheel = (ev: WheelEvent) => {
+      markUserScroll();
+      if (ev.deltaY < 0 && term.buffer.active.baseY > 0) pinnedToBottomRef.current = false;
+    };
+    const onPointerDown = () => {
+      userPointerDownRef.current = true;
+      markUserScroll();
+    };
+    const onPointerUp = () => {
+      if (userPointerDownRef.current) markUserScroll();
+      userPointerDownRef.current = false;
+    };
+    container.addEventListener("wheel", onWheel, { capture: true, passive: true });
+    container.addEventListener("keydown", markUserScroll, { capture: true });
+    container.addEventListener("pointerdown", onPointerDown, { capture: true });
+    window.addEventListener("pointerup", onPointerUp, { capture: true });
+
     const scrollDisposable = term.onScroll((newViewportY) => {
       if (
         !isActiveRef.current ||
@@ -402,9 +438,14 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       ) {
         return;
       }
+      const byUser =
+        userPointerDownRef.current ||
+        performance.now() - lastUserScrollAtRef.current < USER_SCROLL_WINDOW_MS;
+      if (!byUser) return;
       const atBottom = newViewportY >= term.buffer.active.baseY;
       pinnedToBottomRef.current = atBottom;
       savedViewportYRef.current = atBottom ? null : newViewportY;
+      setAnchor(atBottom ? null : newViewportY);
     });
 
     const dataDisposable = term.onData((data) => {
@@ -459,10 +500,29 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       queuedBytes = 0;
       const keepPinned = pinnedToBottomRef.current;
       term.write(batch, () => {
-        if (!disposed && isActiveRef.current && keepPinned && pinnedToBottomRef.current) {
-          if (term.buffer.active.viewportY !== term.buffer.active.baseY) {
-            term.scrollToBottom();
+        if (disposed || !isActiveRef.current) return;
+        const buf = term.buffer.active;
+        if (keepPinned && pinnedToBottomRef.current) {
+          if (buf.viewportY !== buf.baseY) term.scrollToBottom();
+          return;
+        }
+        if (pinnedToBottomRef.current || userPointerDownRef.current) return;
+        // Scrolled up: keep the user's line on screen even if the output moved the viewport
+        // (the anchor follows trimming; a cleared scrollback falls back to the saved row).
+        const anchor = viewportAnchorRef.current;
+        const wanted =
+          anchor && !anchor.isDisposed && anchor.line >= 0 ? anchor.line : savedViewportYRef.current;
+        if (wanted === null) return;
+        const target = Math.min(wanted, buf.baseY);
+        if (buf.viewportY !== target) {
+          suppressScrollTrackRef.current = true;
+          try {
+            term.scrollToLine(target);
+          } finally {
+            suppressScrollTrackRef.current = false;
           }
+          savedViewportYRef.current = target;
+          if (!anchor || anchor.isDisposed) setAnchor(target);
         }
       });
     };
@@ -582,6 +642,12 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
         scrollReleaseRafRef.current = null;
       }
       suppressScrollTrackRef.current = false;
+      container.removeEventListener("wheel", onWheel, { capture: true });
+      container.removeEventListener("keydown", markUserScroll, { capture: true });
+      container.removeEventListener("pointerdown", onPointerDown, { capture: true });
+      window.removeEventListener("pointerup", onPointerUp, { capture: true });
+      viewportAnchorRef.current?.dispose();
+      viewportAnchorRef.current = null;
       writeQueue.length = 0;
       queuedBytes = 0;
       observer.disconnect();

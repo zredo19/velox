@@ -10,18 +10,32 @@ use std::pin::Pin;
 /// Boxed `Send` future, so `TeamApi` stays object safe (`Arc<dyn TeamApi>`).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Transport path currently used to reach an online teammate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerConnectionKind {
+    Direct,
+    Relay,
+}
+
 /// Connection state of one configured teammate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerStatus {
     /// `PeerConfig.name` (the label used everywhere in the UI and MCP tools).
     pub name: String,
-    pub host: String,
-    pub port: u16,
+    /// Configured iroh `EndpointId` (Ed25519 public key).
+    pub endpoint_id: String,
     pub online: bool,
     /// `displayName` the peer announced in its `Hello`.
     pub display_name: Option<String>,
     pub last_error: Option<String>,
+    /// Active connection path (`direct` UDP P2P or `relay` fallback; `None` while offline).
+    #[serde(default)]
+    pub connection_kind: Option<PeerConnectionKind>,
+    /// Smoothed/bucketed RTT in milliseconds (`None` while offline).
+    #[serde(default)]
+    pub rtt_ms: Option<u32>,
     /// That peer's shared sessions (empty while offline).
     pub sessions: Vec<RemoteSessionInfo>,
     /// Whether THIS machine enabled "Control total" for this peer.
@@ -51,14 +65,19 @@ pub struct LocalSessionInfo {
 pub struct TeamSnapshot {
     pub enabled: bool,
     pub display_name: String,
-    /// "100.123.172.42:43120" while the team server is listening.
-    pub listen_addr: Option<String>,
+    /// This machine's persistent iroh EndpointId (always shown so user can copy before enabling).
+    pub endpoint_id: Option<String>,
+    /// Shareable invite URI (`velox://<endpointId>?name=<displayName>`).
+    pub invite_code: Option<String>,
+    /// True once the iroh endpoint is bound and ready to accept connections.
+    pub endpoint_ready: bool,
+    /// Active home relay URL (if connected to a relay for NAT traversal / fallback).
+    pub home_relay_url: Option<String>,
     pub server_error: Option<String>,
-    pub tailscale_ip: Option<String>,
     pub peers: Vec<PeerStatus>,
     /// Live (non-sleeping) sessions of this machine.
     pub local_sessions: Vec<LocalSessionInfo>,
-    /// Display names of teammates currently connected to this machine's server.
+    /// Display names of teammates currently connected to this machine's endpoint.
     pub watchers: Vec<String>,
     /// Display/config names of teammates with mutual "Control total" currently active.
     #[serde(default)]

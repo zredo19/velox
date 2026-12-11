@@ -63,6 +63,29 @@ let state: FlowState = load();
 const listeners = new Set<() => void>();
 const completeListeners = new Set<() => void>();
 let focusTimer: number | undefined;
+
+/** Another music source (Spotify) that shares the title bar button and the shortcut. */
+export interface ExternalPlayer {
+  /** Flow music is about to play: the other source must go quiet. */
+  onFlowStart: () => void;
+  /** The shortcut / play button should act on this source instead of flow music. */
+  handlesToggle: () => boolean;
+  toggle: () => void;
+  pause: () => void;
+  isPlaying: () => boolean;
+  /** What it plays, for tooltips. */
+  label: () => string | null;
+}
+
+let external: ExternalPlayer | null = null;
+
+export function registerExternalPlayer(player: ExternalPlayer): void {
+  external = player;
+}
+
+export function externalPlayer(): ExternalPlayer | null {
+  return external;
+}
 let unlistenRadio: (() => void) | undefined;
 
 function persist() {
@@ -115,6 +138,7 @@ export async function playFlow(key: SourceKey = state.selected): Promise<void> {
   const source = sourceFromKey(key) ?? sourceFromKey("scene:lofi")!;
   unlistenRadio?.();
   unlistenRadio = undefined;
+  external?.onFlowStart();
   set({ selected: key, loading: true, error: null });
   try {
     setMusicVolume(state.volume);
@@ -148,6 +172,7 @@ export function stopFlowMusic(): void {
 
 export function toggleFlowMusic(): void {
   if (state.playing || state.loading) stopFlowMusic();
+  else if (external?.handlesToggle()) external.toggle();
   else void playFlow();
 }
 
@@ -165,6 +190,7 @@ function finishFocus() {
   focusTimer = undefined;
   set({ focusEndsAt: null });
   stopFlowMusic();
+  if (external?.isPlaying()) external.pause();
   playCompletionSound(true);
   for (const l of completeListeners) l();
 }
@@ -173,7 +199,7 @@ function finishFocus() {
 export function startFocus(): void {
   window.clearInterval(focusTimer);
   set({ focusEndsAt: Date.now() + state.focusMinutes * 60_000 });
-  if (!state.playing) void playFlow();
+  if (!state.playing && !external?.isPlaying()) void playFlow();
   focusTimer = window.setInterval(() => {
     if (state.focusEndsAt && Date.now() >= state.focusEndsAt) finishFocus();
     else for (const l of listeners) l(); // let the countdown re-render

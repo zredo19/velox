@@ -1,9 +1,8 @@
 //! Antigravity: `agy usage --json` reports the quota of the account the CLI is logged into
 //! (per model group: a 5-hour and a weekly bucket with `remaining_fraction`).
 //!
-//! AGY profiles share one OS credential that Velox swaps before each launch, so the command
-//! always measures the account active right now; with several profiles there is one meter
-//! for "the active account" instead of one per profile.
+//! AGY profiles share one OS credential that Velox swaps before each launch: with several
+//! profiles each one is measured in turn under the same lock tabs use to swap it.
 
 use super::{UsageAccount, UsageStatus, UsageWindow, WindowScope};
 use crate::domain::agent::{find_executable, AgentKind};
@@ -79,27 +78,15 @@ fn agy_executable() -> Option<PathBuf> {
     find_executable(&["agy.exe", "agy.cmd", "agy"], &fallback)
 }
 
-async fn run_usage(exe: &Path) -> Result<Vec<UsageWindow>, String> {
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.args(["usage", "--json"])
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-
-    let output = tokio::time::timeout(COMMAND_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| "`agy usage` tardó demasiado".to_string())?
-        .map_err(|e| format!("No se pudo ejecutar agy: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+/// Windows from the stdout of `agy usage --json`.
+fn windows_from_output(stdout: &str) -> Result<Vec<UsageWindow>, String> {
     let json: Value = stdout
         .lines()
         .rev()
         .find_map(|l| serde_json::from_str(l.trim()).ok())
-        .ok_or_else(|| "`agy usage` no devolvió JSON (¿sesión iniciada en agy?)".to_string())?;
+        .ok_or_else(|| {
+            "`agy usage` no devolvió JSON (¿agy desactualizado? corre `agy update`)".to_string()
+        })?;
     if json.get("status").and_then(Value::as_str).is_some_and(|s| s != "SUCCESS") {
         return Err("`agy usage` falló: inicia sesión en Antigravity".to_string());
     }
@@ -110,29 +97,71 @@ async fn run_usage(exe: &Path) -> Result<Vec<UsageWindow>, String> {
     Ok(windows)
 }
 
-fn has_profiles(root: &Path) -> bool {
-    std::fs::read_dir(root.join("profiles"))
+/// Run `agy usage --json` and wait for it (blocking), killing it after [`COMMAND_TIMEOUT`].
+fn run_usage_blocking(exe: &Path) -> Result<Vec<UsageWindow>, String> {
+    use std::io::Read;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["usage", "--json"])
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("No se pudo ejecutar agy: {e}"))?;
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        if let Some(pipe) = stdout.as_mut() {
+            let _ = pipe.read_to_string(&mut out);
+        }
+        out
+    });
+    let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("`agy usage` tardó demasiado".to_string());
+            }
+        }
+    }
+    windows_from_output(&reader.join().unwrap_or_default())
+}
+
+fn profile_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root.join("profiles"))
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| e.path().is_dir())
+        .filter(|e| e.path().join("token.json").is_file())
+        .filter_map(|e| e.file_name().to_str().map(ToOwned::to_owned))
+        .filter(|n| super::is_profile_name(n))
+        .collect();
+    names.sort();
+    names
 }
 
-pub(super) async fn collect(home: &Path) -> Vec<UsageAccount> {
-    let root = home.join(".gemini").join("antigravity-cli");
-    if !root.is_dir() {
-        return Vec::new();
-    }
-    let mut account = UsageAccount::new("agy:default".to_string(), "agy", AgentKind::Agy, "Antigravity");
-    if has_profiles(&root) {
-        account.profile = Some("cuenta activa".to_string());
-    }
+/// E-mail stored in a profile's token, shown next to the meter.
+fn profile_email(root: &Path, profile: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(root.join("profiles").join(profile).join("token.json")).ok()?;
+    let json: Value = serde_json::from_str(&raw).ok()?;
+    json.get("id_token_email")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
 
-    let Some(exe) = agy_executable() else {
-        account.message = Some("No se encontró agy.exe".to_string());
-        return vec![account];
-    };
-    match run_usage(&exe).await {
+fn finish(account: &mut UsageAccount, result: Result<Vec<UsageWindow>, String>) {
+    match result {
         Ok(windows) => {
             account.windows = windows;
             account.status = UsageStatus::Ok;
@@ -143,7 +172,66 @@ pub(super) async fn collect(home: &Path) -> Vec<UsageAccount> {
             account.message = Some(message);
         }
     }
-    vec![account]
+}
+
+/// One meter per AGY profile. Profiles share one OS credential, so each is measured while
+/// holding the same lease Velox uses to open tabs on it (the active profile goes first, and
+/// it is active again at the end).
+fn collect_profiles(root: &Path, exe: &Path, profiles: &[String]) -> Vec<UsageAccount> {
+    let original = crate::session::detector::read_active_agy_profile();
+    let mut order: Vec<&String> = profiles.iter().collect();
+    order.sort_by_key(|p| Some(p.as_str()) != original.as_deref());
+
+    let mut accounts = Vec::new();
+    let mut last = original.clone();
+    for profile in order {
+        let mut account =
+            UsageAccount::new(format!("agy:{profile}"), "agy", AgentKind::Agy, "Antigravity");
+        account.profile = Some(profile.clone());
+        account.account = profile_email(root, profile);
+        let result = match crate::domain::agent::lease_agy_profile(profile) {
+            Some(_lease) => {
+                last = Some(profile.clone());
+                run_usage_blocking(exe)
+            }
+            None => Err("No se pudo activar este perfil de agy".to_string()),
+        };
+        finish(&mut account, result);
+        accounts.push(account);
+    }
+    if let Some(original) = original.filter(|o| last.as_ref() != Some(o)) {
+        drop(crate::domain::agent::lease_agy_profile(&original));
+    }
+    // Keep the profiles in name order in the title bar.
+    accounts.sort_by(|a, b| a.profile.cmp(&b.profile));
+    accounts
+}
+
+pub(super) async fn collect(home: &Path) -> Vec<UsageAccount> {
+    let root = home.join(".gemini").join("antigravity-cli");
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let Some(exe) = agy_executable() else {
+        let mut account =
+            UsageAccount::new("agy:default".to_string(), "agy", AgentKind::Agy, "Antigravity");
+        account.message = Some("No se encontró agy.exe".to_string());
+        return vec![account];
+    };
+
+    let profiles = profile_names(&root);
+    tauri::async_runtime::spawn_blocking(move || {
+        if profiles.is_empty() {
+            let mut account =
+                UsageAccount::new("agy:default".to_string(), "agy", AgentKind::Agy, "Antigravity");
+            finish(&mut account, run_usage_blocking(&exe));
+            vec![account]
+        } else {
+            collect_profiles(&root, &exe, &profiles)
+        }
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

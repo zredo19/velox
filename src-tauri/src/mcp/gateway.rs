@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::mcp::builtin::BuiltinMcp;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -41,7 +41,7 @@ pub struct McpGatewayManager {
 }
 
 fn build_backends_map(
-    backends_path: &PathBuf,
+    backends_path: &Path,
 ) -> BTreeMap<String, Arc<StdioMcpBackend>> {
     let Ok(file) = load_backends_config(backends_path) else {
         return BTreeMap::new();

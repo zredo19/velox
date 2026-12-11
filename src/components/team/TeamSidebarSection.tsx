@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { formatShortEndpointId } from "../../lib/teamInvite";
 import type { RemoteSessionInfo, TeamSnapshot } from "../../types/ipc";
 import { AgentIcon } from "../icons/AgentIcons";
 import { getSessionStatusDotClass } from "./taskStyles";
@@ -49,9 +50,16 @@ export const TeamSidebarSection = memo(function TeamSidebarSection({
   return (
     <div className="pt-2.5 mt-2 border-t border-[var(--velox-border-subtle)] space-y-3">
       {team.peers.map((peer) => {
-        const peerTitle = peer.displayName
-          ? `${peer.displayName} (${peer.host}:${peer.port})`
-          : `${peer.host}:${peer.port}`;
+        const displayLabel = peer.displayName || peer.name;
+        const shortId = peer.endpointId ? formatShortEndpointId(peer.endpointId) : "no ID";
+        const pathLabel = peer.online
+          ? peer.connectionKind === "direct"
+            ? `Direct${peer.rttMs != null ? ` ${peer.rttMs} ms` : ""}`
+            : peer.connectionKind === "relay"
+              ? `Relay${peer.rttMs != null ? ` ${peer.rttMs} ms` : ""}`
+              : "Online"
+          : "Offline";
+        const peerTitle = `${displayLabel} · ${pathLabel} (${shortId})`;
 
         return (
           <div key={peer.name} className="space-y-1">
@@ -68,6 +76,17 @@ export const TeamSidebarSection = memo(function TeamSidebarSection({
                 <span className="truncate font-medium text-[var(--velox-ink-secondary)]">
                   {peer.name}
                 </span>
+                {peer.online && peer.connectionKind && (
+                  <span
+                    className={`shrink-0 text-[9.5px] font-mono tabular-nums ${
+                      peer.connectionKind === "direct"
+                        ? "text-[var(--velox-success-text)]/80"
+                        : "text-[var(--velox-warning-text)]/80"
+                    }`}
+                  >
+                    {peer.connectionKind === "direct" ? "P2P" : "relay"}
+                  </span>
+                )}
                 {peer.fullControlActive && (
                   <span
                     title="Control total mutuo activo"

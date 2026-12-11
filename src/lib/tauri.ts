@@ -172,10 +172,8 @@ function createDevMockApi() {
     team: {
       enabled: false,
       displayName: "Dev",
-      listenPort: 43120,
-      bindHost: "",
-      token: "",
       autoApproveLocal: true,
+      relayUrl: "",
       peers: [],
     },
   };
@@ -502,17 +500,25 @@ function createDevMockApi() {
       config = { ...next };
       return { ...config };
     },
-    getTeamStatus: async (): Promise<TeamSnapshot> => ({
-      enabled: config.team.enabled,
-      displayName: config.team.displayName,
-      listenAddr: null,
-      serverError: null,
-      tailscaleIp: null,
-      peers: [],
-      localSessions: [],
-      watchers: [],
-      fullControlPeers: [],
-    }),
+    getTeamStatus: async (): Promise<TeamSnapshot> => {
+      const mockId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      const dn = config.team.displayName.trim();
+      return {
+        enabled: config.team.enabled,
+        displayName: config.team.displayName,
+        endpointId: mockId,
+        inviteCode: dn
+          ? `velox://${mockId}?name=${encodeURIComponent(dn)}`
+          : `velox://${mockId}`,
+        endpointReady: config.team.enabled,
+        homeRelayUrl: config.team.enabled ? "https://use1-1.relay.n0.iroh.link." : null,
+        serverError: null,
+        peers: [],
+        localSessions: [],
+        watchers: [],
+        fullControlPeers: [],
+      };
+    },
     setSessionShared: async (sessionId: string, shared: boolean) => {
       sessions = sessions.map((s) => (s.id === sessionId ? { ...s, shared } : s));
       return sessions.find((s) => s.id === sessionId)!;
@@ -561,7 +567,6 @@ function createDevMockApi() {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     }),
-    generateTeamToken: async () => "mock-team-token",
     getUsage: async (): Promise<UsageSnapshot> => {
       const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
       const base = {
@@ -740,7 +745,6 @@ const tauriApi = {
   listTeamTasks: () => invoke<TaskTicket[]>("list_team_tasks"),
   respondTeamTask: (requestId: string, accept: boolean) =>
     invoke<TaskTicket>("respond_team_task", { requestId, accept }),
-  generateTeamToken: () => invoke<string>("generate_team_token"),
 
   // Usage meters
   /** `force` refreshes now (the backend allows it at most every 30 s). */

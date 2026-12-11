@@ -21,7 +21,7 @@ use crate::session::links::{
     agent_links_dir, claude_profile_has_velox_hook, ensure_agent_hooks, read_agent_link_from,
     remove_agent_link, AgentLinkRecord,
 };
-use crate::session::store::{load_sessions, save_sessions};
+use crate::session::store::{awake_session_ids, load_sessions, save_sessions};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_ENTER_TIMESTAMPS_PER_SESSION: usize = 16;
 
@@ -53,6 +53,8 @@ pub struct SessionManager {
     shutting_down: Arc<AtomicBool>,
     /// Guards against overwriting disk state with an empty list if startup load failed.
     persistence_blocked: Arc<AtomicBool>,
+    /// Sessions that were awake when Velox last closed; woken again once the app is up.
+    restore_awake: Mutex<Vec<String>>,
     claude_settings_path: RwLock<Option<PathBuf>>,
     /// Size a pane asked for while its PTY was still being spawned (applied at spawn).
     pending_sizes: Arc<Mutex<HashMap<String, (u16, u16)>>>,
@@ -80,7 +82,10 @@ impl SessionManager {
         let links_dir = agent_links_dir();
         let mut persistence_blocked = false;
 
+        let mut restore_awake = Vec::new();
         let initial_sessions = if config.lazy_restore_on_startup {
+            // Before load_sessions() turns every entry into Sleeping.
+            restore_awake = awake_session_ids();
             match load_sessions() {
                 Ok(mut loaded) => {
                     adopt_newer_agent_links(
@@ -140,6 +145,7 @@ impl SessionManager {
             enter_timestamps: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
             persistence_blocked: Arc::new(AtomicBool::new(persistence_blocked)),
+            restore_awake: Mutex::new(restore_awake),
             claude_settings_path: RwLock::new(None),
             pending_sizes: Arc::new(Mutex::new(HashMap::new())),
             pty_sizes: Arc::new(Mutex::new(HashMap::new())),
@@ -748,7 +754,23 @@ impl SessionManager {
             if let (Some(lease), Some((offset, log)), true) =
                 (profile_lease.as_mut(), auth_log, result.is_ok())
             {
-                lease.track(log, offset);
+                lease.track(log.clone(), offset);
+                if let Some(profile) = preset.profile.clone() {
+                    let tokens = Arc::clone(&spawn_tokens);
+                    let id = session_id.clone();
+                    let still_current = move || {
+                        tokens.lock().unwrap_or_else(|e| e.into_inner()).get(&id).copied()
+                            == Some(spawn_token)
+                    };
+                    verify_agy_account(
+                        app.clone(),
+                        session_id.clone(),
+                        profile,
+                        log,
+                        offset,
+                        still_current,
+                    );
+                }
             }
             drop(profile_lease);
 
@@ -1658,10 +1680,9 @@ impl SessionManager {
             if let Some(record) = guard.iter_mut().find(|s| s.id == session_id) {
                 if !matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited)
                     && apply_hook_link_to_record(record, &link, &self.presets)
+                    && changed_ids.insert(record.id.clone())
                 {
-                    if changed_ids.insert(record.id.clone()) {
-                        changed.push(record.clone());
-                    }
+                    changed.push(record.clone());
                 }
             }
         }
@@ -1713,6 +1734,33 @@ impl SessionManager {
     pub fn persist_snapshot(&self) {
         self.refresh_live_agent_session_ids();
         self.persist_current_sessions();
+    }
+
+    /// Wake the sessions that were awake when Velox last closed (the rest stay asleep).
+    /// Runs once, after the app handle is set; one at a time so agents don't all start together.
+    pub fn wake_restored_sessions(&self) {
+        let ids = std::mem::take(&mut *self.restore_awake.lock().unwrap_or_else(|e| e.into_inner()));
+        for (i, id) in ids.iter().enumerate() {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return;
+            }
+            let sleeping = self
+                .sessions
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|s| &s.id == id && s.status == SessionStatus::Sleeping);
+            if !sleeping {
+                continue; // closed meanwhile, or the user already woke it
+            }
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            match self.wake_session_headless(id, 120, 32) {
+                Ok(_) => tracing::info!(session = %id, "restored awake session"),
+                Err(err) => tracing::warn!(session = %id, %err, "could not restore awake session"),
+            }
+        }
     }
 
     pub fn shutdown(&self) {
@@ -2360,6 +2408,84 @@ fn update_session_cwd_in_list(
     );
     let should_cd_shell = is_awake && effective == AgentKind::Shell;
     Ok((record.clone(), true, should_cd_shell))
+}
+
+/// Restarts per session after AGY signed in with the wrong account (reset on a good start).
+static AGY_ACCOUNT_RETRIES: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+const AGY_ACCOUNT_MAX_RETRIES: u32 = 2;
+const AGY_ACCOUNT_VERIFY_WINDOW: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Watch a just-started AGY tab's log for the account it signed in as. If it is not the
+/// profile's pinned account (`profiles/<name>/email`), restart the tab so it picks up the
+/// right credential; after repeated failures, tell the user instead of looping.
+fn verify_agy_account(
+    app: AppHandle,
+    session_id: String,
+    profile: String,
+    log: PathBuf,
+    offset: u64,
+    still_current: impl Fn() -> bool + Send + 'static,
+) {
+    let Some(expected) = crate::domain::agent::agy_profile_expected_email(&profile) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("velox-agy-account-check".to_string())
+        .spawn(move || {
+            let deadline = std::time::Instant::now() + AGY_ACCOUNT_VERIFY_WINDOW;
+            let actual = loop {
+                if !still_current() {
+                    return;
+                }
+                if let Some(email) = crate::domain::agent::agy_log_auth_email(&log, offset) {
+                    break email;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            };
+            let attempts = {
+                let mut guard = AGY_ACCOUNT_RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+                let map = guard.get_or_insert_with(HashMap::new);
+                if actual == expected {
+                    map.remove(&session_id);
+                    return;
+                }
+                let n = map.entry(session_id.clone()).or_insert(0);
+                *n += 1;
+                *n
+            };
+            tracing::error!(
+                session_id = %session_id,
+                profile = %profile,
+                %expected,
+                %actual,
+                attempts,
+                "AGY tab signed in with the wrong account"
+            );
+            if !still_current() {
+                return;
+            }
+            let manager = Arc::clone(&app.state::<crate::AppState>().sessions);
+            if attempts <= AGY_ACCOUNT_MAX_RETRIES {
+                let (cols, rows) = manager.pty_size(&session_id).unwrap_or((120, 30));
+                if manager.sleep_session(&app, &session_id).is_ok() {
+                    let _ = manager.wake_session(&app, &session_id, cols, rows);
+                }
+            } else {
+                let _ = app.emit(
+                    "session-spawn-failed",
+                    SessionSpawnFailedEvent {
+                        session_id: session_id.clone(),
+                        message: format!(
+                            "Antigravity '{profile}' inició sesión como {actual} en vez de {expected}. Cierra sesión en esa pestaña (/logout) y entra con {expected}."
+                        ),
+                        removed: false,
+                    },
+                );
+            }
+        });
 }
 
 #[cfg(test)]

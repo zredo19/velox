@@ -77,7 +77,7 @@ const UsageMeter = memo(function UsageMeter({
       onClick={onClick}
       title={accountTooltip(account, cfg)}
       aria-label={`Uso ${account.label} ${account.index}: ${formatPercent(win.usedPercent)}`}
-      className={`h-6 pl-1.5 pr-2 flex items-center gap-1.5 rounded-md hover:bg-[var(--velox-hover)] text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
+      className={`h-6 pl-1.5 pr-2 shrink-0 flex items-center gap-1.5 rounded-md hover:bg-[var(--velox-hover)] text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
         stale ? "opacity-60" : ""
       }`}
     >
@@ -121,7 +121,7 @@ export const UsageMeters = memo(function UsageMeters({
   return (
     <div
       style={{ boxShadow: "var(--velox-pill-shadow)" }}
-      className="h-6 flex items-center rounded-md bg-[var(--velox-pill-bg)] border border-[var(--velox-pill-border)] overflow-hidden"
+      className="h-6 shrink-0 flex items-center rounded-md bg-[var(--velox-pill-bg)] border border-[var(--velox-pill-border)] overflow-hidden"
     >
       {accounts.map((account) => (
         <UsageMeter key={account.id} account={account} cfg={config} onClick={onOpen} />

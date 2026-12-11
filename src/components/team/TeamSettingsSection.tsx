@@ -1,34 +1,44 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Eye, EyeOff, KeyRound, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Link2,
+  Plus,
+  Radio,
+  ShieldAlert,
+  Trash2,
+} from "lucide-react";
 import { getErrorMessage } from "../../lib/errors";
-import { veloxApi } from "../../lib/tauri";
+import {
+  buildInviteCode,
+  formatShortEndpointId,
+  isValidEndpointId,
+  isValidRelayUrl,
+  parsePeerInviteInput,
+} from "../../lib/teamInvite";
 import type { PeerConfig, PeerStatus, TeamConfig, TeamSnapshot } from "../../types/ipc";
 
 export const DEFAULT_TEAM_CONFIG: TeamConfig = {
   enabled: false,
   displayName: "",
-  listenPort: 43120,
-  bindHost: "",
-  token: "",
   autoApproveLocal: false,
+  relayUrl: "",
   peers: [],
 };
 
 export interface TeamValidationResult {
   valid: boolean;
-  listenPortError: string | null;
+  relayUrlError: string | null;
   peerErrors: Record<number, string>;
   summaryError: string | null;
 }
 
 export function validateTeamConfig(team: TeamConfig): TeamValidationResult {
-  let listenPortError: string | null = null;
-  if (
-    !Number.isInteger(team.listenPort) ||
-    team.listenPort < 1 ||
-    team.listenPort > 65535
-  ) {
-    listenPortError = "Listen port must be between 1 and 65535.";
+  let relayUrlError: string | null = null;
+  if (!isValidRelayUrl(team.relayUrl ?? "")) {
+    relayUrlError = "Custom relay URL must be a valid https:// or http:// URL.";
   }
 
   const peerErrors: Record<number, string> = {};
@@ -52,20 +62,21 @@ export function validateTeamConfig(team: TeamConfig): TeamValidationResult {
     }
     seenNames.set(key, index);
 
-    if (
-      !Number.isInteger(peer.port) ||
-      peer.port < 1 ||
-      peer.port > 65535
-    ) {
-      peerErrors[index] = "Port must be between 1 and 65535.";
+    const rawId = (peer.endpointId ?? "").trim();
+    if (rawId.length > 0) {
+      const parsed = parsePeerInviteInput(rawId);
+      if (!isValidEndpointId(parsed.endpointId)) {
+        peerErrors[index] =
+          "Invalid Velox Peer ID (expected 64-char hex ID or velox:// invite).";
+      }
     }
   });
 
   const firstPeerErr = Object.values(peerErrors)[0] ?? null;
-  const summaryError = listenPortError ?? firstPeerErr;
+  const summaryError = relayUrlError ?? firstPeerErr;
   return {
     valid: !summaryError,
-    listenPortError,
+    relayUrlError,
     peerErrors,
     summaryError,
   };
@@ -81,6 +92,46 @@ export interface TeamSettingsSectionProps {
   onChange: (next: TeamConfig) => void;
 }
 
+function renderPeerPathBadge(peerStatus: PeerStatus | null) {
+  if (!peerStatus) return null;
+  if (!peerStatus.online) {
+    return (
+      <span
+        title={peerStatus.lastError ?? "Offline"}
+        className="px-1.5 py-0.5 rounded bg-[var(--velox-elevated)] border border-[var(--velox-border)] text-[10.5px] font-mono text-[var(--velox-ink-muted)] shrink-0"
+      >
+        Offline
+      </span>
+    );
+  }
+  const rttSuffix = peerStatus.rttMs != null ? ` · ${peerStatus.rttMs} ms` : "";
+  if (peerStatus.connectionKind === "direct") {
+    return (
+      <span
+        title="Encrypted direct UDP P2P connection"
+        className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10.5px] font-mono tabular-nums text-[var(--velox-success-text)] shrink-0"
+      >
+        Direct{rttSuffix}
+      </span>
+    );
+  }
+  if (peerStatus.connectionKind === "relay") {
+    return (
+      <span
+        title="Encrypted P2P connection via relay (NAT traversal fallback)"
+        className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10.5px] font-mono tabular-nums text-[var(--velox-warning-text)] shrink-0"
+      >
+        Relay{rttSuffix}
+      </span>
+    );
+  }
+  return (
+    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10.5px] font-mono text-[var(--velox-success-text)] shrink-0">
+      Online
+    </span>
+  );
+}
+
 export function TeamSettingsSection({
   value,
   teamStatus,
@@ -89,38 +140,39 @@ export function TeamSettingsSection({
   onTogglePeerFullControl,
   onChange,
 }: TeamSettingsSectionProps) {
-  const [showToken, setShowToken] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [copiedMode, setCopiedMode] = useState<"invite" | "id" | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () => Boolean(value.relayUrl?.trim()) || Boolean(validation.relayUrlError),
+  );
   const [fullControlError, setFullControlError] = useState<string | null>(null);
   const [togglingPeer, setTogglingPeer] = useState<string | null>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
 
-  const handleGenerateToken = async () => {
-    setGenerating(true);
-    setTokenError(null);
-    try {
-      const token = await veloxApi.generateTeamToken();
-      onChange({ ...value, token });
-    } catch (err) {
-      setTokenError(getErrorMessage(err, "Could not generate token"));
-    } finally {
-      setGenerating(false);
+  useEffect(() => {
+    if (validation.relayUrlError) {
+      setAdvancedOpen(true);
     }
-  };
+  }, [validation.relayUrlError]);
 
-  const handleCopyToken = async () => {
-    if (!value.token) return;
+  const myEndpointId = teamStatus?.endpointId ?? null;
+  const effectiveDisplayName = value.displayName.trim() || teamStatus?.displayName || "";
+  const inviteCode = myEndpointId
+    ? buildInviteCode(myEndpointId, effectiveDisplayName)
+    : teamStatus?.inviteCode ?? null;
+
+  const copyText = async (text: string, mode: "invite" | "id") => {
+    if (!text) return;
+    setCopyError(null);
     try {
-      await navigator.clipboard.writeText(value.token);
-      setCopied(true);
+      await navigator.clipboard.writeText(text);
+      setCopiedMode(mode);
       window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
+      copyTimerRef.current = window.setTimeout(() => setCopiedMode(null), 1600);
     } catch {
-      setTokenError("Clipboard copy failed");
+      setCopyError("Clipboard copy failed");
     }
   };
 
@@ -131,14 +183,33 @@ export function TeamSettingsSection({
     onChange({ ...value, peers: nextPeers });
   };
 
+  const handlePeerIdChange = (index: number, raw: string) => {
+    const peer = value.peers[index];
+    if (!peer) return;
+    const parsed = parsePeerInviteInput(raw);
+    if (parsed.fromInviteUri && isValidEndpointId(parsed.endpointId)) {
+      const patch: Partial<PeerConfig> = { endpointId: parsed.endpointId };
+      if (!peer.name.trim() && parsed.suggestedName) {
+        patch.name = parsed.suggestedName;
+      }
+      updatePeer(index, patch);
+      return;
+    }
+    updatePeer(index, { endpointId: raw });
+  };
+
   const addPeer = () => {
     onChange({
       ...value,
-      peers: [...value.peers, { name: "", host: "", port: 43120, fullControl: false }],
+      peers: [...value.peers, { name: "", endpointId: "", fullControl: false }],
     });
   };
 
-  const handleToggleFullControl = async (index: number, peer: PeerConfig, nextEnabled: boolean) => {
+  const handleToggleFullControl = async (
+    index: number,
+    peer: PeerConfig,
+    nextEnabled: boolean,
+  ) => {
     setFullControlError(null);
     updatePeer(index, { fullControl: nextEnabled });
     const trimmed = peer.name.trim();
@@ -177,31 +248,113 @@ export function TeamSettingsSection({
     });
   };
 
+  let statusPillLabel = "Disabled";
+  let statusPillClass =
+    "bg-[var(--velox-elevated)] border-[var(--velox-border)] text-[var(--velox-ink-soft)]";
+  let statusPillTitle: string | undefined;
+
+  if (teamStatus?.serverError) {
+    statusPillLabel = "P2P Error";
+    statusPillClass =
+      "bg-rose-500/12 border-rose-500/35 text-[var(--velox-danger-text)]";
+    statusPillTitle = teamStatus.serverError;
+  } else if (teamStatus?.enabled) {
+    if (teamStatus.endpointReady && teamStatus.homeRelayUrl) {
+      statusPillLabel = "P2P Ready · Relay connected";
+      statusPillClass =
+        "bg-emerald-500/12 border-emerald-500/30 text-[var(--velox-success-text)]";
+      statusPillTitle = `Home relay: ${teamStatus.homeRelayUrl}`;
+    } else if (teamStatus.endpointReady) {
+      statusPillLabel = "P2P Ready";
+      statusPillClass =
+        "bg-emerald-500/12 border-emerald-500/30 text-[var(--velox-success-text)]";
+      statusPillTitle = "Direct P2P / LAN ready";
+    } else {
+      statusPillLabel = "Starting P2P…";
+      statusPillClass =
+        "bg-amber-500/12 border-amber-500/30 text-[var(--velox-warning-text)]";
+    }
+  }
+
   return (
     <section className="space-y-3.5 pt-4 border-t border-[var(--velox-border-subtle)]">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)]">
           Team (Velox Online)
         </h3>
-        <span className="text-[11px] font-mono tabular-nums text-[var(--velox-ink-soft)]">
-          Tailscale IP: {teamStatus?.tailscaleIp ?? "not detected"}
+        <span
+          title={statusPillTitle}
+          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10.5px] font-mono ${statusPillClass}`}
+        >
+          <Radio className="w-3 h-3 shrink-0" />
+          <span>{statusPillLabel}</span>
         </span>
       </div>
 
-      {/* Live server status line */}
-      {teamStatus && (teamStatus.listenAddr || teamStatus.serverError) && (
-        <div
-          className={`px-3 py-2 rounded-lg border text-[11.5px] font-mono ${
-            teamStatus.listenAddr
-              ? "bg-emerald-500/10 border-emerald-500/28 text-[var(--velox-success-text)]"
-              : "bg-rose-500/10 border-rose-500/28 text-[var(--velox-danger-text)]"
-          }`}
-        >
-          {teamStatus.listenAddr
-            ? `Listening on ${teamStatus.listenAddr}`
-            : teamStatus.serverError}
+      {/* Live server error line */}
+      {teamStatus?.serverError && (
+        <div className="px-3 py-2 rounded-lg border text-[11.5px] font-mono bg-rose-500/10 border-rose-500/28 text-[var(--velox-danger-text)]">
+          {teamStatus.serverError}
         </div>
       )}
+
+      {/* My Velox Identity card — always visible so user can copy before enabling */}
+      <div className="p-3 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11.5px] font-medium text-[var(--velox-ink)]">
+              My Velox Identity
+            </div>
+            <div
+              title={myEndpointId ?? undefined}
+              className="text-[11px] font-mono text-[var(--velox-ink-soft)] truncate select-all"
+            >
+              {myEndpointId ? formatShortEndpointId(myEndpointId) : "Loading identity…"}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={!myEndpointId}
+              onClick={() => myEndpointId && void copyText(myEndpointId, "id")}
+              title="Copy raw Velox EndpointId"
+              className="h-8 px-2.5 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] disabled:opacity-40 border border-[var(--velox-border)] text-[11.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedMode === "id" ? (
+                <Check className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedMode === "id" ? "Copied" : "ID"}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!inviteCode}
+              onClick={() => inviteCode && void copyText(inviteCode, "invite")}
+              title="Copy 1-click velox:// invite link"
+              className="h-8 px-3 rounded-lg bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 disabled:opacity-40 border border-[var(--velox-accent)]/35 text-[11.5px] font-medium text-[var(--velox-accent-soft)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedMode === "invite" ? (
+                <Check className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
+              ) : (
+                <Link2 className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedMode === "invite" ? "Copied" : "Copy invite"}</span>
+            </button>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-[var(--velox-ink-soft)] leading-relaxed">
+          Share your invite with a teammate and add theirs below. Encrypted peer-to-peer — no
+          Tailscale or server required.
+        </p>
+
+        {copyError && (
+          <div className="text-[11px] text-[var(--velox-danger-text)]">{copyError}</div>
+        )}
+      </div>
 
       <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
         <div>
@@ -209,7 +362,7 @@ export function TeamSettingsSection({
             Enable team sharing
           </div>
           <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
-            See teammates&apos; shared sessions and exchange task requests over Tailscale
+            See teammates&apos; shared sessions and exchange task requests over encrypted P2P
           </div>
         </div>
         <input
@@ -220,121 +373,19 @@ export function TeamSettingsSection({
         />
       </label>
 
-      <div className="grid grid-cols-3 gap-2.5">
-        <div>
-          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-            Display name
-          </label>
-          <input
-            type="text"
-            value={value.displayName}
-            placeholder="Rodolfo"
-            onChange={(e) =>
-              onChange({ ...value, displayName: e.target.value })
-            }
-            className="w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-            Listen port
-          </label>
-          <input
-            type="number"
-            min={1}
-            max={65535}
-            value={Number.isNaN(value.listenPort) ? "" : value.listenPort}
-            onChange={(e) => {
-              const parsed = e.target.value === "" ? 0 : Number(e.target.value);
-              onChange({ ...value, listenPort: Math.trunc(parsed) });
-            }}
-            className={`w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12.5px] font-mono tabular-nums text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60 ${
-              validation.listenPortError
-                ? "border-rose-500/50"
-                : "border-[var(--velox-border)]"
-            }`}
-          />
-        </div>
-
-        <div>
-          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-            Bind host
-          </label>
-          <input
-            type="text"
-            value={value.bindHost}
-            placeholder="Auto (Tailscale IP)"
-            onChange={(e) => onChange({ ...value, bindHost: e.target.value })}
-            className="w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
-          />
-        </div>
-      </div>
-
-      {validation.listenPortError && (
-        <div className="text-[11.5px] text-[var(--velox-danger-text)]">
-          {validation.listenPortError}
-        </div>
-      )}
-
       <div>
         <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-          Shared team token
+          Display name
         </label>
-        <div className="flex items-center gap-1.5">
-          <div className="relative flex-1">
-            <input
-              type={showToken ? "text" : "password"}
-              value={value.token}
-              placeholder="Paste or generate a shared secret"
-              onChange={(e) => {
-                setTokenError(null);
-                onChange({ ...value, token: e.target.value });
-              }}
-              className="w-full h-9 pl-2.5 pr-8 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
-            />
-            <button
-              type="button"
-              onClick={() => setShowToken((v) => !v)}
-              title={showToken ? "Hide token" : "Show token"}
-              aria-label={showToken ? "Hide token" : "Show token"}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] cursor-pointer"
-            >
-              {showToken ? (
-                <EyeOff className="w-3.5 h-3.5" />
-              ) : (
-                <Eye className="w-3.5 h-3.5" />
-              )}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            disabled={generating}
-            onClick={() => void handleGenerateToken()}
-            className="h-9 px-2.5 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] disabled:opacity-50 border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
-            <span>{generating ? "..." : "Generate"}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!value.token}
-            onClick={() => void handleCopyToken()}
-            className="h-9 px-2.5 rounded-lg bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] disabled:opacity-40 border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            {copied ? (
-              <Check className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
-            ) : (
-              <Copy className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)]" />
-            )}
-            <span>{copied ? "Copied" : "Copy"}</span>
-          </button>
-        </div>
-        {tokenError && (
-          <div className="mt-1 text-[11.5px] text-[var(--velox-danger-text)]">{tokenError}</div>
-        )}
+        <input
+          type="text"
+          value={value.displayName}
+          placeholder="Rodolfo"
+          onChange={(e) =>
+            onChange({ ...value, displayName: e.target.value })
+          }
+          className="w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
+        />
       </div>
 
       <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
@@ -372,20 +423,23 @@ export function TeamSettingsSection({
 
         {value.peers.length === 0 ? (
           <div className="px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] text-[11.5px] text-[var(--velox-ink-soft)]">
-            No teammates added yet.
+            No teammates added yet. Click &quot;Add peer&quot; and paste a teammate&apos;s{" "}
+            <span className="font-mono">velox://</span> invite.
           </div>
         ) : (
           <div className="space-y-2">
             {value.peers.map((peer, index) => {
               const rowError = validation.peerErrors[index];
               const peerStatus = findPeerStatus(peer.name);
-              const peerLabel = peerStatus?.displayName || peer.name.trim() || "el compañero";
+              const peerLabel =
+                peerStatus?.displayName || peer.name.trim() || "el compañero";
               const localOn = Boolean(peer.fullControl);
               const remoteOn = Boolean(peerStatus?.remoteFullControl);
               const mutualActive = Boolean(peerStatus?.fullControlActive && localOn);
               const isBusy =
                 togglingPeer !== null &&
                 togglingPeer === peer.name.trim().toLowerCase();
+              const missingId = !peer.endpointId?.trim();
 
               let fcStatusLabel = "Apagado";
               let fcStatusClass = "text-[var(--velox-ink-soft)]";
@@ -415,33 +469,28 @@ export function TeamSettingsSection({
                       onChange={(e) =>
                         updatePeer(index, { name: e.target.value })
                       }
-                      className={`w-[32%] h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
+                      className={`w-[30%] h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
                         rowError ? "border-rose-500/50" : "border-[var(--velox-border)]"
                       }`}
                     />
                     <input
                       type="text"
-                      value={peer.host}
-                      placeholder="Tailscale host or IP"
-                      onChange={(e) =>
-                        updatePeer(index, { host: e.target.value })
-                      }
-                      className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={65535}
-                      value={Number.isNaN(peer.port) ? "" : peer.port}
-                      onChange={(e) => {
-                        const parsed =
-                          e.target.value === "" ? 0 : Number(e.target.value);
-                        updatePeer(index, { port: Math.trunc(parsed) });
+                      value={peer.endpointId ?? ""}
+                      placeholder="Peer ID or velox:// invite"
+                      onChange={(e) => handlePeerIdChange(index, e.target.value)}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData("text");
+                        const parsed = parsePeerInviteInput(pasted);
+                        if (parsed.fromInviteUri && isValidEndpointId(parsed.endpointId)) {
+                          e.preventDefault();
+                          handlePeerIdChange(index, pasted);
+                        }
                       }}
-                      className={`w-[82px] h-8 px-2 rounded-lg bg-[var(--velox-canvas)] border text-[12px] font-mono tabular-nums text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60 ${
+                      className={`flex-1 h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[11.5px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
                         rowError ? "border-rose-500/50" : "border-[var(--velox-border)]"
                       }`}
                     />
+                    {renderPeerPathBadge(peerStatus)}
                     <button
                       type="button"
                       onClick={() => removePeer(index)}
@@ -452,6 +501,21 @@ export function TeamSettingsSection({
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
+
+                  {missingId && peer.name.trim().length > 0 && (
+                    <div className="text-[11px] text-[var(--velox-warning-text)] pl-0.5">
+                      Paste teammate&apos;s Velox ID to reconnect without Tailscale.
+                    </div>
+                  )}
+
+                  {peerStatus && !peerStatus.online && peerStatus.lastError && !missingId && (
+                    <div
+                      title={peerStatus.lastError}
+                      className="text-[11px] text-[var(--velox-ink-muted)] truncate pl-0.5"
+                    >
+                      {peerStatus.lastError}
+                    </div>
+                  )}
 
                   {/* Mutual "Control total" toggle per peer */}
                   <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-[var(--velox-border-subtle)]">
@@ -509,6 +573,54 @@ export function TeamSettingsSection({
         {fullControlError && (
           <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-[11.5px] text-[var(--velox-danger-text)]">
             {fullControlError}
+          </div>
+        )}
+      </div>
+
+      {/* Collapsed Advanced (Custom relay) disclosure */}
+      <div className="rounded-lg border border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/50 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setAdvancedOpen((v) => !v)}
+          aria-expanded={advancedOpen}
+          className="w-full px-3 py-2 flex items-center justify-between text-[11.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            {advancedOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+            <span>Advanced (Custom relay)</span>
+          </span>
+          {value.relayUrl?.trim() && (
+            <span className="text-[10.5px] font-mono text-[var(--velox-accent-soft)] truncate max-w-[180px]">
+              Custom
+            </span>
+          )}
+        </button>
+
+        {advancedOpen && (
+          <div className="px-3 pb-3 pt-1 space-y-1.5 border-t border-[var(--velox-border-subtle)]">
+            <label className="block text-[11px] text-[var(--velox-ink-soft)]">
+              Relay URL (leave empty to use n0 public relays)
+            </label>
+            <input
+              type="text"
+              value={value.relayUrl ?? ""}
+              placeholder="Default (n0 public relays)"
+              onChange={(e) => onChange({ ...value, relayUrl: e.target.value })}
+              className={`w-full h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
+                validation.relayUrlError
+                  ? "border-rose-500/50"
+                  : "border-[var(--velox-border)]"
+              }`}
+            />
+            {validation.relayUrlError && (
+              <div className="text-[11px] text-[var(--velox-danger-text)]">
+                {validation.relayUrlError}
+              </div>
+            )}
           </div>
         )}
       </div>

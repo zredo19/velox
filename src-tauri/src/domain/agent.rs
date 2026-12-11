@@ -215,13 +215,11 @@ pub fn encode_powershell_command(script: &str) -> String {
 /// Decode a `-EncodedCommand` UTF-16LE Base64 payload back into UTF-8 text.
 pub fn decode_powershell_command(encoded: &str) -> Option<String> {
     let bytes = BASE64.decode(encoded).ok()?;
-    if bytes.len() % 2 != 0 {
+    let (chunks, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
         return None;
     }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect();
+    let units: Vec<u16> = chunks.iter().map(|&chunk| u16::from_le_bytes(chunk)).collect();
     String::from_utf16(&units).ok()
 }
 
@@ -733,8 +731,67 @@ pub fn agy_auth_log_path(preset: &AgentPreset, session_id: &str) -> Option<PathB
 
 /// Log lines AGY writes once it has read the shared credential at startup.
 const AGY_AUTH_MARKERS: [&str; 2] = ["keyringAuth:", "ChainedAuth:"];
-/// Longest a profile switch waits for a starting AGY to read its credential.
-const AGY_AUTH_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+/// Longest a profile switch waits for a starting AGY to read its credential. Generous on
+/// purpose: on a busy start (many tabs restored at once) AGY can take well over 25 s, and
+/// swapping before it reads would hand it the other account.
+const AGY_AUTH_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+/// Log line where AGY reports the account it signed in as.
+const AGY_AUTH_EMAIL_MARKER: &str = "applyAuthResult: email=";
+
+/// Lower-cased `id_token_email` of a stored AGY token.
+fn agy_token_email(path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    json.get("id_token_email")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// The account an AGY profile must be signed in as: `profiles/<name>/email`. When missing it
+/// is pinned from the profile's token, unless another profile already claims that e-mail.
+pub fn agy_profile_expected_email(profile: &str) -> Option<String> {
+    if !is_profile_name(profile) {
+        return None;
+    }
+    let profiles = home_dir().join(".gemini").join("antigravity-cli").join("profiles");
+    let read_pin = |name: &str| {
+        std::fs::read_to_string(profiles.join(name).join("email"))
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(pin) = read_pin(profile) {
+        return Some(pin);
+    }
+    let email = agy_token_email(&profiles.join(profile).join("token.json"))?;
+    let claimed = std::fs::read_dir(&profiles)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(ToOwned::to_owned))
+        .filter(|n| n != profile)
+        .any(|n| read_pin(&n).as_deref() == Some(email.as_str()));
+    if claimed {
+        return None;
+    }
+    let _ = std::fs::write(profiles.join(profile).join("email"), &email);
+    Some(email)
+}
+
+/// Account a tab's AGY reported signing in as, in its log after `offset`.
+pub fn agy_log_auth_email(log: &Path, offset: u64) -> Option<String> {
+    let bytes = std::fs::read(log).ok()?;
+    let start = if (bytes.len() as u64) < offset { 0 } else { offset as usize };
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    let at = text.find(AGY_AUTH_EMAIL_MARKER)? + AGY_AUTH_EMAIL_MARKER.len();
+    let email: String = text[at..]
+        .chars()
+        .take_while(|c| !matches!(c, ',' | ' ' | '\r' | '\n'))
+        .collect();
+    let email = email.trim().to_ascii_lowercase();
+    (!email.is_empty()).then_some(email)
+}
 
 /// An AGY process started under the active profile that may not have read its credential yet.
 struct PendingAgyAuth {
@@ -809,7 +866,12 @@ pub fn prepare_agent_profile(preset: &AgentPreset) -> Option<AgyProfileLease> {
     if preset.kind != AgentKind::Agy {
         return None;
     }
-    let profile = preset.profile.as_deref()?;
+    lease_agy_profile(preset.profile.as_deref()?)
+}
+
+/// Swap the shared AGY credential to `profile` (same safety as [`prepare_agent_profile`]):
+/// hold the returned lease while running an AGY process that must see that account.
+pub fn lease_agy_profile(profile: &str) -> Option<AgyProfileLease> {
     let helper = home_dir()
         .join(".gemini")
         .join("antigravity-cli")
@@ -817,6 +879,8 @@ pub fn prepare_agent_profile(preset: &AgentPreset) -> Option<AgyProfileLease> {
     if !helper.is_file() {
         return None;
     }
+    // Make sure the profile is pinned to its account before the helper touches credentials.
+    let _ = agy_profile_expected_email(profile);
 
     // Tabs start in parallel and AGY reads the single shared credential ~1-2 s after launch:
     // a switch to another account waits until every AGY started on the current one has read it.
@@ -947,6 +1011,20 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
         std::io::Write::write_all(&mut f, b"I ChainedAuth: authenticated via keyring\n").unwrap();
         assert!(pending.has_authenticated());
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn agy_log_auth_email_reads_account_after_offset() {
+        let log = std::env::temp_dir().join(format!("velox-agy-email-{}.log", uuid::Uuid::new_v4()));
+        std::fs::write(&log, "I1207 x] applyAuthResult: email=Old@x.com, authMethod=consumer\n").unwrap();
+        let offset = AgyProfileLease::log_offset(&log);
+        assert_eq!(agy_log_auth_email(&log, 0).as_deref(), Some("old@x.com"));
+        assert!(agy_log_auth_email(&log, offset).is_none());
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str("I1207 y] server_oauth.go:221] applyAuthResult: email=new@y.com, authMethod=consumer\r\n");
+        std::fs::write(&log, text).unwrap();
+        assert_eq!(agy_log_auth_email(&log, offset).as_deref(), Some("new@y.com"));
         let _ = std::fs::remove_file(&log);
     }
 

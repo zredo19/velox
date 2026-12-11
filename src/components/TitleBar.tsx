@@ -80,7 +80,7 @@ const RamPill = memo(function RamPill({
   const telemetry = useSystemTelemetrySnapshot();
   const totalMb = telemetry?.totalMemoryMb ?? 0;
   const ramTooltip = telemetry
-    ? `Total ${formatMb(telemetry.totalMemoryMb)} â€” App ${formatMb(telemetry.appMemoryMb)} Â· Agents ${formatMb(telemetry.sessionsMemoryMb)} Â· MCP ${formatMb(telemetry.mcpMemoryMb)} (click to inspect)`
+    ? `Total ${formatMb(telemetry.totalMemoryMb)} — App ${formatMb(telemetry.appMemoryMb)} · Agents ${formatMb(telemetry.sessionsMemoryMb)} · MCP ${formatMb(telemetry.mcpMemoryMb)} (click to inspect)`
     : "Memory telemetry";
 
   return (
@@ -89,7 +89,7 @@ const RamPill = memo(function RamPill({
       onClick={onToggleMcpDrawer}
       title={ramTooltip}
       style={{ boxShadow: "var(--velox-pill-shadow)" }}
-      className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] transition-colors cursor-pointer"
+      className="h-6 px-2 hidden xl:flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] font-mono tabular-nums text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] transition-colors cursor-pointer"
     >
       <Cpu className="w-3 h-3 text-[var(--velox-ink-muted)]" />
       <span>{formatMb(totalMb)}</span>
@@ -115,7 +115,7 @@ const McpPill = memo(function McpPill({
       title="Lazy MCP Gateway controls (Ctrl+Shift+M)"
       aria-label="Toggle Lazy MCP Gateway drawer"
       style={{ boxShadow: mcpDrawerOpen ? undefined : "var(--velox-pill-shadow)" }}
-      className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-all duration-150 cursor-pointer ${
+      className={`h-6 px-2 hidden lg:flex shrink-0 items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-all duration-150 cursor-pointer ${
         mcpDrawerOpen
           ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/40 text-[var(--velox-ink)]"
           : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -241,9 +241,9 @@ export const TitleBar = memo(function TitleBar({
         : null;
 
   return (
-    <header className="velox-titlebar h-10 shrink-0 bg-[var(--velox-surface)] border-b border-[var(--velox-border)] select-none flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition">
+    <header className="velox-titlebar h-10 shrink-0 bg-[var(--velox-surface)] border-b border-[var(--velox-border)] select-none whitespace-nowrap flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition">
       {/* Left navigation & quick-launch controls */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onToggleSidebar}
@@ -294,11 +294,11 @@ export const TitleBar = memo(function TitleBar({
           title="Command palette (Ctrl+K)"
           aria-label="Open command palette"
           style={{ boxShadow: "var(--velox-pill-shadow)" }}
-          className="hidden lg:inline-flex h-6 px-2 items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
+          className="hidden xl:inline-flex shrink-0 h-6 px-2 items-center gap-1.5 rounded-md bg-[var(--velox-pill-bg)] hover:bg-[var(--velox-hover)] border border-[var(--velox-pill-border)] text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
         >
           <Search className="w-3 h-3" />
-          <span>Searchâ€¦</span>
-          <span className="text-[10px] font-mono text-[var(--velox-ink-faint)] pl-1">Ctrl K</span>
+          <span>Search…</span>
+          <span className="text-[10px] font-mono text-[var(--velox-ink-faint)] pl-1 hidden 2xl:inline">Ctrl K</span>
         </button>
       </div>
 
@@ -361,19 +361,19 @@ export const TitleBar = memo(function TitleBar({
       </div>
 
       {/* Right telemetry pills & native Windows window controls */}
-      <div className="flex items-center h-full">
-        <div className="flex items-center gap-1.5 pr-2">
+      <div className="flex items-center h-full min-w-0 shrink-0">
+        <div className="flex items-center gap-1.5 pr-2 min-w-0">
           {fullControlLabel && (
             <button
               type="button"
               onClick={onOpenSettings}
-              title={`${fullControlLabel} â€” clic para abrir Ajustes â†’ Team y desactivar`}
+              title={`${fullControlLabel} — clic para abrir Ajustes → Team y desactivar`}
               aria-label={fullControlLabel}
               className="h-6 px-2 flex items-center gap-1.5 rounded-md bg-amber-500/18 hover:bg-amber-500/28 border border-amber-500/40 text-[11.5px] font-medium text-[var(--velox-warning-text-strong)] transition-colors cursor-pointer shrink-0"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
               <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)] shrink-0" />
-              <span className="max-w-[220px] truncate">{fullControlLabel}</span>
+              <span className="hidden 2xl:inline max-w-[220px] truncate">{fullControlLabel}</span>
             </button>
           )}
 
@@ -402,13 +402,13 @@ export const TitleBar = memo(function TitleBar({
                 onClick={() => setTeamPopoverOpen((v) => !v)}
                 title={
                   team.watchers.length > 0
-                    ? `Team tasks Â· ${team.watchers.length} watching (${team.watchers.join(", ")})`
+                    ? `Team tasks · ${team.watchers.length} watching (${team.watchers.join(", ")})`
                     : "Team tasks"
                 }
                 aria-label="Toggle team tasks popover"
                 aria-expanded={teamPopoverOpen}
                 style={{ boxShadow: teamPopoverOpen ? undefined : "var(--velox-pill-shadow)" }}
-                className={`h-6 px-2 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
+                className={`h-6 px-2 shrink-0 flex items-center gap-1.5 rounded-md border text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
                   teamPopoverOpen
                     ? "bg-[var(--velox-active)] border-[var(--velox-border-strong)] text-[var(--velox-ink)]"
                     : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -419,8 +419,8 @@ export const TitleBar = memo(function TitleBar({
                   {team.peers.filter((p) => p.online).length}/{team.peers.length}
                 </span>
                 {team.watchers.length > 0 && (
-                  <span className="text-[var(--velox-ink-muted)]">
-                    Â· {team.watchers.length} watching
+                  <span className="hidden 2xl:inline text-[var(--velox-ink-muted)]">
+                    · {team.watchers.length} watching
                   </span>
                 )}
                 {pendingIncomingCount > 0 && (
@@ -499,7 +499,7 @@ export const TitleBar = memo(function TitleBar({
         </div>
 
         {/* Native Windows caption buttons */}
-        <div className="flex items-center h-full border-l border-[var(--velox-border-subtle)]">
+        <div className="flex items-center h-full shrink-0 border-l border-[var(--velox-border-subtle)]">
           <button
             type="button"
             onClick={handleMinimize}

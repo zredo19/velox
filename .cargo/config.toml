@@ -1,0 +1,7 @@
+# iroh-relay 1.6 declares crate-type = ["lib", "cdylib"] for wasm32 (cargo#12260),
+# which causes Cargo to also link a Windows DLL on x86_64-pc-windows-gnu. With no
+# explicit C exports, GNU ld falls back to auto-exporting all symbols (>65,535) and
+# fails with "export ordinal too large". Disabling automatic exports keeps explicit
+# .def exports (proc-macros) intact while letting iroh-relay link cleanly.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--exclude-all-symbols"]

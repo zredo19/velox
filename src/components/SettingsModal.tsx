@@ -3,6 +3,7 @@ import { Check, FolderOpen, Moon, Palette, Settings, Sun, Volume2, VolumeX, X } 
 import { playCompletionSound } from "../lib/completionSound";
 import { getErrorMessage } from "../lib/errors";
 import { veloxApi } from "../lib/tauri";
+import { parsePeerInviteInput } from "../lib/teamInvite";
 import { useBackdropClose } from "../lib/useBackdropClose";
 import { THEME_OPTIONS } from "../themes/registry";
 import type { ColorMode, ThemePreference } from "../themes/types";
@@ -120,8 +121,10 @@ export function SettingsModal({
         team: config.team
           ? {
               ...config.team,
+              relayUrl: config.team.relayUrl ?? "",
               peers: config.team.peers.map((p) => ({
                 ...p,
+                endpointId: p.endpointId ?? "",
                 fullControl: Boolean(p.fullControl),
               })),
             }
@@ -180,12 +183,15 @@ export function SettingsModal({
       const normalizedTeam = {
         ...teamDraft,
         displayName: teamDraft.displayName.trim(),
-        bindHost: teamDraft.bindHost.trim(),
-        peers: teamDraft.peers.map((p) => ({
-          ...p,
-          name: p.name.trim(),
-          host: p.host.trim(),
-        })),
+        relayUrl: (teamDraft.relayUrl ?? "").trim(),
+        peers: teamDraft.peers.map((p) => {
+          const parsed = parsePeerInviteInput(p.endpointId ?? "");
+          return {
+            ...p,
+            name: p.name.trim(),
+            endpointId: parsed.endpointId,
+          };
+        }),
       };
       await onSave({
         ...draft,

@@ -1,13 +1,18 @@
-//! Wire protocol between two Velox instances (JSON text frames over one WebSocket).
+//! Wire protocol between two Velox instances (length-prefixed JSON frames over an iroh QUIC
+//! bidirectional stream with mutual TLS 1.3 Ed25519 authentication).
 //!
-//! Topology: every Velox runs ONE team server (`ws://<tailscale-ip>:<listenPort>/team/ws`) and
-//! dials every configured peer as a client. The dialing side is the *viewer/requester*, the
-//! accepting side is the *publisher/executor*: my client connects to Benjamin's server to see his
-//! shared sessions and to send him task requests; his client connects to mine for the reverse.
+//! Topology: every Velox runs ONE shared `iroh::Endpoint` that both accepts inbound peer
+//! connections (ALPN `velox-team/2`) and dials every configured peer as a client. The dialing
+//! side is the *viewer/requester*, the accepting side is the *publisher/executor*: my client
+//! connects to Benjamin's endpoint to see his shared sessions and send him task requests; his
+//! client connects to mine for the reverse.
 //!
-//! Handshake: the client sends `Authorization: Bearer <team.token>` on the HTTP upgrade (401 if it
-//! does not match), then both sides send `Hello`. A `protocol` mismatch closes the socket with
-//! an `Error` frame. Keepalive: WebSocket ping every 20 s; a peer silent for 60 s is offline.
+//! Handshake: TLS 1.3 authenticates both Ed25519 `EndpointId`s. Inbound connections whose
+//! `remote_id()` is not in `config.team.peers` are closed immediately with code 401 before
+//! accepting any stream. Because QUIC streams are lazy, the dialing client writes
+//! `ClientMsg::Hello` immediately after `open_bi()` so the server's `accept_bi()` resolves
+//! without deadlock. A `protocol` mismatch closes the stream with an `Error` frame. Keepalive
+//! is handled natively by QUIC transport parameters.
 //!
 //! CONTRACT FILE (coordinator-owned). Lanes must not change shapes here.
 
@@ -16,8 +21,13 @@ use crate::domain::session::SessionStatus;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
-/// HTTP path of the team WebSocket endpoint.
-pub const WS_PATH: &str = "/team/ws";
+/// ALPN protocol identifier for Velox Online P2P QUIC connections.
+pub const TEAM_ALPN: &[u8] = b"velox-team/2";
+/// Upper bound for a single length-prefixed client JSON frame read by the server.
+pub const MAX_CLIENT_FRAME_BYTES: usize = 64 * 1024;
+/// Upper bound for a single length-prefixed server JSON frame read by the client
+/// (accommodates base64-encoded `MAX_SNAPSHOT_BYTES`).
+pub const MAX_SERVER_FRAME_BYTES: usize = 2 * 1024 * 1024;
 /// Largest scrollback tail sent in a `Snapshot` (the newest bytes are kept).
 pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 /// Upper bound for `ReadRequest.max_lines`.

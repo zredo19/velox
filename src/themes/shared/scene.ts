@@ -463,7 +463,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 
   const star: SceneLayer = {
-    fps: 30,
+    fps: 60,
     box: () => cachedStarBox,
     draw(ctx, t, live) {
       const { a, b } = keyframes;
@@ -486,8 +486,8 @@ export function createSpriteScene(style: SceneStyle): Scene {
       }
       const mix = live ? frame - key : 0;
       const float = emblem.float;
-      // Whole device pixels, so the glyph tiles are copied 1:1 and stay sharp.
-      const lift = float ? Math.round(Math.sin(t * float.speed) * float.px * dpr) : 0;
+      // Subpixel vertical offset so slow hover glides instead of stepping at ~10-12 px/s.
+      const lift = float ? Math.sin(t * float.speed) * float.px * dpr : 0;
       const { x, y } = cachedCentre;
 
       ctx.save();
@@ -583,7 +583,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
 
       cachedCentre = { x: left + area * EMBLEM_X, y: height * EMBLEM_Y };
       cachedFullBox = { x: 0, y: 0, width, height };
-      const half = Math.ceil(radius * HALO_REACH + 8);
+      const half = Math.ceil(radius * HALO_REACH + 9);
       cachedStarBox = {
         x: Math.floor(cachedCentre.x) - half,
         y: Math.floor(cachedCentre.y) - half,
