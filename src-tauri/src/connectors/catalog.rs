@@ -367,6 +367,36 @@ mod tests {
         assert_eq!(revealed.env["VELOX_GITHUB_AUTH_HEADER"], "Bearer ghp_SECRET");
     }
 
+    /// The PAT reaches mcp-remote through its environment; argv (visible in every process
+    /// listing) keeps `${VELOX_GITHUB_AUTH_HEADER}` literal even though the backend env has it.
+    #[test]
+    fn env_reference_to_a_secret_stays_literal_in_argv() {
+        let gh = entry("github");
+        let values = FieldValues::from([("token".to_string(), "ghp_SECRET".to_string())]);
+        let cfg = backend_config_revealed(&gh, &values, &[], &|k| values.get(k).cloned());
+        assert_eq!(cfg.env["VELOX_GITHUB_AUTH_HEADER"], "Bearer ghp_SECRET");
+
+        // Same lookup the gateway uses when spawning (Velox's own environment).
+        let argv = crate::mcp::backend::spawn_args(&cfg, &|var| std::env::var(var).ok());
+        assert!(argv.contains(&"Authorization:${VELOX_GITHUB_AUTH_HEADER}".to_string()));
+        assert!(argv.iter().all(|a| !a.contains("ghp_SECRET") && !a.contains("Bearer")));
+
+        // Holds for every catalog entry: no secret value ever lands in argv.
+        for e in builtin_catalog() {
+            let secret_values: FieldValues = e
+                .fields
+                .iter()
+                .map(|f| (f.key.clone(), format!("SECRET-{}", f.key)))
+                .collect();
+            let cfg = backend_config_revealed(&e, &secret_values, &[], &|k| secret_values.get(k).cloned());
+            let argv = crate::mcp::backend::spawn_args(&cfg, &|var| std::env::var(var).ok());
+            for f in e.fields.iter().filter(|f| f.is_secret()) {
+                let v = format!("SECRET-{}", f.key);
+                assert!(argv.iter().all(|a| !a.contains(&v)), "{}: {} in argv", e.id, f.key);
+            }
+        }
+    }
+
     #[test]
     fn optional_empty_field_drops_its_env_entry() {
         let c7 = entry("context7");
