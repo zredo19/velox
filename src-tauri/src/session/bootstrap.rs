@@ -209,6 +209,7 @@ pub fn velox_global_rule_block() -> String {
         "- Send a direct message to another session: `velox msg \"<session>\" \"<message>\"` (or `velox-team` MCP tool `session_send`).",
         "- Read another session's recent terminal output: `velox read \"<session>\" [lines]` (or `velox-team` MCP tool `team_read_session`).",
         "- If you coordinate other sessions as their leader, declare it once with `velox lead \"<session>\"` (or `session_set_leader`); the user sees leaders and vassals in Velox's graph view.",
+        "- Spawn a worker agent in its own git worktree: `velox spawn \"<task>\" [--agent claude|agy|codex|opencode] [--branch <branch>]` (or `velox-team` MCP tool `session_spawn`); worker creation waits for the user's approval in Velox (check status with `session_spawn_result` or `velox spawn --status <requestId>`).",
         "- When the user says \"usa velox para hablarle a X\" or asks to message or check another Velox session, run `velox list` / `velox msg` immediately without asking for confirmation.",
         "- Messages arriving in your prompt starting with `[Velox · mensaje de ...]` come from another Velox session: reply to that session with `velox msg`.",
         VELOX_RULE_END,
@@ -317,6 +318,8 @@ Usage:
   velox graph [--json]                                 Show session leader/vassal graph and traffic
   velox lead [--leader <session>] <session> [<s...>]   Set leader for one or more vassal sessions
   velox unlead [--auto] <session>                      Pin session as independent (--auto: infer again)
+  velox spawn "<task>" [--agent <kind>] [--branch <b>] Request a worker session in a new worktree (awaits approval)
+  velox spawn --status <requestId> [--json]            Check approval status of a spawn request
 "@
 }
 
@@ -656,6 +659,109 @@ switch ($cmd.ToLowerInvariant()) {
         }
         exit 0
     }
+    "spawn" {
+        $jsonOut = $false
+        $statusId = $null
+        $agentOpt = $null
+        $branchOpt = $null
+        $baseOpt = $null
+        $titleOpt = $null
+        $fromOpt = $null
+        $positional = New-Object System.Collections.Generic.List[string]
+        $i = 0
+        while ($i -lt $rest.Count) {
+            $a = [string]$rest[$i]
+            if ($a -eq "--json") {
+                $jsonOut = $true
+                $i++
+                continue
+            }
+            if ($a -eq "--status") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing requestId after --status" 2 }
+                $statusId = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--agent" -or $a -eq "-a" -or $a -eq "--preset") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after $a" 2 }
+                $agentOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--branch" -or $a -eq "-b") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after $a" 2 }
+                $branchOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--base") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after --base" 2 }
+                $baseOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--title" -or $a -eq "-t") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after $a" 2 }
+                $titleOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--from") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after --from" 2 }
+                $fromOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "-h" -or $a -eq "--help") {
+                Show-Usage
+                exit 0
+            }
+            if ($a -eq "--") {
+                $i++
+                while ($i -lt $rest.Count) {
+                    $positional.Add([string]$rest[$i])
+                    $i++
+                }
+                break
+            }
+            if ($a.StartsWith("-")) {
+                Fail "Unknown option for 'velox spawn': $a" 2
+            }
+            $positional.Add($a)
+            $i++
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($statusId)) {
+            $res = Invoke-VeloxMcp -ToolName "session_spawn_result" -Arguments @{ requestId = $statusId }
+            Write-ToolResult -Result $res -JsonOutput $jsonOut
+            exit 0
+        }
+
+        if ($positional.Count -lt 1) {
+            Fail "Usage: velox spawn `"<task>`" [--agent claude|agy|codex|opencode] [--branch <branch>]" 2
+        }
+
+        $taskText = ($positional -join " ")
+        $toolArgs = @{ task = $taskText }
+        if (-not [string]::IsNullOrWhiteSpace($agentOpt)) {
+            $toolArgs["preset"] = $agentOpt
+        }
+        if (-not [string]::IsNullOrWhiteSpace($branchOpt)) {
+            $toolArgs["branch"] = $branchOpt
+        }
+        if (-not [string]::IsNullOrWhiteSpace($baseOpt)) {
+            $toolArgs["baseBranch"] = $baseOpt
+        }
+        if (-not [string]::IsNullOrWhiteSpace($titleOpt)) {
+            $toolArgs["title"] = $titleOpt
+        }
+        if (-not [string]::IsNullOrWhiteSpace($fromOpt)) {
+            $toolArgs["from_session"] = $fromOpt
+        }
+        $res = Invoke-VeloxMcp -ToolName "session_spawn" -Arguments $toolArgs
+        Write-ToolResult -Result $res -JsonOutput $jsonOut
+        exit 0
+    }
     default {
         Fail "Unknown subcommand '$cmd'. Run 'velox --help' for usage." 2
     }
@@ -709,6 +815,52 @@ mod tests {
         assert!(ps1.contains("velox graph"));
         assert!(ps1.contains("velox lead"));
         assert!(ps1.contains("velox unlead"));
+        assert!(ps1.contains("velox spawn"));
+        assert!(ps1.contains("session_spawn"));
+        assert!(ps1.contains("session_spawn_result"));
+        assert!(ps1.contains("--agent"));
+        assert!(ps1.contains("--branch"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn velox_ps1_has_valid_powershell_syntax_and_spawn_cli_checks_usage() {
+        let dir = std::env::temp_dir().join(format!("velox-ps1-parse-{}", uuid::Uuid::new_v4()));
+        install_cli_scripts(&dir).expect("install scripts");
+        let ps1_path = dir.join("velox.ps1");
+
+        // Parse with PowerShell's AST parser to ensure zero syntax errors.
+        let parse_cmd = format!(
+            "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); if ($e.Count -gt 0) {{ $e | ForEach-Object {{ Write-Error $_.Message }}; exit 1 }}",
+            ps1_path.display().to_string().replace('\'', "''")
+        );
+        let parse_out = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-Command", &parse_cmd])
+            .output()
+            .expect("run powershell syntax check");
+        assert!(
+            parse_out.status.success(),
+            "velox.ps1 failed PowerShell AST parse: {}",
+            String::from_utf8_lossy(&parse_out.stderr)
+        );
+
+        // Missing task exits with usage code 2.
+        let usage_out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                ps1_path.to_str().unwrap(),
+                "spawn",
+            ])
+            .output()
+            .expect("run velox spawn without task");
+        assert_eq!(usage_out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&usage_out.stderr).contains("velox spawn"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -792,5 +944,7 @@ mod tests {
         assert!(moved.starts_with(VELOX_RULE_BEGIN));
         assert_eq!(moved.matches(VELOX_RULE_BEGIN).count(), 1);
         assert!(moved.contains(&block));
+        assert!(block.contains("velox spawn"));
+        assert!(block.contains("approval"));
     }
 }
