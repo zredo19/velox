@@ -1,9 +1,11 @@
-import { memo } from "react";
-import { Gauge } from "lucide-react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { Gauge, SlidersHorizontal } from "lucide-react";
 import {
-  accountTooltip,
+  accountName,
   formatPercent,
+  formatReset,
   LEVEL_COLORS,
+  pickHighestUsageAccount,
   pickWindow,
   usageLevel,
   visibleAccounts,
@@ -59,47 +61,19 @@ function MeterRing({ percent, color }: { percent: number; color: string }) {
   );
 }
 
-const UsageMeter = memo(function UsageMeter({
-  account,
-  cfg,
-  onClick,
-}: {
-  account: UsageAccount;
-  cfg: UsageConfig;
-  onClick: () => void;
-}) {
-  useT(); // the tooltip and label are built with t()
-  const win = pickWindow(account, cfg.display);
-  if (!win) return null;
-  const color = LEVEL_COLORS[usageLevel(win.usedPercent, cfg)];
-  const stale = account.status === "stale";
+const LEVEL_BAR_COLORS = {
+  ok: "var(--velox-success)",
+  warn: "var(--velox-warning)",
+  critical: "var(--velox-danger)",
+} as const;
 
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={accountTooltip(account, cfg)}
-      aria-label={t("usage.meter.aria", {
-        label: account.label,
-        index: account.index,
-        percent: formatPercent(win.usedPercent),
-      })}
-      className={`h-6 pl-1.5 pr-2 flex items-center gap-1.5 rounded-md hover:bg-[var(--velox-hover)] text-[11.5px] font-mono tabular-nums transition-colors cursor-pointer ${
-        stale ? "opacity-60" : ""
-      }`}
-    >
-      <NumberedAgentIcon account={account} />
-      {cfg.showPercent ? (
-        <span style={{ color }} className="ml-0.5">
-          {formatPercent(win.usedPercent)}
-        </span>
-      ) : (
-        <MeterRing percent={win.usedPercent} color={color} />
-      )}
-    </button>
-  );
-});
+const LEVEL_CHIP_STYLES = {
+  ok: "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] hover:bg-[var(--velox-hover)]",
+  warn: "bg-[var(--velox-warning-bg)] border-[var(--velox-warning-border)] hover:brightness-110",
+  critical: "bg-[var(--velox-danger-bg)] border-[var(--velox-danger-border)] hover:brightness-110",
+} as const;
 
+/** Compact titlebar chip showing the highest-usage account; hover reveals all accounts, click opens UsageModal. */
 export const UsageMeters = memo(function UsageMeters({
   snapshot,
   config,
@@ -110,30 +84,170 @@ export const UsageMeters = memo(function UsageMeters({
   onOpen: () => void;
 }) {
   useT();
-  const accounts = snapshot ? visibleAccounts(snapshot.accounts, config) : [];
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [anchorRight, setAnchorRight] = useState(12);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const hoverTimerRef = useRef<number | undefined>(undefined);
+  const closeTimerRef = useRef<number | undefined>(undefined);
 
-  if (accounts.length === 0) {
+  const accounts = snapshot ? visibleAccounts(snapshot.accounts, config) : [];
+  const highest = snapshot ? pickHighestUsageAccount(snapshot.accounts, config) : null;
+
+  const clearTimers = useCallback(() => {
+    window.clearTimeout(hoverTimerRef.current);
+    window.clearTimeout(closeTimerRef.current);
+  }, []);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  const scheduleOpen = useCallback(() => {
+    clearTimers();
+    hoverTimerRef.current = window.setTimeout(() => {
+      const rect = btnRef.current?.getBoundingClientRect();
+      if (rect) {
+        setAnchorRight(Math.max(12, window.innerWidth - rect.right));
+      }
+      setPopoverOpen(true);
+    }, 120);
+  }, [clearTimers]);
+
+  const scheduleClose = useCallback(() => {
+    clearTimers();
+    closeTimerRef.current = window.setTimeout(() => {
+      setPopoverOpen(false);
+    }, 160);
+  }, [clearTimers]);
+
+  const handleClick = useCallback(() => {
+    clearTimers();
+    setPopoverOpen(false);
+    onOpen();
+  }, [clearTimers, onOpen]);
+
+  if (!highest || accounts.length === 0) {
     return (
       <button
         type="button"
         onClick={onOpen}
         title={t("usage.meters.tooltip")}
         aria-label={t("usage.meters.aria")}
-        className="h-6 w-6 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
+        className="h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
       >
         <Gauge className="w-3.5 h-3.5" />
       </button>
     );
   }
 
+  const color = LEVEL_COLORS[highest.level];
+  const stale = highest.account.status === "stale";
+
   return (
     <div
-      style={{ boxShadow: "var(--velox-pill-shadow)" }}
-      className="h-6 flex items-center rounded-md bg-[var(--velox-pill-bg)] border border-[var(--velox-pill-border)] overflow-hidden"
+      className="relative flex items-center"
+      onMouseEnter={scheduleOpen}
+      onMouseLeave={scheduleClose}
     >
-      {accounts.map((account) => (
-        <UsageMeter key={account.id} account={account} cfg={config} onClick={onOpen} />
-      ))}
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={handleClick}
+        aria-label={t("usage.meter.aria", {
+          label: highest.account.label,
+          index: highest.account.index,
+          percent: formatPercent(highest.window.usedPercent),
+        })}
+        aria-expanded={popoverOpen}
+        style={{
+          boxShadow: highest.level === "ok" ? "var(--velox-pill-shadow)" : undefined,
+        }}
+        className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[var(--velox-text-xs)] font-mono tabular-nums transition-all duration-[var(--velox-dur-fast)] cursor-pointer ${
+          LEVEL_CHIP_STYLES[highest.level]
+        } ${stale ? "opacity-65" : ""}`}
+      >
+        <NumberedAgentIcon account={highest.account} />
+        {config.showPercent ? (
+          <span style={{ color }} className="font-medium ml-0.5">
+            {formatPercent(highest.window.usedPercent)}
+          </span>
+        ) : (
+          <MeterRing percent={highest.window.usedPercent} color={color} />
+        )}
+      </button>
+
+      {popoverOpen && (
+        <div
+          role="tooltip"
+          onMouseEnter={clearTimers}
+          onMouseLeave={scheduleClose}
+          style={{ right: anchorRight }}
+          className="fixed top-11 z-50 w-[308px] max-w-[calc(100vw-24px)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] p-3 space-y-2.5 animate-velox-pop-in"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--velox-text-sm)] font-medium text-[var(--velox-ink)]">
+              {t("usage.compact.title", { count: accounts.length })}
+            </span>
+            <button
+              type="button"
+              onClick={handleClick}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] text-[var(--velox-text-xs)] text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>{t("usage.compact.customize")}</span>
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {accounts.map((account) => {
+              const win = pickWindow(account, config.display);
+              if (!win) return null;
+              const lvl = usageLevel(win.usedPercent, config);
+              const pctColor = LEVEL_COLORS[lvl];
+              const barColor = LEVEL_BAR_COLORS[lvl];
+              const reset = formatReset(win.resetsAt);
+              return (
+                <div
+                  key={account.id}
+                  className="px-2.5 py-2 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/75 border border-[var(--velox-border-subtle)] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <NumberedAgentIcon account={account} className="w-3.5 h-3.5" />
+                      <span className="text-[var(--velox-text-sm)] font-medium text-[var(--velox-ink)] truncate">
+                        {accountName(account, config)}
+                      </span>
+                    </div>
+                    <span
+                      style={{ color: pctColor }}
+                      className="text-[var(--velox-text-xs)] font-mono font-medium tabular-nums shrink-0"
+                    >
+                      {formatPercent(win.usedPercent)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[var(--velox-text-xs)] text-[var(--velox-ink-muted)] shrink-0">
+                      {win.label}
+                    </span>
+                    <div className="flex-1 h-1.5 rounded-full bg-[var(--velox-tint-strong)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, win.usedPercent))}%`,
+                          backgroundColor: barColor,
+                        }}
+                      />
+                    </div>
+                    {reset && (
+                      <span className="text-[var(--velox-text-xs)] text-[var(--velox-ink-faint)] truncate max-w-[96px]">
+                        {reset}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 });

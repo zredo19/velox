@@ -776,4 +776,17 @@ export const es: Record<MessageKey, string> = {
   "graph.empty.constellationBody": "Pasa el mouse por una sesión y toca la corona para elegir sus vasallos.",
   "graph.toast.leaderConfirmed": "{session} confirmada bajo {leader}",
   "graph.toast.stoppedReporting": "{session} dejó de reportar",
+
+  // == Lane J keys (clean UI, titlebar, sidebar, settings, empty state, palette) go below ==
+  "titlebar.more.tooltip": "Más opciones",
+  "titlebar.more.aria": "Más opciones",
+  "titlebar.more.section.views": "Vistas y herramientas",
+  "titlebar.more.section.appearance": "Apariencia y ayuda",
+  "titlebar.more.flow": "Música flow y enfoque",
+  "titlebar.more.usage": "Uso de planes",
+  "titlebar.ramMcp.tooltip": "RAM {total} (app {app} · agentes {agents} · MCP {mcp}) · {active}/{backends} MCP activos · Clic para abrir el panel MCP (Ctrl+Shift+M)",
+  "titlebar.ramMcp.aria": "Estado de RAM y gateway MCP",
+  "usage.compact.title": "Uso de planes ({count} cuentas)",
+  "usage.compact.customize": "Personalizar medidores…",
+  "usage.compact.moreCount": "+{count}",
 };

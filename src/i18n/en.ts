@@ -778,6 +778,19 @@ export const en = {
   "graph.empty.constellationBody": "Hover any session and click the crown to choose its vassals.",
   "graph.toast.leaderConfirmed": "{session} confirmed under {leader}",
   "graph.toast.stoppedReporting": "{session} is no longer reporting",
+
+  // == Lane J keys (clean UI, titlebar, sidebar, settings, empty state, palette) go below ==
+  "titlebar.more.tooltip": "More options",
+  "titlebar.more.aria": "More options",
+  "titlebar.more.section.views": "Views & tools",
+  "titlebar.more.section.appearance": "Appearance & help",
+  "titlebar.more.flow": "Flow music & focus",
+  "titlebar.more.usage": "Plan usage",
+  "titlebar.ramMcp.tooltip": "RAM {total} (app {app} · agents {agents} · MCP {mcp}) · {active}/{backends} MCP active · Click to open MCP panel (Ctrl+Shift+M)",
+  "titlebar.ramMcp.aria": "RAM and MCP gateway status",
+  "usage.compact.title": "Plan usage ({count} accounts)",
+  "usage.compact.customize": "Customize meters…",
+  "usage.compact.moreCount": "+{count}",
 } as const;
 
 export type MessageKey = keyof typeof en;
