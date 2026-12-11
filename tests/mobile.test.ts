@@ -79,12 +79,12 @@ test("protocol: pair hash, code normalization, ws URL, and device name", () => {
 
   assert.equal(normalizePairCode(" k7q2 m9xr "), "K7Q2M9XR");
   assert.equal(
-    buildWsUrl({ protocol: "http:", host: "100.64.0.5:43140" }),
-    "ws://100.64.0.5:43140/api/mobile/ws",
+    buildWsUrl({ protocol: "http:", host: "192.168.1.42:43140" }),
+    "ws://192.168.1.42:43140/api/mobile/ws",
   );
   assert.equal(
-    buildWsUrl({ protocol: "https:", host: "pc-dip.tail.ts.net" }),
-    "wss://pc-dip.tail.ts.net/api/mobile/ws",
+    buildWsUrl({ protocol: "https:", host: "velox.example.com" }),
+    "wss://velox.example.com/api/mobile/ws",
   );
 
   assert.equal(defaultDeviceName("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)"), "iPhone");

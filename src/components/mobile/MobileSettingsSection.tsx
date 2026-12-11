@@ -1,22 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { QrCode, Trash2 } from "lucide-react";
+import { Check, Copy, QrCode, Radio, Trash2 } from "lucide-react";
 import { useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
-import type {
-  MobileConfig,
-  MobilePairingInfo,
-  MobileStatus,
-  VeloxConfig,
-} from "../../types/ipc";
+import { formatShortEndpointId } from "../../lib/teamInvite";
+import type { MobilePairingInfo, VeloxConfig } from "../../types/ipc";
 import { mobileApi } from "./mobileApi";
 import {
-  DEFAULT_MOBILE_CONFIG,
+  classifyMobileRemoteStatus,
   classifyMobileStatus,
+  isValidWebAppUrl,
+  normalizeMobileConfig,
   pairedSince,
   sortDevices,
   svgDataUrl,
   takeMobilePairingRequest,
   validateMobileConfig,
+  type MobileConfigV2,
+  type MobileStatusV2,
 } from "./mobileSettings";
 
 export interface MobileSettingsSectionProps {
@@ -24,7 +24,7 @@ export interface MobileSettingsSectionProps {
   config: VeloxConfig | null;
   onSave: (next: VeloxConfig) => Promise<void>;
   /** Keeps the settings draft in step after a live save. */
-  onApplied?: (mobile: MobileConfig) => void;
+  onApplied?: (mobile: VeloxConfig["mobile"]) => void;
 }
 
 const inputClass =
@@ -44,18 +44,30 @@ function formatDateTime(iso: string): string {
     : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
-/** Settings section "Mobile": switch, status, pairing QR and paired phones. */
+/** Settings section "Mobile": switch, status, remote access, pairing QR and paired phones. */
 export function MobileSettingsSection({ config, onSave, onApplied }: MobileSettingsSectionProps) {
   const t = useT();
-  const stored = config?.mobile ?? DEFAULT_MOBILE_CONFIG;
-  const [status, setStatus] = useState<MobileStatus | null>(null);
+  // TODO(integration): drop the Partial cast once Lane N updates MobileConfig in src/types/ipc.ts.
+  const stored = normalizeMobileConfig(
+    config?.mobile as Partial<MobileConfigV2> | undefined,
+  );
+  const [status, setStatus] = useState<MobileStatusV2 | null>(null);
   const [pairing, setPairing] = useState<MobilePairingInfo | null>(null);
   const [pairedName, setPairedName] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [advanced, setAdvanced] = useState<MobileConfig>(stored);
-  const devicesAtPairingRef = useRef<MobileStatus["devices"]>([]);
+  const [webAppUrlDraft, setWebAppUrlDraft] = useState(stored.webAppUrl);
+  const [advanced, setAdvanced] = useState<MobileConfigV2>(stored);
+  const devicesAtPairingRef = useRef<MobileStatusV2["devices"]>([]);
   const sectionRef = useRef<HTMLElement | null>(null);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
+  useEffect(() => {
+    setWebAppUrlDraft(stored.webAppUrl);
+  }, [stored.webAppUrl]);
 
   useEffect(() => {
     setAdvanced(stored);
@@ -66,8 +78,9 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
     stored.port,
     stored.bindHost,
     stored.machineName,
-    stored.tailscaleServe,
-    stored.serveHttpsPort,
+    stored.remote,
+    stored.webAppUrl,
+    stored.relayUrl,
   ]);
 
   // Live status while the section is on screen (event-driven, no polling).
@@ -103,15 +116,19 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
 
   const kind = classifyMobileStatus(status, stored.enabled);
   const running = kind === "running";
+  const remoteState = classifyMobileRemoteStatus(status, stored.enabled, stored.remote);
+  const canPair = running || remoteState === "online";
 
   const apply = useCallback(
-    async (next: MobileConfig) => {
+    async (next: MobileConfigV2) => {
       if (!config) return;
       setBusy(true);
       setError(null);
       try {
-        await onSave({ ...config, mobile: next });
-        onApplied?.(next);
+        // TODO(integration): remove cast once Lane N aligns VeloxConfig["mobile"].
+        const nextIpcMobile = next as unknown as VeloxConfig["mobile"];
+        await onSave({ ...config, mobile: nextIpcMobile });
+        onApplied?.(nextIpcMobile);
         if (!next.enabled) setPairing(null);
       } catch (err) {
         setError(t("mobile.err.generic", { detail: getErrorMessage(err, "") }));
@@ -125,6 +142,7 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
   const startPairing = useCallback(async () => {
     setError(null);
     setPairedName(null);
+    setCopiedLink(false);
     try {
       devicesAtPairingRef.current = status?.devices ?? [];
       setPairing(await mobileApi.startPairing());
@@ -148,12 +166,12 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
   // Also set by "Turn on and pair": pair as soon as the server is reachable.
   const [pairRequested, setPairRequested] = useState(Boolean(pairingRequestedRef.current));
   useEffect(() => {
-    if (pairRequested && running) {
+    if (pairRequested && canPair) {
       pairingRequestedRef.current = false;
       setPairRequested(false);
       void startPairing();
     }
-  }, [pairRequested, running, startPairing]);
+  }, [pairRequested, canPair, startPairing]);
 
   const enableAndPair = () => {
     setPairRequested(true);
@@ -169,18 +187,46 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
     }
   };
 
+  const copyPairingLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedLink(false), 1600);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts; URL remains selectable.
+    }
+  };
+
+  const webAppUrlValid = isValidWebAppUrl(webAppUrlDraft);
+  const webAppUrlDirty = webAppUrlDraft.trim() !== stored.webAppUrl;
+
+  const applyWebAppUrl = () => {
+    if (!webAppUrlValid) {
+      setError(t("mobile.err.webAppUrl"));
+      return;
+    }
+    void apply({ ...stored, webAppUrl: webAppUrlDraft.trim() });
+  };
+
   const applyAdvanced = () => {
-    const res = validateMobileConfig(advanced);
+    const res = validateMobileConfig({
+      ...stored,
+      port: advanced.port,
+      bindHost: advanced.bindHost,
+      machineName: advanced.machineName,
+      relayUrl: advanced.relayUrl,
+    });
     if (!res.ok) {
-      setError(
-        t(
-          res.error === "port"
-            ? "mobile.err.port"
-            : res.error === "servePort"
-              ? "mobile.err.servePort"
-              : "mobile.err.bindHost",
-        ),
-      );
+      const errKey =
+        res.error === "port"
+          ? "mobile.err.port"
+          : res.error === "bindHost"
+            ? "mobile.err.bindHost"
+            : res.error === "webAppUrl"
+              ? "mobile.err.webAppUrl"
+              : "mobile.err.relayUrl";
+      setError(t(errKey));
       return;
     }
     void apply(res.value);
@@ -194,8 +240,6 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
         return t("mobile.status.starting");
       case "running":
         return t("mobile.status.running", { url: status?.url ?? "" });
-      case "noTailscale":
-        return t("mobile.status.noTailscale");
       case "unsafeBind":
         return t("mobile.status.unsafeBind");
       default:
@@ -209,24 +253,61 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
         ? "text-[var(--velox-ink-soft)]"
         : "text-[var(--velox-danger-text)]";
 
+  const remotePill = (() => {
+    switch (remoteState) {
+      case "online":
+        return {
+          label: t("mobile.remote.status.online"),
+          className:
+            "bg-emerald-500/12 border-emerald-500/30 text-[var(--velox-success-text)]",
+          title: status?.remote?.homeRelay ?? undefined,
+        };
+      case "starting":
+        return {
+          label: t("mobile.remote.status.starting"),
+          className:
+            "bg-amber-500/12 border-amber-500/30 text-[var(--velox-warning-text)]",
+          title: undefined,
+        };
+      case "error": {
+        const detail = status?.remote?.error?.trim();
+        return {
+          label: detail
+            ? t("mobile.remote.status.error", { detail })
+            : t("mobile.remote.status.errorGeneric"),
+          className:
+            "bg-rose-500/12 border-rose-500/35 text-[var(--velox-danger-text)]",
+          title: detail || undefined,
+        };
+      }
+      default:
+        return {
+          label: t("mobile.remote.status.off"),
+          className:
+            "bg-[var(--velox-elevated)] border-[var(--velox-border)] text-[var(--velox-ink-soft)]",
+          title: undefined,
+        };
+    }
+  })();
+
+  const remoteEndpointId = status?.remote?.endpointId ?? null;
   const devices = sortDevices(status?.devices ?? []);
   const connected = new Set(status?.connectedDeviceIds ?? []);
   const advancedDirty =
     advanced.port !== stored.port ||
     advanced.bindHost !== stored.bindHost ||
     advanced.machineName !== stored.machineName ||
-    advanced.tailscaleServe !== stored.tailscaleServe ||
-    advanced.serveHttpsPort !== stored.serveHttpsPort;
+    advanced.relayUrl !== stored.relayUrl;
 
   return (
     <section
       ref={sectionRef}
       className="space-y-3.5"
     >
-      {status?.tailscaleIp && (
+      {status?.lanIp && (
         <div className="flex items-center justify-end">
           <span className="text-[11px] font-mono tabular-nums text-[var(--velox-ink-soft)]">
-            Tailscale: {status.tailscaleIp}
+            {t("mobile.lanIp", { ip: status.lanIp })}
           </span>
         </div>
       )}
@@ -264,6 +345,97 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
         <div className="text-[11.5px] text-amber-500">{t("mobile.noAssets")}</div>
       )}
 
+      {/* Remote access (iroh P2P) + published PWA URL */}
+      <div className="px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] space-y-2.5">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">
+              {t("mobile.remote.enable")}
+            </div>
+            <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)]">
+              {t("mobile.remote.hint")}
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={stored.remote}
+            aria-label={t("mobile.remote.enable")}
+            disabled={busy || !config}
+            onClick={() => void apply({ ...stored, remote: !stored.remote })}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-[var(--velox-dur-base)] cursor-pointer disabled:opacity-50 ${
+              stored.remote
+                ? "bg-[var(--velox-accent)] border-[var(--velox-accent)]"
+                : "bg-[var(--velox-elevated)] border-[var(--velox-border-strong)]"
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-[var(--velox-dur-base)] ${
+                stored.remote ? "translate-x-[18px]" : "translate-x-[2px]"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 flex-wrap pt-1.5 border-t border-[var(--velox-border-subtle)]">
+          <span
+            title={remotePill.title}
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10.5px] font-mono max-w-full truncate ${remotePill.className}`}
+          >
+            <Radio className="w-3 h-3 shrink-0" />
+            <span className="truncate">{remotePill.label}</span>
+          </span>
+          {remoteEndpointId && (
+            <span
+              title={remoteEndpointId}
+              className="text-[11px] font-mono text-[var(--velox-ink-soft)] select-all"
+            >
+              {t("mobile.remote.endpointId", { id: formatShortEndpointId(remoteEndpointId) })}
+            </span>
+          )}
+        </div>
+
+        <div className="space-y-1 pt-1.5 border-t border-[var(--velox-border-subtle)]">
+          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)]">
+            {t("mobile.webAppUrl")}
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              type="url"
+              value={webAppUrlDraft}
+              placeholder={t("mobile.webAppUrl.placeholder")}
+              onChange={(e) => setWebAppUrlDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && webAppUrlDirty && webAppUrlValid && !busy && config) {
+                  e.preventDefault();
+                  applyWebAppUrl();
+                }
+              }}
+              className={`${inputClass} font-mono ${
+                !webAppUrlValid ? "border-rose-500/50 focus:border-rose-500/70" : ""
+              }`}
+            />
+            <button
+              type="button"
+              disabled={!webAppUrlDirty || !webAppUrlValid || busy || !config}
+              onClick={applyWebAppUrl}
+              className="h-9 px-3 shrink-0 rounded-lg text-[12px] border border-[var(--velox-border)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            >
+              {t("mobile.webAppUrl.save")}
+            </button>
+          </div>
+          {!webAppUrlValid ? (
+            <div className="text-[11px] text-[var(--velox-danger-text)]">
+              {t("mobile.err.webAppUrl")}
+            </div>
+          ) : (
+            <div className="text-[11px] text-[var(--velox-ink-soft)]">
+              {t("mobile.webAppUrl.hint")}
+            </div>
+          )}
+        </div>
+      </div>
+
       {pairRequested && !stored.enabled && (
         <button
           type="button"
@@ -286,8 +458,8 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
 
           <button
             type="button"
-            disabled={!running}
-            title={running ? undefined : t("mobile.pair.needsRunning")}
+            disabled={!canPair}
+            title={canPair ? undefined : t("mobile.pair.needsRunning")}
             onClick={() => void startPairing()}
             className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg text-[12.5px] bg-[var(--velox-accent)] text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
@@ -311,6 +483,20 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
                 </div>
                 <div className="text-[11px] font-mono text-[var(--velox-ink-soft)] break-all select-all">
                   {pairing.url}
+                </div>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void copyPairingLink(pairing.url)}
+                    className="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--velox-border)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] text-[11.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] cursor-pointer"
+                  >
+                    {copiedLink ? (
+                      <Check className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedLink ? t("mobile.pair.copied") : t("mobile.pair.copyLink")}</span>
+                  </button>
                 </div>
                 <div className="text-[11px] text-[var(--velox-ink-soft)]">
                   {t("mobile.pair.expires", { time: formatTime(pairing.expiresAt) })}
@@ -414,38 +600,18 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
             />
           </div>
         </div>
-        <label className="mt-2.5 flex items-center justify-between gap-4 px-3 py-2 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
-          <div>
-            <div className="text-[12px] text-[var(--velox-ink)]">{t("mobile.serve")}</div>
-            <div className="text-[11px] text-[var(--velox-ink-soft)]">{t("mobile.serve.hint")}</div>
-          </div>
+        <div className="mt-2.5">
+          <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
+            {t("mobile.relayUrl")}
+          </label>
           <input
-            type="checkbox"
-            checked={advanced.tailscaleServe}
-            onChange={(e) => setAdvanced({ ...advanced, tailscaleServe: e.target.checked })}
-            className="w-4 h-4 accent-[var(--velox-accent)] cursor-pointer"
+            type="text"
+            value={advanced.relayUrl}
+            placeholder={t("mobile.relayUrl.placeholder")}
+            onChange={(e) => setAdvanced({ ...advanced, relayUrl: e.target.value })}
+            className={`${inputClass} font-mono`}
           />
-        </label>
-        {advanced.tailscaleServe && (
-          <div className="mt-2 w-1/3">
-            <label className="block text-[11.5px] text-[var(--velox-ink-secondary)] mb-1">
-              {t("mobile.serveHttpsPort")}
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              value={Number.isNaN(advanced.serveHttpsPort) ? "" : advanced.serveHttpsPort}
-              onChange={(e) =>
-                setAdvanced({
-                  ...advanced,
-                  serveHttpsPort: Math.trunc(Number(e.target.value || 0)),
-                })
-              }
-              className={` font-mono tabular-nums`}
-            />
-          </div>
-        )}
+        </div>
         <div className="mt-2 flex justify-end">
           <button
             type="button"

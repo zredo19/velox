@@ -1,7 +1,9 @@
-// Tauri bindings of the mobile server (lane L), kept out of the shared src/lib/tauri.ts.
+// Tauri bindings of the mobile server, kept out of the shared src/lib/tauri.ts.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { MobilePairingInfo, MobileStatus } from "../../types/ipc";
+import type { MobilePairingInfo } from "../../types/ipc";
+// TODO(integration): import MobileStatus directly from "../../types/ipc" once Lane N merges.
+import type { MobileStatusV2 as MobileStatus } from "./mobileSettings";
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -24,12 +26,14 @@ const tauriMobileApi: MobileApi = {
 /** Browser preview (`pnpm dev`): a running server with one paired phone. */
 function createMockMobileApi(): MobileApi {
   const listeners = new Set<(s: MobileStatus) => void>();
+  const mockEndpointId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const mockRelay = "https://use1-1.relay.n0.iroh.link.";
   let status: MobileStatus = {
     enabled: true,
     running: true,
-    url: "http://100.101.102.103:43140/mobile",
-    listenAddr: "100.101.102.103:43140",
-    tailscaleIp: "100.101.102.103",
+    url: "http://192.168.1.42:43140/mobile",
+    listenAddr: "192.168.1.42:43140",
+    lanIp: "192.168.1.42",
     error: null,
     machineName: "PC-DEV",
     assetsAvailable: true,
@@ -42,6 +46,12 @@ function createMockMobileApi(): MobileApi {
       },
     ],
     connectedDeviceIds: ["dev-1"],
+    remote: {
+      state: "online",
+      endpointId: mockEndpointId,
+      homeRelay: mockRelay,
+      error: null,
+    },
   };
   const emit = () => listeners.forEach((cb) => cb(status));
   const qr =
@@ -50,7 +60,7 @@ function createMockMobileApi(): MobileApi {
     getStatus: async () => status,
     startPairing: async () => ({
       code: "K7Q2M9XR",
-      url: `${status.url}#pair=K7Q2M9XR`,
+      url: `${status.url}#pair=K7Q2M9XR&pc=${mockEndpointId}&relay=${encodeURIComponent(mockRelay)}&name=${encodeURIComponent(status.machineName)}`,
       qrSvg: qr,
       expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
     }),

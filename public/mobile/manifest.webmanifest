@@ -1,7 +1,7 @@
 {
   "name": "Velox Mobile",
   "short_name": "Velox",
-  "description": "Control your Velox AI terminal sessions from your phone over Tailscale.",
+  "description": "Control your Velox AI terminal sessions from your phone.",
   "start_url": "/mobile",
   "scope": "/",
   "display": "standalone",

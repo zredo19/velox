@@ -22,7 +22,7 @@ export const mobileEn = {
 
   // Pairing screen
   "pair.title": "Pair with Velox",
-  "pair.subtitle": "Control your AI sessions over Tailscale",
+  "pair.subtitle": "Control your AI sessions from your phone",
   "pair.autoPairing": "Pairing with Velox…",
   "pair.step1": "Open Velox on your computer",
   "pair.step2": "Go to Settings → Mobile and turn on the mobile server",
@@ -35,7 +35,7 @@ export const mobileEn = {
   "pair.submitting": "Pairing…",
   "pair.errInvalid": "Code rejected or expired. Generate a fresh code on your PC.",
   "pair.errRateLimited": "Too many attempts, wait a minute.",
-  "pair.errNetwork": "Could not reach Velox. Make sure Tailscale is on.",
+  "pair.errNetwork": "Could not reach Velox. Check that your PC is on and connected to the network.",
   "pair.errEmpty": "Enter the pairing code shown on your PC.",
   "pair.authExpiredBanner": "This phone was unpaired or the token expired. Pair again below.",
 
@@ -155,7 +155,7 @@ export const mobileEs: Record<MobileMessageKey, string> = {
 
   // Pairing screen
   "pair.title": "Emparejar con Velox",
-  "pair.subtitle": "Controla tus sesiones de IA por Tailscale",
+  "pair.subtitle": "Controla tus sesiones de IA desde tu teléfono",
   "pair.autoPairing": "Emparejando con Velox…",
   "pair.step1": "Abre Velox en tu computador",
   "pair.step2": "Ve a Ajustes → Móvil y activa el servidor móvil",
@@ -168,7 +168,7 @@ export const mobileEs: Record<MobileMessageKey, string> = {
   "pair.submitting": "Emparejando…",
   "pair.errInvalid": "Código inválido o vencido. Genera uno nuevo en tu PC.",
   "pair.errRateLimited": "Demasiados intentos, espera un minuto.",
-  "pair.errNetwork": "No se pudo conectar a Velox. Revisa que Tailscale esté activo.",
+  "pair.errNetwork": "No se pudo conectar a Velox. Revisa que tu PC esté encendido y conectado a la red.",
   "pair.errEmpty": "Escribe el código que aparece en tu PC.",
   "pair.authExpiredBanner": "Este teléfono fue desvinculado o el token venció. Empareja de nuevo.",
 

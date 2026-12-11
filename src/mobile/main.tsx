@@ -5,7 +5,7 @@ import "../index.css";
 import "./mobile.css";
 import { MobileApp } from "./MobileApp.tsx";
 
-// Register the minimal service worker only on HTTPS so HTTP Tailscale access never logs SW errors.
+// Register the minimal service worker only on HTTPS so plain HTTP LAN access never logs SW errors.
 if (
   typeof window !== "undefined" &&
   window.isSecureContext &&

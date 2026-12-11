@@ -2,27 +2,36 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_MOBILE_CONFIG,
+  classifyMobileRemoteStatus,
   classifyMobileStatus,
+  isValidWebAppUrl,
+  normalizeMobileConfig,
   pairedSince,
   requestMobilePairing,
   sortDevices,
   svgDataUrl,
   takeMobilePairingRequest,
   validateMobileConfig,
+  type MobileStatusV2,
 } from "../src/components/mobile/mobileSettings.ts";
-import type { MobileStatus } from "../src/types/ipc";
 
-const base: MobileStatus = {
+const base: MobileStatusV2 = {
   enabled: true,
   running: false,
   url: null,
   listenAddr: null,
-  tailscaleIp: null,
+  lanIp: null,
   error: null,
   machineName: "PC",
   assetsAvailable: true,
   devices: [],
   connectedDeviceIds: [],
+  remote: {
+    state: "off",
+    endpointId: null,
+    homeRelay: null,
+    error: null,
+  },
 };
 
 const dev = (id: string, lastSeenAt: string) => ({
@@ -33,15 +42,11 @@ const dev = (id: string, lastSeenAt: string) => ({
 });
 
 describe("mobile settings", () => {
-  it("classifies server status", () => {
+  it("classifies server status and remote status", () => {
     assert.equal(classifyMobileStatus(null), "off");
     assert.equal(classifyMobileStatus({ ...base, enabled: false }), "off");
     assert.equal(classifyMobileStatus(base), "starting");
     assert.equal(classifyMobileStatus({ ...base, running: true }), "running");
-    assert.equal(
-      classifyMobileStatus({ ...base, error: "Tailscale not detected" }),
-      "noTailscale",
-    );
     assert.equal(
       classifyMobileStatus({
         ...base,
@@ -52,16 +57,94 @@ describe("mobile settings", () => {
     assert.equal(classifyMobileStatus({ ...base, error: "Failed to bind" }), "error");
     // Switch off: never "ready", even with a stale running status.
     assert.equal(classifyMobileStatus({ ...base, running: true }, false), "off");
-    assert.deepEqual(validateMobileConfig({ ...DEFAULT_MOBILE_CONFIG, serveHttpsPort: 0 }), {
-      ok: false,
-      error: "servePort",
+
+    assert.equal(classifyMobileRemoteStatus(null), "off");
+    assert.equal(
+      classifyMobileRemoteStatus(
+        { ...base, remote: { state: "online", endpointId: "abc", homeRelay: null, error: null } },
+        true,
+        true,
+      ),
+      "online",
+    );
+    assert.equal(
+      classifyMobileRemoteStatus(
+        { ...base, remote: { state: "starting", endpointId: null, homeRelay: null, error: null } },
+        true,
+        true,
+      ),
+      "starting",
+    );
+    assert.equal(
+      classifyMobileRemoteStatus(
+        { ...base, remote: { state: "error", endpointId: null, homeRelay: null, error: "boom" } },
+        true,
+        true,
+      ),
+      "error",
+    );
+    // Respects saved toggles even if status is stale.
+    assert.equal(
+      classifyMobileRemoteStatus(
+        { ...base, remote: { state: "online", endpointId: "abc", homeRelay: null, error: null } },
+        true,
+        false,
+      ),
+      "off",
+    );
+    assert.equal(
+      classifyMobileRemoteStatus(
+        { ...base, remote: { state: "online", endpointId: "abc", homeRelay: null, error: null } },
+        false,
+        true,
+      ),
+      "off",
+    );
+  });
+
+  it("normalizes legacy configs with default remote fields", () => {
+    assert.deepEqual(normalizeMobileConfig(undefined), DEFAULT_MOBILE_CONFIG);
+    assert.deepEqual(normalizeMobileConfig({ enabled: true, port: 44000 }), {
+      enabled: true,
+      port: 44000,
+      bindHost: "",
+      machineName: "",
+      remote: true,
+      webAppUrl: "",
+      relayUrl: "",
     });
   });
 
-  it("validates advanced fields and never allows 0.0.0.0", () => {
+  it("validates webAppUrl (https only or empty)", () => {
+    assert.equal(isValidWebAppUrl(""), true);
+    assert.equal(isValidWebAppUrl("   "), true);
+    assert.equal(isValidWebAppUrl("https://velox.pages.dev"), true);
+    assert.equal(isValidWebAppUrl("https://user.github.io/velox-mobile/"), true);
+    assert.equal(isValidWebAppUrl("http://velox.pages.dev"), false);
+    assert.equal(isValidWebAppUrl("https://velox.pages.dev/#pair=123"), false);
+    assert.equal(isValidWebAppUrl("not a url"), false);
+    assert.equal(isValidWebAppUrl("javascript:alert(1)"), false);
+  });
+
+  it("validates fields and never allows 0.0.0.0", () => {
     assert.deepEqual(
-      validateMobileConfig({ ...DEFAULT_MOBILE_CONFIG, bindHost: " 127.0.0.1 ", machineName: " PC " }),
-      { ok: true, value: { ...DEFAULT_MOBILE_CONFIG, bindHost: "127.0.0.1", machineName: "PC" } },
+      validateMobileConfig({
+        ...DEFAULT_MOBILE_CONFIG,
+        bindHost: " 127.0.0.1 ",
+        machineName: " PC ",
+        webAppUrl: " https://velox.pages.dev ",
+        relayUrl: " https://relay.example.com ",
+      }),
+      {
+        ok: true,
+        value: {
+          ...DEFAULT_MOBILE_CONFIG,
+          bindHost: "127.0.0.1",
+          machineName: "PC",
+          webAppUrl: "https://velox.pages.dev",
+          relayUrl: "https://relay.example.com",
+        },
+      },
     );
     assert.deepEqual(validateMobileConfig({ ...DEFAULT_MOBILE_CONFIG, port: 80 }), {
       ok: false,
@@ -77,6 +160,14 @@ describe("mobile settings", () => {
         error: "bindHost",
       });
     }
+    assert.deepEqual(
+      validateMobileConfig({ ...DEFAULT_MOBILE_CONFIG, webAppUrl: "http://insecure.example.com" }),
+      { ok: false, error: "webAppUrl" },
+    );
+    assert.deepEqual(
+      validateMobileConfig({ ...DEFAULT_MOBILE_CONFIG, relayUrl: "ftp://bad.relay" }),
+      { ok: false, error: "relayUrl" },
+    );
   });
 
   it("sorts devices by last use and spots the newly paired one", () => {
