@@ -93,7 +93,7 @@ impl MobileBackend for TauriBackend {
                     status: info.status,
                     folder: info.folder,
                     summary: info.summary,
-                    worktree_branch: None,
+                    worktree_branch: s.branch,
                     cols: info.cols,
                     rows: info.rows,
                     last_active_at: info.last_active_at,
