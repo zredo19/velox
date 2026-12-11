@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { QrCode, Smartphone, Trash2 } from "lucide-react";
+import { QrCode, Trash2 } from "lucide-react";
 import { useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import type {
@@ -221,35 +221,43 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
   return (
     <section
       ref={sectionRef}
-      className="space-y-3.5 pt-4 border-t border-[var(--velox-border-subtle)]"
+      className="space-y-3.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[12.5px] font-medium text-[var(--velox-ink)] flex items-center gap-1.5">
-          <Smartphone className="w-3.5 h-3.5" />
-          {t("mobile.title")}
-        </h3>
-        {status?.tailscaleIp && (
+      {status?.tailscaleIp && (
+        <div className="flex items-center justify-end">
           <span className="text-[11px] font-mono tabular-nums text-[var(--velox-ink-soft)]">
-            {status.tailscaleIp}
+            Tailscale: {status.tailscaleIp}
           </span>
-        )}
-      </div>
+        </div>
+      )}
 
-      <label className="flex items-center justify-between gap-4 px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] cursor-pointer">
+      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
         <div>
-          <div className="text-[12.5px] text-[var(--velox-ink)]">{t("mobile.enable")}</div>
-          <div className="text-[11.5px] text-[var(--velox-ink-soft)]">
+          <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">{t("mobile.enable")}</div>
+          <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)]">
             {t("mobile.enable.hint")}
           </div>
         </div>
-        <input
-          type="checkbox"
-          checked={stored.enabled}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={stored.enabled}
+          aria-label={t("mobile.enable")}
           disabled={busy || !config}
-          onChange={(e) => void apply({ ...stored, enabled: e.target.checked })}
-          className="w-4 h-4 accent-[var(--velox-accent)] cursor-pointer"
-        />
-      </label>
+          onClick={() => void apply({ ...stored, enabled: !stored.enabled })}
+          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-[var(--velox-dur-base)] cursor-pointer disabled:opacity-50 ${
+            stored.enabled
+              ? "bg-[var(--velox-accent)] border-[var(--velox-accent)]"
+              : "bg-[var(--velox-elevated)] border-[var(--velox-border-strong)]"
+          }`}
+        >
+          <span
+            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-[var(--velox-dur-base)] ${
+              stored.enabled ? "translate-x-[18px]" : "translate-x-[2px]"
+            }`}
+          />
+        </button>
+      </div>
 
       <div className={`text-[11.5px] break-all ${statusTone}`}>{statusText}</div>
       {running && status && !status.assetsAvailable && (

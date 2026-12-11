@@ -237,7 +237,7 @@ export function ChangesPanel({
   return (
     <aside
       aria-label={t("changes.title")}
-      className="w-[540px] max-w-[56vw] shrink-0 h-full bg-[var(--velox-surface)] border-l border-[var(--velox-border)] flex flex-col overflow-hidden"
+      className="relative z-20 w-[540px] max-w-[56vw] shrink-0 h-full bg-[var(--velox-surface)] border-l border-[var(--velox-border)] flex flex-col overflow-hidden"
     >
       {/* Header */}
       <div className="px-3.5 py-2.5 border-b border-[var(--velox-border-subtle)] flex items-center justify-between gap-2">
