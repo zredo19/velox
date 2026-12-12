@@ -5,7 +5,9 @@ use crate::domain::agent::{
 };
 use crate::domain::config::VeloxConfig;
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::domain::session::{PtyOutputEvent, SessionRecord, SessionStatus, SessionUpdatedEvent};
+use crate::domain::session::{
+    PtyOutputEvent, SessionRecord, SessionStatus, SessionUpdatedEvent, WorktreeInfo,
+};
 use crate::pty::manager::{ExitCallback, OutputCallback, PtyManager, StreamPos};
 use crate::session::bootstrap::velox_cli_bin_dir;
 use crate::session::detector::{
@@ -180,6 +182,44 @@ impl SessionManager {
         self.wake_session(&app, session_id, cols, rows)
     }
 
+    // == Lane I ==
+    /// Creates a new worktree-backed session using the stored `AppHandle` (used by MCP orchestration)
+    /// and immediately emits `session-updated` so the tab appears in the UI while spawning.
+    pub fn create_worktree_session_headless(
+        &self,
+        preset_id: &str,
+        worktree: WorktreeInfo,
+        title: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> VeloxResult<SessionRecord> {
+        let app = self
+            .app_handle
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                VeloxError::InvalidInput("Application handle is not initialized yet".to_string())
+            })?;
+        let path = worktree.path.clone();
+        let record = self.create_session_with_worktree(
+            &app,
+            preset_id,
+            Some(path),
+            title,
+            cols,
+            rows,
+            Some(worktree),
+        )?;
+        let _ = app.emit(
+            "session-updated",
+            SessionUpdatedEvent {
+                session: record.clone(),
+            },
+        );
+        Ok(record)
+    }
+
     fn bump_spawn_token(&self, session_id: &str) -> u64 {
         let token = self.next_spawn_token.fetch_add(1, Ordering::SeqCst);
         let mut tokens = self.spawn_tokens.lock().unwrap_or_else(|e| e.into_inner());
@@ -348,6 +388,16 @@ impl SessionManager {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    // == Lane I ==
+    pub fn get_session(&self, session_id: &str) -> Option<SessionRecord> {
+        self.sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
     }
 
     pub fn list_presets(&self) -> Vec<AgentPreset> {
@@ -582,16 +632,37 @@ impl SessionManager {
         cols: u16,
         rows: u16,
     ) -> VeloxResult<SessionRecord> {
+        self.create_session_with_worktree(app, preset_id, cwd, title, cols, rows, None)
+    }
+
+    // == Lane I ==
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_with_worktree(
+        &self,
+        app: &AppHandle,
+        preset_id: &str,
+        cwd: Option<String>,
+        title: Option<String>,
+        cols: u16,
+        rows: u16,
+        worktree: Option<WorktreeInfo>,
+    ) -> VeloxResult<SessionRecord> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let preset = self.find_preset(preset_id)?.clone();
 
         // Resolve working directory and persist in recent_dirs without holding config lock across sync_all
         let (resolved_cwd, cfg_to_save) = {
             let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
-            let dir = cwd
-                .filter(|d| !d.trim().is_empty())
-                .unwrap_or_else(|| cfg.default_cwd.clone());
-            cfg.record_recent_dir(&dir);
+            let dir = if let Some(ref wt) = worktree {
+                cfg.record_recent_dir(&wt.repo_root);
+                wt.path.clone()
+            } else {
+                let d = cwd
+                    .filter(|d| !d.trim().is_empty())
+                    .unwrap_or_else(|| cfg.default_cwd.clone());
+                cfg.record_recent_dir(&d);
+                d
+            };
             (dir, cfg.clone())
         };
         let _ = cfg_to_save.save();
@@ -630,6 +701,7 @@ impl SessionManager {
             last_active_at: now_str,
             exit_code: None,
             shared: false,
+            worktree,
         };
 
         // Insert record before spawn so early PTY output callbacks find the session
@@ -2508,6 +2580,7 @@ mod tests {
             last_active_at: "2026-11-24T00:00:00Z".to_string(),
             exit_code: None,
             shared: false,
+            worktree: None,
         }
     }
 

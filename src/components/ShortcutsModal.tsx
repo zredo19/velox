@@ -23,6 +23,10 @@ const GROUPS: ShortcutGroup[] = [
       { keys: ["Ctrl", "1–9"], labelKey: "shortcuts.item.switchSession" },
       { keys: ["Ctrl+Tab", "Ctrl+Shift+Tab"], labelKey: "shortcuts.item.cycleSession" },
       { keys: ["Ctrl", "Shift", "S"], labelKey: "shortcuts.item.toggleSplit" },
+      { keys: ["Ctrl", "Shift", "G"], labelKey: "shortcuts.item.sessionGraph" },
+      // == Lane I ==
+      { keys: ["Ctrl", "Shift", "D"], labelKey: "shortcuts.item.changesPanel" },
+      { keys: ["Ctrl", "Shift", "Y"], labelKey: "shortcuts.item.dailyStats" },
       { keys: [{ key: "shortcuts.key.drag" }], labelKey: "shortcuts.item.dragSplit" },
       { keys: ["Ctrl", "Shift", "B"], labelKey: "shortcuts.item.toggleSidebar" },
       { keys: ["Ctrl", "Shift", "M"], labelKey: "shortcuts.item.mcpDrawer" },
@@ -58,6 +62,44 @@ const GROUPS: ShortcutGroup[] = [
     ],
   },
 ];
+
+export function ShortcutsContent() {
+  const t = useT();
+  return (
+    <div className="space-y-5">
+      {GROUPS.map((group) => (
+        <div key={group.titleKey}>
+          <h3 className="text-[length:var(--velox-text-xs)] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
+            {t(group.titleKey)}
+          </h3>
+          <div className="space-y-1.5">
+            {group.items.map((item) => (
+              <div
+                key={item.labelKey}
+                className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/70 border border-[var(--velox-border-subtle)]"
+              >
+                <span className="text-[length:var(--velox-text-sm)] text-[var(--velox-ink-secondary)]">
+                  {t(item.labelKey)}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {item.keys.map((token) => {
+                    const text = typeof token === "string" ? token : t(token.key);
+                    const reactKey = typeof token === "string" ? token : token.key;
+                    return (
+                      <span key={reactKey} className="velox-kbd">
+                        {text}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   const t = useT();
@@ -107,37 +149,8 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           </button>
         </div>
 
-        <div className="p-5 space-y-5 max-h-[75vh] overflow-y-auto">
-          {GROUPS.map((group) => (
-            <div key={group.titleKey}>
-              <h3 className="text-[11px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
-                {t(group.titleKey)}
-              </h3>
-              <div className="space-y-1.5">
-                {group.items.map((item) => (
-                  <div
-                    key={item.labelKey}
-                    className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-lg bg-[var(--velox-canvas)]/70 border border-[var(--velox-border-subtle)]"
-                  >
-                    <span className="text-[12.5px] text-[var(--velox-ink-secondary)]">
-                      {t(item.labelKey)}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {item.keys.map((token) => {
-                        const text = typeof token === "string" ? token : t(token.key);
-                        const reactKey = typeof token === "string" ? token : token.key;
-                        return (
-                          <span key={reactKey} className="velox-kbd">
-                            {text}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
+        <div className="p-5 max-h-[75vh] overflow-y-auto">
+          <ShortcutsContent />
         </div>
       </div>
     </div>

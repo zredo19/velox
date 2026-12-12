@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
+import { createMockSessionGraph } from "./sessionGraphMock.ts";
+// == Lane K ==
+import { connectorsTauriApi, createConnectorsMock } from "./connectorsApi.ts";
 import type {
   AgentPreset,
   CreateSessionRequest,
@@ -8,6 +11,7 @@ import type {
   LocalMessageEvent,
   McpGatewaySnapshot,
   PtyOutputEvent,
+  SessionGraphSnapshot,
   SessionRecord,
   SessionSpawnFailedEvent,
   SessionUpdatedEvent,
@@ -22,6 +26,19 @@ import type {
   UsageConfig,
   UsageSnapshot,
   VeloxConfig,
+  // == Lane I ==
+  CreateWorktreeSessionRequest,
+  GitChangesSnapshot,
+  GitCommitResult,
+  GitFileDiff,
+  GitMergeResult,
+  GitPrInfo,
+  GitPrResult,
+  GitRepoInfo,
+  RemoveWorktreeMode,
+  RemoveWorktreeResult,
+  SpawnRequestTicket,
+  WorktreeRemovalPreview,
 } from "../types/ipc";
 
 export const DEFAULT_USAGE_CONFIG: UsageConfig = {
@@ -187,6 +204,24 @@ function createDevMockApi() {
       relayUrl: "",
       peers: [],
     },
+    // TODO(integration): drop the cast once Lane N updates MobileConfig in src/types/ipc.ts.
+    mobile: {
+      enabled: false,
+      port: 43140,
+      bindHost: "",
+      machineName: "",
+      remote: true,
+      webAppUrl: "",
+      relayUrl: "",
+    } as unknown as VeloxConfig["mobile"], // Lane P
+    // == Lane I ==
+    git: {
+      worktreeRoot: "",
+    },
+    orchestration: {
+      maxSpawned: 6,
+      autoApproveSpawn: false,
+    },
   };
 
   let sessions: SessionRecord[] = [
@@ -276,6 +311,8 @@ function createDevMockApi() {
       shared: false,
     },
   ];
+
+  const sessionGraph = createMockSessionGraph(() => sessions);
 
   let mcp: McpGatewaySnapshot = {
     mode: "embedded",
@@ -763,11 +800,209 @@ function createDevMockApi() {
     onTeamPtySnapshot: async (): Promise<UnlistenFn> => () => {},
     onTeamPtyResize: async (): Promise<UnlistenFn> => () => {},
     onTeamSessionGone: async (): Promise<UnlistenFn> => () => {},
-    onTeamLocalMessage: async (): Promise<UnlistenFn> => () => {},
+    onTeamLocalMessage: sessionGraph.onTeamLocalMessage,
+    getSessionGraph: sessionGraph.getSessionGraph,
+    setSessionLeader: sessionGraph.setSessionLeader,
+    resetSessionLeader: sessionGraph.resetSessionLeader,
+    clearSessionGraphHistory: sessionGraph.clearSessionGraphHistory,
+    onSessionGraphUpdated: sessionGraph.onSessionGraphUpdated,
     onSessionUpdated: async (): Promise<UnlistenFn> => () => {},
     onSessionSpawnFailed: async (): Promise<UnlistenFn> => () => {},
     onTelemetryUpdated: async (): Promise<UnlistenFn> => () => {},
     onMcpUpdated: async (): Promise<UnlistenFn> => () => {},
+    // == Lane I ==
+    gitRepoInfo: async (path: string): Promise<GitRepoInfo> => ({
+      isRepo: Boolean(path.trim()),
+      repoRoot: path || config.defaultCwd,
+      currentBranch: "main",
+      branches: ["main", "develop"],
+      dirtyFiles: 2,
+    }),
+    createWorktreeSession: async (req: CreateWorktreeSessionRequest): Promise<SessionRecord> => {
+      const preset = presets.find((p) => p.id === req.presetId) ?? presets[0];
+      const slug = req.branchName.replace(/^velox\//, "").replace(/[^a-z0-9-]/gi, "-").toLowerCase() || "task";
+      const wtPath = `C:\\Users\\dev\\.velox\\worktrees\\velox\\${slug}`;
+      const created: SessionRecord = {
+        id: `demo-wt-${Date.now().toString(36)}`,
+        title: req.title || slug,
+        agentKind: preset.kind,
+        activeAgent: preset.kind,
+        presetId: preset.id,
+        profile: preset.profile,
+        cwd: wtPath,
+        status: "running",
+        agentSessionId: null,
+        pid: Math.floor(10000 + Math.random() * 20000),
+        memoryMb: 96,
+        createdAt: new Date().toISOString(),
+        lastActiveAt: new Date().toISOString(),
+        exitCode: null,
+        shared: false,
+        worktree: {
+          repoRoot: req.repoPath,
+          path: wtPath,
+          branch: req.branchName,
+          baseBranch: req.baseBranch,
+        },
+      };
+      sessions = [...sessions, created];
+      return created;
+    },
+    gitChanges: async (path: string): Promise<GitChangesSnapshot> => ({
+      isRepo: Boolean(path.trim()),
+      repoRoot: path,
+      branch: "velox/demo-changes",
+      files: [
+        {
+          path: "src/lib/auth.ts",
+          status: "M",
+          additions: 4,
+          deletions: 1,
+          untracked: false,
+          isBinary: false,
+        },
+        {
+          path: "src/components/Banner.tsx",
+          status: "A",
+          additions: 6,
+          deletions: 0,
+          untracked: true,
+          isBinary: false,
+        },
+      ],
+      totalAdditions: 10,
+      totalDeletions: 1,
+    }),
+    gitFileDiff: async (_path: string, file: string): Promise<GitFileDiff> => ({
+      path: file,
+      isBinary: false,
+      truncated: false,
+      additions: 4,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -10,4 +10,7 @@ export function validateToken(token: string) {",
+          oldStart: 10,
+          oldLines: 4,
+          newStart: 10,
+          newLines: 7,
+          lines: [
+            { kind: "context", oldLine: 10, newLine: 10, content: "export function validateToken(token: string) {" },
+            { kind: "delete", oldLine: 11, newLine: null, content: "  return token.length > 0;" },
+            { kind: "add", oldLine: null, newLine: 11, content: "  const trimmed = token.trim();" },
+            { kind: "add", oldLine: null, newLine: 12, content: "  if (!trimmed) return false;" },
+            { kind: "add", oldLine: null, newLine: 13, content: "  return /^[a-f0-9]{64}$/i.test(trimmed);" },
+            { kind: "context", oldLine: 12, newLine: 14, content: "}" },
+          ],
+        },
+      ],
+    }),
+    gitCommit: async (_path: string, message: string): Promise<GitCommitResult> => ({
+      commitHash: "a1b2c3d",
+      summary: `[velox/demo-changes a1b2c3d] ${message}`,
+      stdout: `[velox/demo-changes a1b2c3d] ${message}\n 2 files changed, 10 insertions(+), 1 deletion(-)`,
+    }),
+    gitWorktreeRemovalPreview: async (sessionId: string): Promise<WorktreeRemovalPreview> => {
+      const target = sessions.find((s) => s.id === sessionId);
+      return {
+        dirtyFiles: 2,
+        unmergedCommits: 1,
+        branch: target?.worktree?.branch ?? "velox/demo",
+        baseBranch: target?.worktree?.baseBranch ?? "main",
+        worktreeExists: true,
+      };
+    },
+    removeSessionWorktree: async (
+      sessionId: string,
+      mode: RemoveWorktreeMode,
+      _discardUncommitted?: boolean,
+      deleteUnmergedBranch?: boolean,
+    ): Promise<RemoveWorktreeResult> => {
+      sessions = sessions.filter((s) => s.id !== sessionId);
+      return {
+        removedWorktree: mode === "delete",
+        deletedBranch: mode === "delete" && Boolean(deleteUnmergedBranch),
+        branchDeleteNote:
+          mode === "delete" && !deleteUnmergedBranch
+            ? "Branch kept because it has unmerged commits."
+            : undefined,
+      };
+    },
+    sendReviewToSession: async (sessionId: string, text: string): Promise<void> => {
+      const state = ptyStreams.get(sessionId) ?? { gen: 1, offset: 0 };
+      const bytes = encoder.encode(`\r\n${text}\r\n`);
+      state.offset += bytes.length;
+      ptyStreams.set(sessionId, state);
+      const listeners = ptySubscribers.get(sessionId);
+      if (listeners) {
+        const chunk: PtyChunk = { generation: state.gen, endOffset: state.offset, data: bytes };
+        for (const cb of listeners) cb(chunk);
+      }
+    },
+    gitMergeIntoBase: async (
+      _repoRoot: string,
+      branch: string,
+      baseBranch: string,
+    ): Promise<GitMergeResult> => ({
+      merged: true,
+      branch,
+      baseBranch,
+      stdout: `Merge made by the 'ort' strategy.`,
+    }),
+    gitPrInfo: async (): Promise<GitPrInfo> => ({
+      hasGh: true,
+      hasGithubRemote: true,
+      remoteName: "origin",
+      remoteUrl: "https://github.com/velox/demo.git",
+      currentBranch: "velox/demo-changes",
+    }),
+    gitCreatePr: async (): Promise<GitPrResult> => ({
+      url: "https://github.com/velox/demo/pull/42",
+      stdout: "https://github.com/velox/demo/pull/42",
+    }),
+    listSpawnRequests: async (): Promise<SpawnRequestTicket[]> => [],
+    respondSpawnRequest: async (
+      requestId: string,
+      accept: boolean,
+    ): Promise<SpawnRequestTicket> => ({
+      requestId,
+      state: accept ? "approved" : "rejected",
+      fromSessionId: "demo-claude",
+      fromSessionTitle: "velox-ui",
+      presetId: "claude-default",
+      presetLabel: "Claude Code",
+      repoRoot: config.defaultCwd,
+      branch: "velox/mock",
+      baseBranch: "main",
+      title: "mock",
+      task: "",
+      sessionId: accept ? `demo-wt-${Date.now().toString(36)}` : undefined,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }),
+    respondSpawnRequestsBatch: async (
+      requestIds: string[],
+      accept: boolean,
+    ): Promise<SpawnRequestTicket[]> =>
+      requestIds.map((requestId) => ({
+        requestId,
+        state: accept ? "approved" : "rejected",
+        fromSessionId: "demo-claude",
+        fromSessionTitle: "velox-ui",
+        presetId: "claude-default",
+        presetLabel: "Claude Code",
+        repoRoot: config.defaultCwd,
+        branch: "velox/mock",
+        baseBranch: "main",
+        title: "mock",
+        task: "",
+        sessionId: accept ? `demo-wt-${Date.now().toString(36)}` : undefined,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      })),
+    onSpawnRequestsUpdated: async (): Promise<UnlistenFn> => () => {},
+    // == Lane K ==
+    ...createConnectorsMock(),
   };
 }
 
@@ -862,6 +1097,18 @@ const tauriApi = {
   respondTeamTask: (requestId: string, accept: boolean) =>
     invoke<TaskTicket>("respond_team_task", { requestId, accept }),
 
+  // Session graph (leader / vassals)
+  getSessionGraph: () => invoke<SessionGraphSnapshot>("get_session_graph"),
+  /** Pins `leaderId` as the session's leader; `null` pins "no leader". Rejects cycles. */
+  setSessionLeader: (sessionId: string, leaderId: string | null) =>
+    invoke<SessionGraphSnapshot>("set_session_leader", { sessionId, leaderId }),
+  /** Drops the pinned choice: the leader is inferred from message traffic again. */
+  resetSessionLeader: (sessionId: string) =>
+    invoke<SessionGraphSnapshot>("reset_session_leader", { sessionId }),
+  /** Forgets recorded message traffic (links + recent); pinned leaders stay. */
+  clearSessionGraphHistory: () =>
+    invoke<SessionGraphSnapshot>("clear_session_graph_history"),
+
   // Usage meters
   /** `force` refreshes now (the backend allows it at most every 30 s). */
   getUsage: (force = false) => invoke<UsageSnapshot>("get_usage", { force }),
@@ -897,6 +1144,8 @@ const tauriApi = {
     listen<TeamSessionGoneEvent>("team-session-gone", (e) => cb(e.payload)),
   onTeamLocalMessage: (cb: (ev: LocalMessageEvent) => void): Promise<UnlistenFn> =>
     listen<LocalMessageEvent>("team-local-message", (e) => cb(e.payload)),
+  onSessionGraphUpdated: (cb: (ev: SessionGraphSnapshot) => void): Promise<UnlistenFn> =>
+    listen<SessionGraphSnapshot>("session-graph-updated", (e) => cb(e.payload)),
   onSessionUpdated: (
     cb: (ev: SessionUpdatedEvent) => void,
   ): Promise<UnlistenFn> =>
@@ -913,6 +1162,81 @@ const tauriApi = {
     cb: (ev: McpGatewaySnapshot) => void,
   ): Promise<UnlistenFn> =>
     listen<McpGatewaySnapshot>("mcp-updated", (e) => cb(e.payload)),
+
+  // == Lane I ==
+  // Git worktrees, Changes panel, review comments, merge & PR.
+  gitRepoInfo: (path: string) =>
+    invoke<GitRepoInfo>("git_repo_info", { path }),
+  createWorktreeSession: (req: CreateWorktreeSessionRequest) =>
+    invoke<SessionRecord>("create_worktree_session", {
+      presetId: req.presetId,
+      repoPath: req.repoPath,
+      branchName: req.branchName,
+      baseBranch: req.baseBranch,
+      title: req.title ?? null,
+      cols: req.cols,
+      rows: req.rows,
+    }),
+  gitChanges: (path: string) =>
+    invoke<GitChangesSnapshot>("git_changes", { path }),
+  gitFileDiff: (path: string, file: string) =>
+    invoke<GitFileDiff>("git_file_diff", { path, file }),
+  gitCommit: (path: string, message: string, files?: string[]) =>
+    invoke<GitCommitResult>("git_commit", {
+      path,
+      message,
+      files: files ?? null,
+    }),
+  gitWorktreeRemovalPreview: (sessionId: string) =>
+    invoke<WorktreeRemovalPreview>("git_worktree_removal_preview", { sessionId }),
+  removeSessionWorktree: (
+    sessionId: string,
+    mode: RemoveWorktreeMode,
+    discardUncommitted = false,
+    deleteUnmergedBranch = false,
+  ) =>
+    invoke<RemoveWorktreeResult>("remove_session_worktree", {
+      sessionId,
+      mode,
+      discardUncommitted,
+      deleteUnmergedBranch,
+    }),
+  sendReviewToSession: (sessionId: string, text: string) =>
+    invoke<void>("send_review_to_session", { sessionId, text }),
+  gitMergeIntoBase: (repoRoot: string, branch: string, baseBranch: string) =>
+    invoke<GitMergeResult>("git_merge_into_base", {
+      repoRoot,
+      branch,
+      baseBranch,
+    }),
+  gitPrInfo: (path: string) =>
+    invoke<GitPrInfo>("git_pr_info", { path }),
+  gitCreatePr: (
+    path: string,
+    baseBranch?: string | null,
+    title?: string | null,
+    body?: string | null,
+  ) =>
+    invoke<GitPrResult>("git_create_pr", {
+      path,
+      baseBranch: baseBranch ?? null,
+      title: title ?? null,
+      body: body ?? null,
+    }),
+  listSpawnRequests: () => invoke<SpawnRequestTicket[]>("list_spawn_requests"),
+  respondSpawnRequest: (requestId: string, accept: boolean) =>
+    invoke<SpawnRequestTicket>("respond_spawn_request", { requestId, accept }),
+  respondSpawnRequestsBatch: (requestIds: string[], accept: boolean) =>
+    invoke<SpawnRequestTicket[]>("respond_spawn_requests_batch", {
+      requestIds,
+      accept,
+    }),
+  onSpawnRequestsUpdated: (
+    cb: (tickets: SpawnRequestTicket[]) => void,
+  ): Promise<UnlistenFn> =>
+    listen<SpawnRequestTicket[]>("orchestration-spawns-updated", (e) => cb(e.payload)),
+  // == Lane K ==
+  ...connectorsTauriApi,
 };
 
 export const veloxApi =

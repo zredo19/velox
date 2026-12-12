@@ -449,7 +449,7 @@ export function DailyStatsModal({ open, onClose }: DailyStatsModalProps) {
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--velox-tint)] border border-[var(--velox-border-subtle)] font-mono text-[10px] text-[var(--velox-ink-muted)]">
-              Ctrl+Shift+D
+              Ctrl+Shift+Y
             </kbd>
             <button
               type="button"
@@ -603,7 +603,7 @@ const FlowStatsBridge = memo(function FlowStatsBridge() {
  * Self-contained host mounted once in `App.tsx`:
  * - Boots the daily stats recorder
  * - Bridges Flow focus & music state
- * - Listens for Ctrl+Shift+D (capturing before xterm so ^D is never sent to PTY)
+ * - Listens for Ctrl+Shift+Y (capturing before xterm so the key never reaches the PTY)
  * - Renders `DailyStatsModal` when open
  */
 export const DailyStatsHost = memo(function DailyStatsHost() {
@@ -629,7 +629,7 @@ export const DailyStatsHost = memo(function DailyStatsHost() {
         !e.altKey &&
         !e.metaKey &&
         !e.repeat &&
-        e.key.toLowerCase() === "d"
+        e.key.toLowerCase() === "y"
       ) {
         e.preventDefault();
         e.stopPropagation();

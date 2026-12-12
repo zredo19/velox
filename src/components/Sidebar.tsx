@@ -1,22 +1,15 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
-  ClipboardCopy,
-  Columns2,
-  Copy,
   Folder,
   FolderOpen,
   FolderPlus,
   Moon,
   MoreHorizontal,
-  Pencil,
-  Play,
   Plus,
-  Radio,
   Search,
-  Trash2,
   X,
 } from "lucide-react";
 import type {
@@ -28,24 +21,34 @@ import type {
 } from "../types/ipc";
 import type { AgentActivity } from "../lib/agentActivity";
 import { partitionSessions } from "../hooks/useSessions";
-import { useSessionMemoryMb } from "../hooks/useSystemTelemetry";
-import { useSessionWindowTitle } from "../hooks/useSessionTaskTitle";
 import { useT } from "../i18n";
-import { AGENT_DISPLAY_NAMES, cleanAgentTitle, stripCopySuffix } from "../lib/sessionTitles";
 import {
-  findMatchingWorkspace,
   getFolderBasename,
-  getOrderedVisibleSessions,
-  getWorkspaceRelativeSubpath,
   groupSessionsByWorkspace,
 } from "../lib/workspaces";
+import {
+  buildNestedGroupRows,
+  EMPTY_HIERARCHY,
+  getNestedBlockRange,
+  getOrderedVisibleSessionsWithHierarchy,
+  reorderNestedGroupIds,
+  resolveNestedDropSlot,
+  type NestedGroupRow,
+  type SessionHierarchy,
+} from "../lib/sessionHierarchy";
 import { getSessionDropTarget } from "../lib/sessionDrop";
-import { AgentIcon } from "./icons/AgentIcons";
+import { useShowAgentCrew } from "../lib/agentCrewPref";
 import { AgentCrew } from "./icons/AgentCrew";
 import {
   TeamSidebarSection,
   type SelectedRemoteTarget,
 } from "./team/TeamSidebarSection";
+import { useIconAnimation } from "./sidebar/useIconAnimation";
+import { SessionRow } from "./sidebar/SidebarSessionRow";
+import {
+  SidebarContextMenu,
+  type ContextMenuState,
+} from "./sidebar/SidebarContextMenu";
 
 const DRAG_THRESHOLD_PX = 5;
 const SLEEPING_CLICK_DELAY_MS = 220;
@@ -91,186 +94,9 @@ export interface SidebarProps {
   onRenameWorkspace?: (id: string, name: string) => void;
   onLaunchAgentKind?: (kind: AgentKind) => void;
   onOpenSettings?: () => void;
-}
-
-const LIVE_FRAME_MS = 1000 / 60;
-const LIVE_FRAME_SLACK_MS = 2;
-const LIVE_WAKE_EARLY_MS = 4;
-const SLOW_FRAME_MS = 1000 / 12;
-const ORBIT_PERIOD_MS = 1050;
-const CLAUDE_SPIN_PERIOD_MS = 4200;
-const PULSE_PERIOD_MS = 1350;
-
-const WORKING_ACCENT: Record<AgentKind, string> = {
-  claude: "var(--velox-agent-claude)",
-  agy: "var(--velox-agent-agy)",
-  codex: "var(--velox-agent-codex)",
-  opencode: "var(--velox-agent-opencode)",
-  shell: "var(--velox-agent-shell)",
-};
-
-interface AnimationTargets {
-  spin: HTMLElement[];
-  float: HTMLElement[];
-  orbit: HTMLElement[];
-  dot: HTMLElement[];
-}
-
-/**
- * Animates working agent icons, tapered orbital rings, and status dots smoothly while
- * keeping WebView2 GPU/CPU overhead minimal:
- * - Caches DOM targets once whenever the set of working elements changes (zero querySelectorAll per frame).
- * - Focused: vsync-aligned ~60 fps with sleep-between-frames (so 144 Hz panels never wake at 144 Hz).
- * - Unfocused: drops to 12 fps so background progress stays visible on side monitors cheaply.
- * - Hidden or idle: stops completely (0 timers, 0 rAF, 0% CPU/GPU).
- * - Intentionally does NOT bail out on `prefers-reduced-motion: reduce` because Windows
- *   "Best performance" mode sets that media query globally and would freeze the working indicator.
- */
-function useIconAnimation(
-  rootRef: React.RefObject<HTMLElement | null>,
-  active: boolean,
-  domSignature: string,
-) {
-  const targetsRef = useRef<AnimationTargets>({ spin: [], float: [], orbit: [], dot: [] });
-
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!active || !root) {
-      targetsRef.current = { spin: [], float: [], orbit: [], dot: [] };
-      return;
-    }
-    const spin: HTMLElement[] = [];
-    const float: HTMLElement[] = [];
-    root.querySelectorAll<HTMLElement>("[data-anim]").forEach((el) => {
-      if (el.dataset.anim === "spin") spin.push(el);
-      else float.push(el);
-    });
-    targetsRef.current = {
-      spin,
-      float,
-      orbit: Array.from(root.querySelectorAll<HTMLElement>("[data-anim-orbit]")),
-      dot: Array.from(root.querySelectorAll<HTMLElement>("[data-anim-dot]")),
-    };
-  }, [rootRef, active, domSignature]);
-
-  useEffect(() => {
-    if (!active) return;
-
-    let raf = 0;
-    let timer: number | undefined;
-    let lastFrame = -Infinity;
-    let disposed = false;
-
-    const applyFrame = (now: number) => {
-      const { spin, float, orbit, dot } = targetsRef.current;
-      if (spin.length === 0 && float.length === 0 && orbit.length === 0 && dot.length === 0) {
-        return;
-      }
-
-      const orbitDeg = (((now % ORBIT_PERIOD_MS) / ORBIT_PERIOD_MS) * 360).toFixed(1);
-      const pulsePhase = ((now % PULSE_PERIOD_MS) / PULSE_PERIOD_MS) * Math.PI * 2;
-      const sinP = Math.sin(pulsePhase);
-      const cosP = Math.cos(pulsePhase);
-
-      if (orbit.length > 0) {
-        const orbitTransform = `rotate(${orbitDeg}deg)`;
-        for (let i = 0; i < orbit.length; i++) {
-          orbit[i].style.transform = orbitTransform;
-        }
-      }
-
-      if (spin.length > 0) {
-        const claudeDeg = (((now % CLAUDE_SPIN_PERIOD_MS) / CLAUDE_SPIN_PERIOD_MS) * 360).toFixed(1);
-        const claudeScale = (1 + 0.045 * sinP).toFixed(3);
-        const spinTransform = `rotate(${claudeDeg}deg) scale(${claudeScale})`;
-        for (let i = 0; i < spin.length; i++) {
-          spin[i].style.transform = spinTransform;
-        }
-      }
-
-      if (float.length > 0) {
-        const floatY = (sinP * 1.45).toFixed(2);
-        const floatScale = (1 + 0.038 * cosP).toFixed(3);
-        const floatTransform = `translate3d(0, ${floatY}px, 0) scale(${floatScale})`;
-        const floatOpacity = (0.84 + 0.16 * cosP).toFixed(3);
-        for (let i = 0; i < float.length; i++) {
-          float[i].style.transform = floatTransform;
-          float[i].style.opacity = floatOpacity;
-        }
-      }
-
-      if (dot.length > 0) {
-        const dotWave = 0.5 + 0.5 * cosP;
-        const dotOpacity = (0.38 + 0.62 * dotWave).toFixed(3);
-        const dotTransform = `scale(${(0.82 + 0.3 * dotWave).toFixed(3)})`;
-        for (let i = 0; i < dot.length; i++) {
-          dot[i].style.opacity = dotOpacity;
-          dot[i].style.transform = dotTransform;
-        }
-      }
-    };
-
-    const stop = () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      if (timer !== undefined) window.clearTimeout(timer);
-      raf = 0;
-      timer = undefined;
-    };
-
-    const onLiveFrame = (now: number) => {
-      raf = 0;
-      if (disposed || document.hidden || !document.hasFocus()) return;
-      if (now - lastFrame < LIVE_FRAME_MS - LIVE_FRAME_SLACK_MS) {
-        raf = window.requestAnimationFrame(onLiveFrame);
-        return;
-      }
-      lastFrame = now;
-      applyFrame(now);
-      const wait = LIVE_FRAME_MS - (performance.now() - now) - LIVE_WAKE_EARLY_MS;
-      if (wait > 1) {
-        timer = window.setTimeout(() => {
-          timer = undefined;
-          if (!disposed && !document.hidden && document.hasFocus()) {
-            raf = window.requestAnimationFrame(onLiveFrame);
-          }
-        }, wait);
-      } else {
-        raf = window.requestAnimationFrame(onLiveFrame);
-      }
-    };
-
-    const onSlowTick = () => {
-      timer = undefined;
-      if (disposed || document.hidden || document.hasFocus()) return;
-      applyFrame(performance.now());
-      timer = window.setTimeout(onSlowTick, SLOW_FRAME_MS);
-    };
-
-    const syncMode = () => {
-      stop();
-      if (disposed || document.hidden) return;
-      if (document.hasFocus()) {
-        lastFrame = -Infinity;
-        raf = window.requestAnimationFrame(onLiveFrame);
-      } else {
-        applyFrame(performance.now());
-        timer = window.setTimeout(onSlowTick, SLOW_FRAME_MS);
-      }
-    };
-
-    syncMode();
-    window.addEventListener("focus", syncMode);
-    window.addEventListener("blur", syncMode);
-    document.addEventListener("visibilitychange", syncMode);
-
-    return () => {
-      disposed = true;
-      stop();
-      window.removeEventListener("focus", syncMode);
-      window.removeEventListener("blur", syncMode);
-      document.removeEventListener("visibilitychange", syncMode);
-    };
-  }, [active]);
+  hierarchy?: SessionHierarchy;
+  onOpenLeaderPicker?: (leaderId: string, anchor: { x: number; y: number }) => void;
+  onStopReporting?: (sessionId: string) => void;
 }
 
 function loadCollapsedWorkspaces(): Record<string, boolean> {
@@ -294,33 +120,6 @@ function saveCollapsedWorkspaces(map: Record<string, boolean>) {
     // Ignore storage write failures
   }
 }
-
-const SessionRamLabel = memo(function SessionRamLabel({
-  sessionId,
-  fallbackMb,
-  isSleeping,
-  isAsleep,
-}: {
-  sessionId: string;
-  fallbackMb: number;
-  isSleeping: boolean;
-  isAsleep: boolean;
-}) {
-  const mb = useSessionMemoryMb(sessionId, fallbackMb, isAsleep);
-  return (
-    <span
-      className={`text-[11px] font-mono tabular-nums ${
-        isSleeping ? "text-[var(--velox-ink-faint)]" : "text-[var(--velox-ink-soft)]"
-      }`}
-    >
-      {mb === 0 ? "0 MB" : `${mb} MB`}
-    </span>
-  );
-});
-
-type ContextMenuState =
-  | { kind: "session"; sessionId: string; x: number; y: number }
-  | { kind: "workspace"; workspaceId: string; x: number; y: number };
 
 export const Sidebar = memo(function Sidebar({
   sessions,
@@ -355,8 +154,12 @@ export const Sidebar = memo(function Sidebar({
   onRenameWorkspace,
   onLaunchAgentKind,
   onOpenSettings,
+  hierarchy = EMPTY_HIERARCHY,
+  onOpenLeaderPicker,
+  onStopReporting,
 }: SidebarProps) {
   const t = useT();
+  const showAgentCrew = useShowAgentCrew();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
@@ -372,6 +175,7 @@ export const Sidebar = memo(function Sidebar({
     sessionId: string;
     groupKey: string;
     dragIndex: number;
+    dragBlockEnd: number;
     insertSlot: number;
     targetWorkspaceId: string | null;
   } | null>(null);
@@ -386,6 +190,7 @@ export const Sidebar = memo(function Sidebar({
   const workspaceDropRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const otherDropRef = useRef<HTMLDivElement | null>(null);
   const groupListsRef = useRef<Map<string, SessionRecord[]>>(new Map());
+  const groupRowsRef = useRef<Map<string, NestedGroupRow<SessionRecord>[]>>(new Map());
   const sessionsRef = useRef<SessionRecord[]>(sessions);
   sessionsRef.current = sessions;
   const workspacesRef = useRef<WorkspaceConfig[]>(workspaces);
@@ -475,45 +280,62 @@ export const Sidebar = memo(function Sidebar({
     };
   }, [hasWorkspaces, filteredSessions, workspaces, trimmedFilter]);
 
-  // Populate bucket lookup map for drag-reorder before render handlers fire.
-  const nextGroupLists = new Map<string, SessionRecord[]>();
-  if (workspaceView) {
-    for (const g of workspaceView.workspaceGroups) {
-      nextGroupLists.set(`ws:${g.workspace.id}:awake`, g.awake);
-      nextGroupLists.set(`ws:${g.workspace.id}:sleeping`, g.sleeping);
-      nextGroupLists.set(`ws:${g.workspace.id}:exited`, g.exited);
+  const titleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sessions) map.set(s.id, s.title);
+    return map;
+  }, [sessions]);
+
+  // Populate nested bucket lookup maps for rendering and block-preserving drag-reorder.
+  const nextGroupRows = useMemo(() => {
+    const rowsMap = new Map<string, NestedGroupRow<SessionRecord>[]>();
+    const add = (key: string, list: SessionRecord[]) => {
+      rowsMap.set(key, buildNestedGroupRows(list, hierarchy));
+    };
+    if (workspaceView) {
+      for (const g of workspaceView.workspaceGroups) {
+        add(`ws:${g.workspace.id}:awake`, g.awake);
+        add(`ws:${g.workspace.id}:sleeping`, g.sleeping);
+        add(`ws:${g.workspace.id}:exited`, g.exited);
+      }
+      add("other:awake", workspaceView.ungrouped.awake);
+      add("other:sleeping", workspaceView.ungrouped.sleeping);
+      add("other:exited", workspaceView.ungrouped.exited);
+    } else {
+      add("awake", flatGroups.awake);
+      add("sleeping", flatGroups.sleeping);
+      add("exited", flatGroups.exited);
     }
-    nextGroupLists.set("other:awake", workspaceView.ungrouped.awake);
-    nextGroupLists.set("other:sleeping", workspaceView.ungrouped.sleeping);
-    nextGroupLists.set("other:exited", workspaceView.ungrouped.exited);
-  } else {
-    nextGroupLists.set("awake", flatGroups.awake);
-    nextGroupLists.set("sleeping", flatGroups.sleeping);
-    nextGroupLists.set("exited", flatGroups.exited);
+    return rowsMap;
+  }, [workspaceView, flatGroups, hierarchy]);
+
+  const nextGroupLists = new Map<string, SessionRecord[]>();
+  for (const [k, rows] of nextGroupRows) {
+    nextGroupLists.set(
+      k,
+      rows.map((r) => r.item),
+    );
   }
+  groupRowsRef.current = nextGroupRows;
   groupListsRef.current = nextGroupLists;
 
-  // Map each session to its global 1-9 shortcut index matching top-to-bottom sidebar order
+  // Map each session to its global 1-9 shortcut index matching top-to-bottom nested sidebar order
   const shortcutIndexById = useMemo(() => {
     const map = new Map<string, number>();
     let visible: SessionRecord[];
     if (!trimmedFilter) {
-      if (workspaceView) {
-        visible = [
-          ...workspaceView.workspaceGroups.flatMap((g) => g.sessions),
-          ...workspaceView.ungrouped.visible,
-        ];
-      } else {
-        visible = flatGroups.visible;
+      visible = [];
+      for (const rows of nextGroupRows.values()) {
+        for (const r of rows) visible.push(r.item);
       }
     } else {
-      visible = getOrderedVisibleSessions(sessions, workspaces);
+      visible = getOrderedVisibleSessionsWithHierarchy(sessions, workspaces, hierarchy);
     }
     for (let i = 0; i < Math.min(9, visible.length); i++) {
       map.set(visible[i].id, i + 1);
     }
     return map;
-  }, [trimmedFilter, workspaceView, flatGroups, sessions, workspaces]);
+  }, [trimmedFilter, nextGroupRows, sessions, workspaces, hierarchy]);
 
   const onReorderRef = useRef(onReorderSessions);
   onReorderRef.current = onReorderSessions;
@@ -797,8 +619,9 @@ export const Sidebar = memo(function Sidebar({
         if (overTerminals) {
           // No reorder or workspace move while the terminal area has the pointer.
           lastTargetWorkspaceId = null;
-          const list = groupListsRef.current.get(groupKey) ?? [];
-          const dragIdx = list.findIndex((s) => s.id === session.id);
+          const rows = groupRowsRef.current.get(groupKey) ?? [];
+          const dragIdx = rows.findIndex((r) => r.item.id === session.id);
+          const [, dragBlockEnd] = getNestedBlockRange(rows, dragIdx);
           if (
             dragIdx >= 0 &&
             (dragIdx !== lastEmittedDragIdx ||
@@ -812,6 +635,7 @@ export const Sidebar = memo(function Sidebar({
               sessionId: session.id,
               groupKey,
               dragIndex: dragIdx,
+              dragBlockEnd,
               insertSlot: -1,
               targetWorkspaceId: null,
             });
@@ -867,21 +691,14 @@ export const Sidebar = memo(function Sidebar({
         }
         lastTargetWorkspaceId = hoveredWorkspaceId;
 
-        const list = groupListsRef.current.get(groupKey) ?? [];
-        let slot = list.length;
-        if (!hoveredWorkspaceId) {
-          for (let i = 0; i < rowMidYs.length; i += 1) {
-            const midY = rowMidYs[i];
-            if (Number.isNaN(midY)) continue;
-            if (ev.clientY < midY) {
-              slot = i;
-              break;
-            }
-          }
-        }
-        lastSlot = slot;
-        const currentDragIdx = list.findIndex((s) => s.id === session.id);
+        const rows = groupRowsRef.current.get(groupKey) ?? [];
+        const currentDragIdx = rows.findIndex((r) => r.item.id === session.id);
         if (currentDragIdx < 0) return;
+        const [, dragBlockEnd] = getNestedBlockRange(rows, currentDragIdx);
+        const slot = hoveredWorkspaceId
+          ? rows.length
+          : resolveNestedDropSlot(rows, rowMidYs, currentDragIdx, ev.clientY);
+        lastSlot = slot;
 
         const nextInsertSlot = hoveredWorkspaceId ? -1 : slot;
         if (
@@ -899,6 +716,7 @@ export const Sidebar = memo(function Sidebar({
           sessionId: session.id,
           groupKey,
           dragIndex: currentDragIdx,
+          dragBlockEnd,
           insertSlot: nextInsertSlot,
           targetWorkspaceId: hoveredWorkspaceId,
         });
@@ -927,19 +745,15 @@ export const Sidebar = memo(function Sidebar({
                 onMoveToWorkspaceRef.current(session, targetWs);
               }
             } else {
-              const list = groupListsRef.current.get(groupKey) ?? [];
-              const curIdx = list.findIndex((s) => s.id === session.id);
-              if (curIdx >= 0 && lastSlot !== curIdx && lastSlot !== curIdx + 1) {
-                const nextBucket = [...list];
-                const [moved] = nextBucket.splice(curIdx, 1);
-                const targetIdx = lastSlot > curIdx ? lastSlot - 1 : lastSlot;
-                nextBucket.splice(targetIdx, 0, moved);
-
-                // Splice the reordered bucket back into the full session order in-place.
-                const bucketIdSet = new Set(list.map((s) => s.id));
+              const rows = groupRowsRef.current.get(groupKey) ?? [];
+              const curIdx = rows.findIndex((r) => r.item.id === session.id);
+              const nextBucketIds = reorderNestedGroupIds(rows, curIdx, lastSlot);
+              if (nextBucketIds) {
+                // Splice the reordered nested bucket back into the full session order in-place.
+                const bucketIdSet = new Set(nextBucketIds);
                 let bucketCursor = 0;
                 const allIds = sessionsRef.current.map((s) =>
-                  bucketIdSet.has(s.id) ? nextBucket[bucketCursor++].id : s.id,
+                  bucketIdSet.has(s.id) ? nextBucketIds[bucketCursor++] : s.id,
                 );
                 onReorderRef.current(allIds);
               }
@@ -967,24 +781,33 @@ export const Sidebar = memo(function Sidebar({
 
   const renderGroupRows = (
     groupKey: string,
-    list: SessionRecord[],
+    _list: SessionRecord[],
     workspacePath?: string,
-  ) =>
-    list.map((session, index) => {
+  ) => {
+    const rows = nextGroupRows.get(groupKey) ?? [];
+    return rows.map((row, index) => {
+      const session = row.item;
       const isActiveDragGroup =
         dragState?.groupKey === groupKey && !dragState.targetWorkspaceId;
-      const showBefore =
+      const inDraggedBlock =
         isActiveDragGroup &&
-        dragState.insertSlot === index &&
-        dragState.insertSlot !== dragState.dragIndex &&
-        dragState.insertSlot !== dragState.dragIndex + 1;
+        index >= dragState.dragIndex &&
+        index < dragState.dragBlockEnd;
+      const slotOutsideBlock =
+        isActiveDragGroup &&
+        dragState.insertSlot >= 0 &&
+        (dragState.insertSlot < dragState.dragIndex ||
+          dragState.insertSlot > dragState.dragBlockEnd);
+      const showBefore = slotOutsideBlock && dragState.insertSlot === index;
       const showAfter =
-        isActiveDragGroup &&
-        index === list.length - 1 &&
-        dragState.insertSlot === list.length &&
-        dragState.dragIndex !== list.length - 1;
+        slotOutsideBlock &&
+        index === rows.length - 1 &&
+        dragState.insertSlot === rows.length;
       const dropIndicator = showBefore ? "before" : showAfter ? "after" : null;
       const isRenamingRow = renamingId === session.id;
+      const leaderTitle = row.leaderId
+        ? (titleById.get(row.leaderId) ?? row.leaderId.slice(0, 8))
+        : null;
 
       return (
         <SessionRow
@@ -999,7 +822,7 @@ export const Sidebar = memo(function Sidebar({
           isCompleted={Boolean(completedSessions[session.id])}
           isActive={activeSessionId === session.id}
           isRenaming={isRenamingRow}
-          isDragging={dragState?.sessionId === session.id}
+          isDragging={inDraggedBlock}
           dropIndicator={dropIndicator}
           renameValue={isRenamingRow ? renameValue : ""}
           renameInputRef={renameInputRef}
@@ -1015,9 +838,18 @@ export const Sidebar = memo(function Sidebar({
           onRenameChange={setRenameValue}
           onRenameConfirm={handleRenameConfirm}
           onRenameCancel={handleRenameCancel}
+          depth={row.depth}
+          ancestorLines={row.ancestorLines}
+          isLastChild={row.isLastChild}
+          leaderTitle={leaderTitle}
+          leaderSource={row.leaderSource}
+          crossGroupLeader={row.crossGroupLeader}
+          vassalCount={row.vassalCount}
+          onOpenLeaderPicker={onOpenLeaderPicker}
         />
       );
     });
+  };
 
   const menuSession =
     contextMenu?.kind === "session"
@@ -1039,12 +871,12 @@ export const Sidebar = memo(function Sidebar({
       ref={asideRef}
       className="velox-sidebar w-[256px] shrink-0 flex flex-col h-full select-none overflow-hidden"
     >
-      {/* Header with filter toggle, Add Workspace & "+ New" launcher button */}
-      <div className="flex items-center justify-between h-11 px-3 border-b border-[var(--velox-border-subtle)]">
-        <span className="text-[12.5px] font-medium text-[var(--velox-ink-secondary)]">
+      {/* Header with filter toggle & "+ New" launcher button (Add Workspace lives in Workspaces section) */}
+      <div className="flex items-center justify-between h-10 px-3 border-b border-[var(--velox-border-subtle)]">
+        <span className="text-[length:var(--velox-text-md)] font-medium text-[var(--velox-ink-secondary)]">
           {t("sidebar.sessions")}
           {sessions.length > 0 && (
-            <span className="ml-1.5 font-mono text-[11px] text-[var(--velox-ink-muted)] tabular-nums">
+            <span className="ml-1.5 font-mono text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] tabular-nums">
               {totalAwakeCount}/{sessions.length}
             </span>
           )}
@@ -1056,7 +888,7 @@ export const Sidebar = memo(function Sidebar({
               onClick={() => setFilterOpen((v) => !v)}
               title={t("sidebar.filter.tooltip")}
               aria-label={t("sidebar.filter.aria")}
-              className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+              className={`h-7 w-7 inline-flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
                 filterOpen || filterQuery
                   ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
                   : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -1065,23 +897,12 @@ export const Sidebar = memo(function Sidebar({
               <Search className="w-3.5 h-3.5" />
             </button>
           )}
-          {onAddWorkspace && (
-            <button
-              type="button"
-              onClick={onAddWorkspace}
-              title={t("sidebar.addWorkspace")}
-              aria-label={t("sidebar.addWorkspace")}
-              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] active:scale-[0.95] transition-all cursor-pointer"
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-            </button>
-          )}
           <button
             type="button"
             onClick={onOpenLauncher}
             title={t("titlebar.new.tooltip")}
             aria-label={t("titlebar.new.aria")}
-            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 active:scale-[0.97] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30 text-[12px] font-medium transition-all duration-150 cursor-pointer"
+            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-[var(--velox-radius-sm)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 active:scale-[0.97] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30 text-[length:var(--velox-text-sm)] font-medium transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t("titlebar.new")}</span>
@@ -1273,13 +1094,13 @@ export const Sidebar = memo(function Sidebar({
                         <span className="flex items-center gap-1 shrink-0">
                           {hasBlockedChild && (
                             <span
-                              title={t("sidebar.status.waitingTooltip")}
-                              className="w-1.5 h-1.5 rounded-full bg-rose-500"
+                              title={t("session.state.waiting")}
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--velox-danger)]"
                             />
                           )}
                           {hasWorkingChild && (
                             <span
-                              title={t("sidebar.status.workingTooltip")}
+                              title={t("session.state.working")}
                               data-anim-dot
                               className="velox-anim-layer-fade w-1.5 h-1.5 rounded-full bg-[var(--velox-accent)]"
                             />
@@ -1287,7 +1108,7 @@ export const Sidebar = memo(function Sidebar({
                           {hasDoneChild && (
                             <span
                               title={t("sidebar.status.finishedTooltip")}
-                              className="w-1.5 h-1.5 rounded-full bg-[#22C55E]"
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--velox-success)]"
                             />
                           )}
                         </span>
@@ -1537,220 +1358,34 @@ export const Sidebar = memo(function Sidebar({
 
       {/* Rich context menu (session or workspace) */}
       {contextMenu && (menuSession || menuWorkspace) && (
-        <div
-          ref={menuRef}
-          role="menu"
-          className="fixed z-50 min-w-[180px] py-1 rounded-xl bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] animate-velox-pop-in"
-          style={{
-            left: menuPos?.left ?? contextMenu.x,
-            top: menuPos?.top ?? contextMenu.y,
-            visibility: menuPos ? "visible" : "hidden",
-          }}
-        >
-          {menuSession && (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => handleRenameStart(menuSession)}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                <span>{t("sidebar.menu.rename")}</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  if (menuSession.status === "sleeping" || menuSession.status === "exited") {
-                    onWakeSession(menuSession.id);
-                  } else {
-                    onSleepSession(menuSession.id);
-                  }
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                {menuSession.status === "sleeping" || menuSession.status === "exited" ? (
-                  <>
-                    <Play className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
-                    <span>{t("sidebar.menu.wake")}</span>
-                  </>
-                ) : (
-                  <>
-                    <Moon className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                    <span>{t("sidebar.menu.sleep")}</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  onDuplicateSession(menuSession);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Copy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                <span>{t("sidebar.menu.duplicate")}</span>
-              </button>
-
-              {onOpenInSplit && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setContextMenu(null);
-                    onOpenInSplit(menuSession);
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <Columns2 className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                  <span>{t("sidebar.menu.openInSplit")}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  onCopyPath(menuSession.cwd);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <ClipboardCopy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                <span>{t("sidebar.menu.copyPath")}</span>
-              </button>
-
-              {onMoveSessionToWorkspace &&
-                workspaces.length > 0 &&
-                (() => {
-                  const currentWs = findMatchingWorkspace(menuSession.cwd, workspaces);
-                  const targets = workspaces.filter((w) => w.id !== currentWs?.id);
-                  const showMoveToOther =
-                    Boolean(currentWs) && canMoveToOther && Boolean(onMoveSessionToOther);
-                  if (targets.length === 0 && !showMoveToOther) return null;
-                  return (
-                    <>
-                      <div className="my-1 border-t border-[var(--velox-border-subtle)]" />
-                      <div className="px-3 py-1 text-[10px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
-                        {t("sidebar.menu.moveToWorkspace")}
-                      </div>
-                      {targets.map((ws) => (
-                        <button
-                          key={ws.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setContextMenu(null);
-                            expandWorkspace(ws.id);
-                            onMoveSessionToWorkspace(menuSession, ws);
-                          }}
-                          className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-                        >
-                          <Folder className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
-                          <span className="truncate">{ws.name}</span>
-                        </button>
-                      ))}
-                      {showMoveToOther && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setContextMenu(null);
-                            onMoveSessionToOther?.(menuSession);
-                          }}
-                          className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-                        >
-                          <Folder className="w-3.5 h-3.5 text-[var(--velox-ink-muted)] shrink-0" />
-                          <span className="truncate">
-                            {defaultCwd
-                              ? t("sidebar.otherWithFolder", { folder: getFolderBasename(defaultCwd) })
-                              : t("sidebar.other")}
-                          </span>
-                        </button>
-                      )}
-                    </>
-                  );
-                })()}
-
-              <div className="my-1 border-t border-[var(--velox-border-subtle)]" />
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  onCloseSession(menuSession.id);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-danger-text)] hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{t("sidebar.menu.close")}</span>
-              </button>
-            </>
-          )}
-
-          {menuWorkspace && (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  expandWorkspace(menuWorkspace.id);
-                  onOpenLauncherForWorkspace?.(menuWorkspace);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
-                <span className="truncate">{t("sidebar.workspace.newHere")}</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => handleWorkspaceRenameStart(menuWorkspace)}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                <span>{t("sidebar.workspace.rename")}</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  onCopyPath(menuWorkspace.path);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <ClipboardCopy className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-                <span>{t("sidebar.menu.copyPath")}</span>
-              </button>
-
-              <div className="my-1 border-t border-[var(--velox-border-subtle)]" />
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  onRemoveWorkspace?.(menuWorkspace.id);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--velox-danger-text)] hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{t("sidebar.workspace.remove")}</span>
-              </button>
-            </>
-          )}
-        </div>
+        <SidebarContextMenu
+          contextMenu={contextMenu}
+          menuRef={menuRef}
+          menuPos={menuPos}
+          menuSession={menuSession}
+          menuWorkspace={menuWorkspace}
+          workspaces={workspaces}
+          defaultCwd={defaultCwd}
+          canMoveToOther={canMoveToOther}
+          hierarchy={hierarchy}
+          titleById={titleById}
+          onCloseMenu={() => setContextMenu(null)}
+          onRenameSessionStart={handleRenameStart}
+          onWakeSession={onWakeSession}
+          onSleepSession={onSleepSession}
+          onDuplicateSession={onDuplicateSession}
+          onOpenInSplit={onOpenInSplit}
+          onCopyPath={onCopyPath}
+          onOpenLeaderPicker={onOpenLeaderPicker}
+          onStopReporting={onStopReporting}
+          onMoveSessionToWorkspace={onMoveSessionToWorkspace}
+          onMoveSessionToOther={onMoveSessionToOther}
+          onCloseSession={onCloseSession}
+          expandWorkspace={expandWorkspace}
+          onOpenLauncherForWorkspace={onOpenLauncherForWorkspace}
+          onWorkspaceRenameStart={handleWorkspaceRenameStart}
+          onRemoveWorkspace={onRemoveWorkspace}
+        />
       )}
 
       {/* Direct local session traffic toast/indicator */}
@@ -1843,439 +1478,8 @@ export const Sidebar = memo(function Sidebar({
         </div>
       )}
 
-      {/* The crew: Claude, Antigravity, OpenCode and Codex, happy to be here */}
-      <AgentCrew onCritterClick={onLaunchAgentKind} />
+      {/* The crew: Claude, Antigravity, OpenCode and Codex (toggleable in Settings -> Appearance) */}
+      {showAgentCrew && <AgentCrew onCritterClick={onLaunchAgentKind} />}
     </aside>
-  );
-});
-
-interface SessionRowProps {
-  registerRow: (id: string, el: HTMLDivElement | null) => void;
-  session: SessionRecord;
-  groupKey: string;
-  index: number;
-  workspacePath?: string;
-  shortcutIndex?: number;
-  activity: AgentActivity | null;
-  isCompleted: boolean;
-  isActive: boolean;
-  isRenaming: boolean;
-  isDragging: boolean;
-  dropIndicator: "before" | "after" | null;
-  renameValue: string;
-  renameInputRef: React.RefObject<HTMLInputElement | null>;
-  onPointerDown: (
-    e: React.PointerEvent<HTMLDivElement>,
-    session: SessionRecord,
-    groupKey: string,
-    index: number,
-  ) => void;
-  onContextMenu: (e: React.MouseEvent<HTMLDivElement>, sessionId: string) => void;
-  onSelect: (session: SessionRecord, clickDetail: number) => void;
-  teamEnabled: boolean;
-  onToggleShare?: (id: string, shared: boolean) => void;
-  onWake: (id: string) => void;
-  onSleep: (id: string) => void;
-  onClose: (id: string) => void;
-  onRenameStart: (session: SessionRecord) => void;
-  onRenameChange: (val: string) => void;
-  onRenameConfirm: (id: string) => void;
-  onRenameCancel: () => void;
-}
-
-const SessionRow = memo(function SessionRow({
-  registerRow,
-  session,
-  groupKey,
-  index,
-  workspacePath,
-  shortcutIndex,
-  activity,
-  isCompleted,
-  isActive,
-  isRenaming,
-  isDragging,
-  dropIndicator,
-  renameValue,
-  renameInputRef,
-  onPointerDown,
-  onContextMenu,
-  onSelect,
-  teamEnabled,
-  onToggleShare,
-  onWake,
-  onSleep,
-  onClose,
-  onRenameStart,
-  onRenameChange,
-  onRenameConfirm,
-  onRenameCancel,
-}: SessionRowProps) {
-  const t = useT();
-  const orbitGradId = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const setRowRef = useCallback(
-    (el: HTMLDivElement | null) => registerRow(session.id, el),
-    [registerRow, session.id],
-  );
-  const isSleeping = session.status === "sleeping";
-  const isAsleep = isSleeping || session.status === "exited";
-  const effectiveKind = session.activeAgent ?? session.agentKind;
-  const state = isAsleep ? session.status : (activity ?? "idle");
-  const isWorking = state === "working";
-  const showCompleted =
-    isCompleted && !isAsleep && !isWorking && state !== "blocked";
-  const animation = isWorking ? (effectiveKind === "claude" ? "spin" : "float") : undefined;
-  const workingColor = WORKING_ACCENT[effectiveKind];
-
-  const folderLabel = workspacePath
-    ? (getWorkspaceRelativeSubpath(session.cwd, workspacePath) ?? getFolderBasename(session.cwd))
-    : getFolderBasename(session.cwd);
-  // Second line: what the agent is working on (from its window title), else the folder, else the
-  // agent name when the folder only repeats the title ("srdip / srdip").
-  const selectTaskTitle = useCallback(
-    (raw: string) => cleanAgentTitle(raw, { sessionTitle: session.title, cwd: session.cwd }),
-    [session.title, session.cwd],
-  );
-  const taskTitle = useSessionWindowTitle(session.id, selectTaskTitle);
-  const folderRepeatsTitle =
-    folderLabel.toLowerCase() === stripCopySuffix(session.title).toLowerCase();
-  const subtitle = taskTitle ?? (folderRepeatsTitle ? AGENT_DISPLAY_NAMES[effectiveKind] : folderLabel);
-  const subtitleIsPath = !taskTitle && !folderRepeatsTitle;
-
-  return (
-    <div
-      ref={setRowRef}
-      role="button"
-      tabIndex={0}
-      onPointerDown={(e) => onPointerDown(e, session, groupKey, index)}
-      onContextMenu={(e) => onContextMenu(e, session.id)}
-      onClick={(e) => {
-        if (!isRenaming) onSelect(session, e.detail);
-      }}
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        onRenameStart(session);
-      }}
-      onKeyDown={(e) => {
-        if (!isRenaming && (e.key === "Enter" || e.key === " ")) {
-          e.preventDefault();
-          onSelect(session, 0);
-        }
-      }}
-      className={`group relative flex items-center gap-2 px-2 py-2 rounded-lg transition-[background-color,border-color,opacity,transform] duration-150 cursor-pointer ${
-        isDragging ? "opacity-45 scale-[0.98]" : ""
-      } ${
-        isActive
-          ? "velox-row-active bg-[var(--velox-active)] border border-[var(--velox-border)]"
-          : showCompleted
-            ? "velox-row bg-[#22C55E]/[0.08] border border-[#22C55E]/28 hover:bg-[#22C55E]/[0.13]"
-            : isWorking
-              ? "velox-row bg-[var(--velox-accent)]/[0.06] border border-[var(--velox-accent)]/24 hover:bg-[var(--velox-accent)]/[0.11]"
-              : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
-      }`}
-    >
-      {/* Left vertical status rail: green when finished, agent accent when working, theme accent when active */}
-      <span
-        aria-hidden="true"
-        style={
-          !showCompleted && isWorking
-            ? { backgroundColor: workingColor, boxShadow: `0 0 8px ${workingColor}` }
-            : undefined
-        }
-        className={`pointer-events-none absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full transition-all duration-200 ${
-          showCompleted
-            ? "bg-[#22C55E] opacity-100 scale-y-100 shadow-[0_0_10px_#22C55E]"
-            : isWorking
-              ? "opacity-95 scale-y-100"
-              : isActive
-                ? "bg-[var(--velox-accent)] opacity-100 scale-y-100 shadow-[0_0_8px_var(--velox-accent)]"
-                : "bg-[var(--velox-accent)] opacity-0 scale-y-50"
-        }`}
-      />
-
-      {dropIndicator === "before" && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1 right-1 -top-[3px] h-[2px] rounded-full bg-[var(--velox-accent)] shadow-[0_0_6px_var(--velox-accent)] z-20"
-        />
-      )}
-      {dropIndicator === "after" && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1 right-1 -bottom-[3px] h-[2px] rounded-full bg-[var(--velox-accent)] shadow-[0_0_6px_var(--velox-accent)] z-20"
-        />
-      )}
-
-      {/* Agent icon with smooth GPU-composited tapered orbital activity ring while working */}
-      <div
-        className="relative w-6 h-6 flex items-center justify-center shrink-0"
-        title={
-          state === "blocked"
-            ? t("sidebar.state.blockedTooltip")
-            : state === "working"
-              ? t("sidebar.state.working")
-              : state === "sleeping"
-                ? t("sidebar.state.sleeping")
-                : state === "exited"
-                  ? t("sidebar.state.exited")
-                  : t("sidebar.state.idle")
-        }
-      >
-        {isWorking && (
-          <>
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              style={{ color: workingColor }}
-              className="pointer-events-none absolute inset-0 w-6 h-6"
-            >
-              <circle
-                cx="12"
-                cy="12"
-                r="10.75"
-                fill="none"
-                stroke="currentColor"
-                strokeOpacity="0.18"
-                strokeWidth="1.5"
-              />
-            </svg>
-            <span
-              aria-hidden="true"
-              data-anim-orbit
-              className="velox-anim-layer pointer-events-none absolute inset-0 w-6 h-6"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                style={{ color: workingColor }}
-                className="w-6 h-6"
-              >
-                <defs>
-                  <linearGradient
-                    id={`orbit-${orbitGradId}`}
-                    x1="12"
-                    y1="1.25"
-                    x2="22.75"
-                    y2="14"
-                    gradientUnits="userSpaceOnUse"
-                  >
-                    <stop offset="0%" stopColor="currentColor" stopOpacity="0.06" />
-                    <stop offset="55%" stopColor="currentColor" stopOpacity="0.68" />
-                    <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
-                  </linearGradient>
-                </defs>
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="10.75"
-                  fill="none"
-                  stroke={`url(#orbit-${orbitGradId})`}
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeDasharray="28 40"
-                  transform="rotate(-90 12 12)"
-                />
-              </svg>
-            </span>
-          </>
-        )}
-        <span
-          // Remounted on every state change, which also drops stale inline animation styles.
-          key={state}
-          data-anim={animation}
-          className={`flex w-[17px] h-[17px] items-center justify-center ${
-            animation === "spin"
-              ? "velox-anim-layer"
-              : animation === "float"
-                ? "velox-anim-layer-fade"
-                : ""
-          }`}
-        >
-          <AgentIcon
-            kind={effectiveKind}
-            className="w-[17px] h-[17px]"
-            active={!isAsleep}
-            blocked={state === "blocked"}
-          />
-        </span>
-        {state === "blocked" && (
-          <span
-            aria-hidden="true"
-            className="absolute top-0 right-0 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[var(--velox-surface)] animate-pulse"
-          />
-        )}
-      </div>
-
-      {/* Title, profile pill & folder */}
-      <div className="flex-1 min-w-0">
-        {isRenaming ? (
-          <input
-            ref={renameInputRef}
-            autoFocus
-            type="text"
-            value={renameValue}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => onRenameChange(e.target.value)}
-            onBlur={() => onRenameConfirm(session.id)}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === "Enter") {
-                e.preventDefault();
-                onRenameConfirm(session.id);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onRenameCancel();
-              }
-            }}
-            className="w-full bg-[var(--velox-canvas)] border border-[var(--velox-accent)]/55 rounded px-1.5 py-0.5 text-[12.5px] text-[var(--velox-ink)] outline-none"
-          />
-        ) : (
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className={`truncate text-[12.5px] font-medium ${
-                isSleeping ? "text-[var(--velox-ink-soft)]" : "text-[var(--velox-ink)]"
-              }`}
-            >
-              {session.title}
-            </span>
-            {session.profile && (
-              <span
-                className="shrink-0 px-1 py-0.2 rounded text-[10px] font-medium"
-                style={{
-                  backgroundColor:
-                    session.profile === "trabajo"
-                      ? "var(--velox-profile-work-bg)"
-                      : "var(--velox-profile-other-bg)",
-                  color:
-                    session.profile === "trabajo"
-                      ? "var(--velox-profile-work)"
-                      : "var(--velox-profile-other)",
-                }}
-              >
-                {session.profile}
-              </span>
-            )}
-          </div>
-        )}
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span
-            title={taskTitle ? `${taskTitle}\n${session.cwd}` : session.cwd}
-            className={`truncate text-[var(--velox-ink-muted)] ${
-              subtitleIsPath ? "text-[11px] font-mono" : "text-[11.5px]"
-            }`}
-          >
-            {subtitle}
-          </span>
-          {isSleeping && workspacePath && (
-            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-[var(--velox-tint)] text-[var(--velox-ink-faint)]">
-              {t("sidebar.badge.sleep")}
-            </span>
-          )}
-          {state === "blocked" && (
-            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-rose-500/18 text-[var(--velox-danger-text)]">
-              {t("sidebar.badge.input")}
-            </span>
-          )}
-          {isWorking && (
-            <span
-              style={{
-                color: workingColor,
-                backgroundColor: `color-mix(in srgb, ${workingColor} 14%, transparent)`,
-              }}
-              className="shrink-0 inline-flex items-center gap-1 text-[9.5px] font-semibold px-1.5 py-[0.5px] rounded"
-            >
-              <span
-                data-anim-dot
-                className="velox-anim-layer-fade w-1.5 h-1.5 rounded-full bg-current shrink-0"
-              />
-              <span>{t("sidebar.badge.working")}</span>
-            </span>
-          )}
-          {showCompleted && (
-            <span className="shrink-0 text-[9.5px] font-medium px-1 rounded bg-[#22C55E]/18 text-[var(--velox-success-text)]">
-              {t("sidebar.badge.done")}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Right slot: RAM pill (default) swapped with action buttons on hover; share pin stays visible while shared */}
-      <div className="shrink-0 flex items-center justify-end gap-0.5 h-6">
-        {teamEnabled && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleShare?.(session.id, !session.shared);
-            }}
-            title={session.shared ? t("sidebar.share.stop") : t("sidebar.share.start")}
-            aria-label={session.shared ? t("sidebar.share.stop") : t("sidebar.share.start")}
-            aria-pressed={session.shared}
-            className={`h-6 w-6 items-center justify-center rounded transition-all active:scale-90 cursor-pointer ${
-              session.shared
-                ? "flex text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25"
-                : "hidden group-hover:flex text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)]"
-            }`}
-          >
-            <Radio className="w-3 h-3" />
-          </button>
-        )}
-
-        <div className="flex items-center gap-1 group-hover:hidden">
-          {shortcutIndex !== undefined && (
-            <span className="text-[9.5px] font-mono text-[var(--velox-ink-faint)] opacity-0 group-focus-visible:opacity-100">
-              ^{shortcutIndex}
-            </span>
-          )}
-          <SessionRamLabel
-            sessionId={session.id}
-            fallbackMb={session.memoryMb}
-            isSleeping={isSleeping}
-            isAsleep={isAsleep}
-          />
-        </div>
-
-        <div className="hidden group-hover:flex items-center gap-0.5">
-          {isSleeping || session.status === "exited" ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onWake(session.id);
-              }}
-              title={t("sidebar.menu.wake")}
-              aria-label={t("sidebar.menu.wake")}
-              className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-accent-soft)] hover:bg-[var(--velox-tint-strong)] active:scale-90 transition-all cursor-pointer"
-            >
-              <Play className="w-3 h-3 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSleep(session.id);
-              }}
-              title={t("sidebar.row.sleepTooltip")}
-              aria-label={t("sidebar.row.sleepAria")}
-              className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)] active:scale-90 transition-all cursor-pointer"
-            >
-              <Moon className="w-3 h-3" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onClose(session.id);
-            }}
-            title={t("sidebar.menu.close")}
-            aria-label={t("sidebar.menu.close")}
-            className="h-6 w-6 flex items-center justify-center rounded text-[var(--velox-ink-soft)] hover:text-[#F43F5E] hover:bg-[#F43F5E]/15 active:scale-90 transition-all cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-    </div>
   );
 });

@@ -29,7 +29,7 @@ let flowFocusActive = false;
 
 const stateListeners = new Set<() => void>();
 
-// Lightweight modal visibility store shared by Ctrl+Shift+D host and UsageModal button.
+// Lightweight modal visibility store shared by Ctrl+Shift+Y host and UsageModal button.
 let modalOpen = false;
 const modalListeners = new Set<() => void>();
 

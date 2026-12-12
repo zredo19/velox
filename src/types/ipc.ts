@@ -39,6 +39,17 @@ export interface SessionRecord {
   exitCode: number | null;
   /** Velox Online: teammates can watch this session (read-only) and send it task requests. */
   shared: boolean;
+  // == Lane I ==
+  /** Git worktree Velox created for this session (absent/null: plain folder). */
+  worktree?: WorktreeInfo | null;
+}
+
+// == Lane I ==
+export interface WorktreeInfo {
+  repoRoot: string;
+  path: string;
+  branch: string;
+  baseBranch: string;
 }
 
 /** `pty-output` event (wire format). `veloxApi.subscribePtyOutput` hands panes a decoded `PtyChunk`. */
@@ -148,6 +159,67 @@ export interface VeloxConfig {
   workspaces: WorkspaceConfig[];
   usage: UsageConfig;
   team: TeamConfig;
+  // == Lane L ==
+  mobile: MobileConfig;
+  // == Lane I ==
+  git?: GitConfig;
+  orchestration?: OrchestrationConfig;
+}
+
+// == Lane L: mobile server. Mirrors MobileConfig in config.rs and mobile/service.rs. ==
+
+export interface MobileConfig {
+  enabled: boolean;
+  port: number;
+  /** "" = the PC's LAN IP. Never 0.0.0.0 / ::. */
+  bindHost: string;
+  /** "" = this PC's name. */
+  machineName: string;
+  /** Accept remote connections over iroh (default true). */
+  remote: boolean;
+  /** HTTPS URL of the published PWA. "" = the LAN URL served by this PC. */
+  webAppUrl: string;
+  /** Custom iroh relay URL. "" = the public n0 relays. */
+  relayUrl: string;
+}
+
+export interface MobileDeviceInfo {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export interface MobileRemoteStatus {
+  state: "off" | "starting" | "online" | "error";
+  endpointId: string | null;
+  homeRelay: string | null;
+  error: string | null;
+}
+
+export interface MobileStatus {
+  enabled: boolean;
+  running: boolean;
+  url: string | null;
+  listenAddr: string | null;
+  lanIp: string | null;
+  remote: MobileRemoteStatus;
+  error: string | null;
+  machineName: string;
+  /** False when this build has no mobile app (dev build). */
+  assetsAvailable: boolean;
+  devices: MobileDeviceInfo[];
+  connectedDeviceIds: string[];
+  /** The pairing code was burned by too many wrong attempts: generate a new one. */
+  pairingExpired: boolean;
+}
+
+export interface MobilePairingInfo {
+  code: string;
+  /** What the QR encodes: http://<ip>:<port>/mobile#pair=<code> */
+  url: string;
+  qrSvg: string;
+  expiresAt: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -269,6 +341,8 @@ export interface RemoteSessionInfo {
 
 export interface LocalSessionInfo extends RemoteSessionInfo {
   shared: boolean;
+  // == Lane I ==
+  branch?: string | null;
 }
 
 export type PeerConnectionKind = "direct" | "relay";
@@ -386,4 +460,203 @@ export interface LocalMessageEvent {
   timestamp: string;
   /** True when delivered automatically from a remote peer under mutual "Control total". */
   isRemote?: boolean;
+}
+
+/* ---- Session graph (leader / vassal hierarchy between local sessions) ------------------ */
+
+/** How a session's leader was decided: set by a person/agent, or inferred from message traffic. */
+export type LeaderSource = "explicit" | "inferred";
+
+/** One local session's place in the hierarchy. */
+export interface SessionGraphNode {
+  sessionId: string;
+  /** Effective leader (explicit wins over inferred); null = top level. */
+  leaderId: string | null;
+  /** null when `leaderId` is null. */
+  leaderSource: LeaderSource | null;
+  /** True when someone pinned "no leader" for this session (inference is off for it). */
+  independent: boolean;
+}
+
+/** Aggregated direct-message traffic from one local session to another (directional). */
+export interface SessionGraphLink {
+  fromSessionId: string;
+  toSessionId: string;
+  delivered: number;
+  failed: number;
+  /** RFC 3339. */
+  firstAt: string;
+  /** RFC 3339. */
+  lastAt: string;
+  lastPreview: string;
+}
+
+/** One recorded message (terminal states only). */
+export interface SessionGraphMessage {
+  id: string;
+  fromSessionId: string;
+  toSessionId: string;
+  status: "delivered" | "failed";
+  preview: string;
+  /** RFC 3339. */
+  at: string;
+}
+
+/** `get_session_graph` result and `session-graph-updated` event payload. */
+export interface SessionGraphSnapshot {
+  /** Every local session the backend knows about (live, sleeping or exited). */
+  nodes: SessionGraphNode[];
+  /** Only links whose two ends are in `nodes`. */
+  links: SessionGraphLink[];
+  /** Newest first, at most 100. */
+  recent: SessionGraphMessage[];
+  /** RFC 3339. */
+  updatedAt: string;
+}
+
+// == Lane I ==
+// Git worktrees, Changes panel, review comments, merge & PR.
+
+export interface GitConfig {
+  /** Root folder for Velox-created worktrees. Empty = `%USERPROFILE%\.velox\worktrees`. */
+  worktreeRoot: string;
+}
+
+export interface OrchestrationConfig {
+  /** Maximum live agent-spawned worker sessions allowed at once (default: 6). */
+  maxSpawned: number;
+  /** Allow agents to create worker sessions without asking the user first (off by default). */
+  autoApproveSpawn: boolean;
+}
+
+export type SpawnRequestState = "pending" | "approved" | "rejected" | "expired";
+
+export interface SpawnRequestTicket {
+  requestId: string;
+  state: SpawnRequestState;
+  fromSessionId: string;
+  fromSessionTitle: string;
+  /** Present when the requester is itself a worker spawned by another session. */
+  requesterLeaderTitle?: string;
+  presetId: string;
+  presetLabel: string;
+  repoRoot: string;
+  branch: string;
+  baseBranch: string;
+  title: string;
+  task: string;
+  sessionId?: string;
+  worktreePath?: string;
+  message?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GitRepoInfo {
+  isRepo: boolean;
+  repoRoot: string;
+  currentBranch: string;
+  branches: string[];
+  dirtyFiles: number;
+}
+
+export type GitFileStatus = "A" | "M" | "D" | "R";
+
+export interface GitFileChange {
+  path: string;
+  oldPath?: string;
+  status: GitFileStatus;
+  additions: number;
+  deletions: number;
+  untracked: boolean;
+  isBinary: boolean;
+}
+
+export interface GitChangesSnapshot {
+  isRepo: boolean;
+  repoRoot: string;
+  branch: string;
+  files: GitFileChange[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export type GitDiffLineKind = "context" | "add" | "delete" | "meta";
+
+export interface GitDiffLine {
+  kind: GitDiffLineKind;
+  oldLine: number | null;
+  newLine: number | null;
+  content: string;
+}
+
+export interface GitDiffHunk {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: GitDiffLine[];
+}
+
+export interface GitFileDiff {
+  path: string;
+  oldPath?: string;
+  isBinary: boolean;
+  truncated: boolean;
+  additions: number;
+  deletions: number;
+  hunks: GitDiffHunk[];
+}
+
+export interface GitCommitResult {
+  commitHash: string;
+  summary: string;
+  stdout: string;
+}
+
+export type RemoveWorktreeMode = "keep" | "delete";
+
+export interface WorktreeRemovalPreview {
+  dirtyFiles: number;
+  unmergedCommits: number;
+  branch: string;
+  baseBranch: string;
+  worktreeExists: boolean;
+}
+
+export interface RemoveWorktreeResult {
+  removedWorktree: boolean;
+  deletedBranch: boolean;
+  branchDeleteNote?: string;
+}
+
+export interface CreateWorktreeSessionRequest {
+  presetId: string;
+  repoPath: string;
+  branchName: string;
+  baseBranch: string;
+  title?: string;
+  cols: number;
+  rows: number;
+}
+
+export interface GitMergeResult {
+  merged: boolean;
+  branch: string;
+  baseBranch: string;
+  stdout: string;
+}
+
+export interface GitPrInfo {
+  hasGh: boolean;
+  hasGithubRemote: boolean;
+  remoteName?: string;
+  remoteUrl?: string;
+  currentBranch: string;
+}
+
+export interface GitPrResult {
+  url: string;
+  stdout: string;
 }

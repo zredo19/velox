@@ -1,0 +1,105 @@
+/* ---- Velox Visual Design System Tokens ------------------------------------------------
+ * Single source of truth for spacing, typography, radii, motion, and semantic colors.
+ * Individual dark and light themes in `src/index.css` override palette tokens while
+ * preserving these structural tokens across every theme.
+ */
+
+:root {
+  /* Spacing scale (4 / 8 / 12 / 16 / 24) */
+  --velox-space-1: 4px;
+  --velox-space-2: 8px;
+  --velox-space-3: 12px;
+  --velox-space-4: 16px;
+  --velox-space-6: 24px;
+
+  /* Typography scale (4 UI steps + hero) */
+  --velox-text-xs: 11px;
+  --velox-text-sm: 12px;
+  --velox-text-md: 13px;
+  --velox-text-lg: 15px;
+  --velox-text-hero: 20px;
+
+  /* Border radii */
+  --velox-radius-sm: 6px;
+  --velox-radius-md: 8px;
+  --velox-radius-lg: 12px;
+  --velox-radius-full: 9999px;
+
+  /* Motion (short, crisp <= 150ms) */
+  --velox-dur-fast: 100ms;
+  --velox-dur-base: 140ms;
+  --velox-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Semantic status colors (Dark Mode) */
+  --velox-success: #22C55E;
+  --velox-success-text: #6EE7B7;
+  --velox-success-bg: rgba(34, 197, 94, 0.14);
+  --velox-success-border: rgba(34, 197, 94, 0.30);
+
+  --velox-warning: #F59E0B;
+  --velox-warning-text: #FCD34D;
+  --velox-warning-text-strong: #FDE68A;
+  --velox-warning-bg: rgba(245, 158, 11, 0.14);
+  --velox-warning-border: rgba(245, 158, 11, 0.34);
+
+  --velox-danger: #F43F5E;
+  --velox-danger-text: #FDA4AF;
+  --velox-danger-bg: rgba(244, 63, 94, 0.14);
+  --velox-danger-border: rgba(244, 63, 94, 0.32);
+
+  --velox-info: #38BDF8;
+  --velox-info-text: #7DD3FC;
+  --velox-info-bg: rgba(56, 189, 248, 0.14);
+  --velox-info-border: rgba(56, 189, 248, 0.30);
+
+  /* Focus ring */
+  --velox-focus-ring: color-mix(in srgb, var(--velox-accent) 72%, transparent);
+}
+
+[data-color-mode="light"] {
+  /* High-contrast semantic status colors on pastel light surfaces (WCAG AA) */
+  --velox-success: #0D8A58;
+  --velox-success-text: #04684B;
+  --velox-success-bg: rgba(13, 138, 88, 0.12);
+  --velox-success-border: rgba(13, 138, 88, 0.28);
+
+  --velox-warning: #B45309;
+  --velox-warning-text: #994405;
+  --velox-warning-text-strong: #7C3406;
+  --velox-warning-bg: rgba(180, 83, 9, 0.12);
+  --velox-warning-border: rgba(180, 83, 9, 0.30);
+
+  --velox-danger: #C81E42;
+  --velox-danger-text: #AE1634;
+  --velox-danger-bg: rgba(200, 30, 66, 0.11);
+  --velox-danger-border: rgba(200, 30, 66, 0.28);
+
+  --velox-info: #0369A1;
+  --velox-info-text: #035C8E;
+  --velox-info-bg: rgba(3, 105, 161, 0.11);
+  --velox-info-border: rgba(3, 105, 161, 0.28);
+}
+
+/* Consistent visible keyboard focus across interactive controls (in @layer base so utilities can override on borderless inputs) */
+@layer base {
+  :where(
+    button,
+    a,
+    input,
+    select,
+    textarea,
+    [role="button"],
+    [role="menuitem"],
+    [role="tab"],
+    [role="switch"]
+  ):focus-visible {
+    outline: 2px solid var(--velox-focus-ring);
+    outline-offset: 1px;
+  }
+
+  /* Dialog containers and xterm's hidden input should not display a focus outline */
+  [tabindex="-1"]:focus-visible,
+  .xterm-helper-textarea:focus-visible {
+    outline: none;
+  }
+}

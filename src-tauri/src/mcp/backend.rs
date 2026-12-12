@@ -955,13 +955,32 @@ pub(crate) fn resolve_program(command: &str, path_var: Option<&std::ffi::OsStr>)
     as_path.to_path_buf()
 }
 
+/// Command-line arguments as launched. `${VAR}` expands from Velox's own environment only,
+/// never from `config.env`: a connector secret lives there, and argv is visible to every
+/// process on the machine (`mcp-remote --header Authorization:${X}` expands it itself).
+pub(crate) fn spawn_args(
+    config: &McpBackendConfig,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    config
+        .args
+        .iter()
+        .map(|a| expand_env_refs(a, lookup))
+        .collect()
+}
+
 fn spawn_stdio_process(name: &str, config: &McpBackendConfig) -> VeloxResult<SpawnedTransport> {
     let lookup = |var: &str| std::env::var(var).ok();
+    // == Lane K == connector secrets (`${secret:…}`) come from the Credential Manager, only here.
     let env: Vec<(String, String)> = config
         .env
         .iter()
-        .map(|(k, v)| (k.clone(), expand_env_refs(v, &lookup)))
-        .collect();
+        .map(|(k, v)| {
+            let v = crate::connectors::secrets::resolve_with_system_store(v)
+                .map_err(|e| VeloxError::Mcp(format!("MCP backend '{name}': {e}")))?;
+            Ok((k.clone(), expand_env_refs(&v, &lookup)))
+        })
+        .collect::<VeloxResult<_>>()?;
     let path_var = env
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
@@ -973,7 +992,7 @@ fn spawn_stdio_process(name: &str, config: &McpBackendConfig) -> VeloxResult<Spa
     );
 
     let mut cmd = Command::new(&program);
-    cmd.args(config.args.iter().map(|a| expand_env_refs(a, &lookup)));
+    cmd.args(spawn_args(config, &lookup));
     if let Some(ref cwd) = config.cwd {
         cmd.current_dir(cwd);
     }

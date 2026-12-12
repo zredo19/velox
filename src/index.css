@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
 
 :root {
   color-scheme: dark;
@@ -543,9 +544,9 @@ body,
 
 .velox-chrome-transition {
   transition:
-    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 180ms ease;
+    background-color var(--velox-dur-base) var(--velox-ease-out),
+    border-color var(--velox-dur-base) var(--velox-ease-out),
+    color var(--velox-dur-fast) ease;
 }
 
 .font-mono,
@@ -647,8 +648,8 @@ main[data-velox-scene-main] {
   height: 100%;
   overflow: hidden;
   transition:
-    width 200ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 160ms ease;
+    width var(--velox-dur-base) var(--velox-ease-out),
+    opacity var(--velox-dur-fast) ease;
 }
 
 /* Above the scene and the terminal pane (its shadow falls on the terminal's left padding,
@@ -659,8 +660,8 @@ main[data-velox-scene-main] {
   background-color: var(--velox-surface);
   border-right: 1px solid var(--velox-border);
   transition:
-    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 220ms ease;
+    background-color var(--velox-dur-base) var(--velox-ease-out),
+    border-color var(--velox-dur-base) ease;
 }
 
 /* Over the scene: tinted glass (no blur: it would smear the tiny stars and re-filter the
@@ -908,13 +909,13 @@ main[data-velox-scene-main] {
 }
 
 .animate-velox-fade-in {
-  animation: velox-fade-in 150ms ease-out;
+  animation: velox-fade-in var(--velox-dur-fast) ease-out;
 }
 
 @keyframes velox-slide-in {
   from {
     opacity: 0;
-    transform: translateX(18px);
+    transform: translateX(14px);
   }
 
   to {
@@ -924,13 +925,13 @@ main[data-velox-scene-main] {
 }
 
 .animate-velox-slide-in {
-  animation: velox-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: velox-slide-in var(--velox-dur-base) var(--velox-ease-out);
 }
 
 @keyframes velox-pop-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.975);
+    transform: translateY(6px) scale(0.98);
   }
 
   to {
@@ -940,13 +941,13 @@ main[data-velox-scene-main] {
 }
 
 .animate-velox-pop-in {
-  animation: velox-pop-in 165ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: velox-pop-in var(--velox-dur-base) var(--velox-ease-out);
 }
 
 @keyframes velox-toast-in {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.97);
+    transform: translateY(-4px) scale(0.98);
   }
 
   to {
@@ -956,13 +957,13 @@ main[data-velox-scene-main] {
 }
 
 .animate-velox-toast-in {
-  animation: velox-toast-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: velox-toast-in var(--velox-dur-base) var(--velox-ease-out);
 }
 
 @keyframes velox-card-rise {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
 
   to {
@@ -972,7 +973,7 @@ main[data-velox-scene-main] {
 }
 
 .animate-velox-card-rise {
-  animation: velox-card-rise 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: velox-card-rise var(--velox-dur-base) var(--velox-ease-out) both;
 }
 
 /* Keyboard keycap styling */

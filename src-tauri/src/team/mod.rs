@@ -4,6 +4,7 @@
 pub mod api;
 pub mod client;
 pub mod delivery;
+pub mod graph;
 pub mod framing;
 pub mod hub;
 pub mod identity;

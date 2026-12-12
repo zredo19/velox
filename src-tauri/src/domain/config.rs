@@ -79,6 +79,19 @@ pub struct VeloxConfig {
     /// Must stay after plain values: TOML emits tables after scalars.
     #[serde(default)]
     pub team: TeamConfig,
+
+    // == Lane L ==
+    /// Use Velox from the phone (`[mobile]` table). Must stay after plain values.
+    #[serde(default)]
+    pub mobile: MobileConfig,
+    // == Lane I ==
+    /// Git worktree settings (`[git]` table in config.toml).
+    #[serde(default)]
+    pub git: GitConfig,
+
+    /// Agent orchestration settings (`[orchestration]` table in config.toml).
+    #[serde(default)]
+    pub orchestration: OrchestrationConfig,
 }
 
 /// One pinned project folder ("Workspace") in the sidebar.
@@ -314,6 +327,63 @@ impl Default for VeloxConfig {
             workspaces: Vec::new(),
             usage: UsageConfig::default(),
             team: TeamConfig::default(),
+            mobile: MobileConfig::default(),
+            // == Lane I ==
+            git: GitConfig::default(),
+            orchestration: OrchestrationConfig::default(),
+        }
+    }
+}
+
+// == Lane L ==
+/// Mobile server settings (`[mobile]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileConfig {
+    /// Master switch. When false the mobile server is not started.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// TCP port of the mobile server.
+    #[serde(default = "default_mobile_port")]
+    pub port: u16,
+
+    /// Address to bind. Empty = the PC's LAN IPv4. "127.0.0.1" for local testing.
+    /// Never 0.0.0.0.
+    #[serde(default)]
+    pub bind_host: String,
+
+    /// Name shown on the phone. Empty = this PC's name.
+    #[serde(default)]
+    pub machine_name: String,
+
+    /// Accept remote (outside the LAN) phone connections over iroh.
+    #[serde(default = "default_true")]
+    pub remote: bool,
+
+    /// HTTPS URL of the published PWA. Empty = the LAN URL served by this PC.
+    #[serde(default)]
+    pub web_app_url: String,
+
+    /// Custom iroh relay URL. Empty = the public n0 relays.
+    #[serde(default)]
+    pub relay_url: String,
+}
+
+fn default_mobile_port() -> u16 {
+    43140
+}
+
+impl Default for MobileConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_mobile_port(),
+            bind_host: String::new(),
+            machine_name: String::new(),
+            remote: true,
+            web_app_url: String::new(),
+            relay_url: String::new(),
         }
     }
 }
@@ -603,5 +673,112 @@ fullControl = true
         cfg.save_to(&path).unwrap();
         assert!(!VeloxConfig::load_or_default_from(&path).notifications);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // == Lane L ==
+    #[test]
+    fn mobile_config_defaults_off_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-mobile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\n[team]\nenabled = false\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(legacy.mobile, MobileConfig::default());
+        assert!(!legacy.mobile.enabled);
+        assert_eq!(legacy.mobile.port, 43140);
+        assert!(legacy.mobile.remote);
+        assert!(legacy.mobile.web_app_url.is_empty());
+        assert!(legacy.mobile.relay_url.is_empty());
+
+        // Configs written while Tailscale Serve existed still load; the old keys are ignored.
+        std::fs::write(
+            &path,
+            "[mobile]\nenabled = true\nport = 43150\ntailscaleServe = true\nserveHttpsPort = 9443\n",
+        )
+        .unwrap();
+        let old = VeloxConfig::load_or_default_from(&path);
+        assert!(old.mobile.enabled);
+        assert_eq!(old.mobile.port, 43150);
+        assert!(old.mobile.remote);
+
+        let mut cfg = VeloxConfig::default();
+        cfg.team.peers.push(PeerConfig {
+            name: "Benja".into(),
+            endpoint_id: "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6".into(),
+            full_control: false,
+        });
+        cfg.mobile = MobileConfig {
+            enabled: true,
+            port: 43141,
+            bind_host: "127.0.0.1".into(),
+            machine_name: "PC-DIP".into(),
+            ..MobileConfig::default()
+        };
+        cfg.save_to(&path).unwrap();
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(reloaded.mobile, cfg.mobile);
+        assert_eq!(reloaded.team.peers, cfg.team.peers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // == Lane I ==
+    #[test]
+    fn git_config_defaults_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-git-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(legacy.git, GitConfig::default());
+
+        let mut cfg = VeloxConfig::default();
+        cfg.git.worktree_root = r"C:\worktrees".into();
+        cfg.orchestration.max_spawned = 4;
+        cfg.orchestration.auto_approve_spawn = true;
+        cfg.save_to(&path).unwrap();
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(reloaded.git.worktree_root, r"C:\worktrees");
+        assert_eq!(reloaded.orchestration.max_spawned, 4);
+        assert!(reloaded.orchestration.auto_approve_spawn);
+        assert_eq!(legacy.orchestration.max_spawned, default_max_spawned());
+        assert!(!legacy.orchestration.auto_approve_spawn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// == Lane I ==
+/// Git worktree settings (`[git]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitConfig {
+    /// Root folder for Velox-created git worktrees. Empty = `%USERPROFILE%\.velox\worktrees`.
+    #[serde(default)]
+    pub worktree_root: String,
+}
+
+pub fn default_max_spawned() -> usize {
+    6
+}
+
+/// Agent orchestration settings (`[orchestration]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrationConfig {
+    /// Maximum number of live agent-spawned worker sessions allowed at the same time.
+    #[serde(default = "default_max_spawned")]
+    pub max_spawned: usize,
+
+    /// Allow agents to spawn worker sessions without asking the user first (off by default).
+    #[serde(default)]
+    pub auto_approve_spawn: bool,
+}
+
+impl Default for OrchestrationConfig {
+    fn default() -> Self {
+        Self {
+            max_spawned: default_max_spawned(),
+            auto_approve_spawn: false,
+        }
     }
 }

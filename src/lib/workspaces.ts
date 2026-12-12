@@ -149,7 +149,7 @@ export function groupSessionsByWorkspace(
 
   for (const session of sessions) {
     const match = findMatchingNormalizedWorkspace(
-      normalizeWorkspacePath(session.cwd),
+      normalizeWorkspacePath(session.worktree?.repoRoot ?? session.cwd),
       prepared,
     );
     if (match) {

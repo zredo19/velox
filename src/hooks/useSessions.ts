@@ -5,6 +5,7 @@ import { getFolderBasename } from "../lib/workspaces";
 import { veloxApi } from "../lib/tauri";
 import type {
   AgentPreset,
+  RemoveWorktreeMode,
   SessionRecord,
   SessionUpdatedEvent,
   VeloxConfig,
@@ -200,6 +201,74 @@ export function useSessions() {
     [refreshRecentDirs],
   );
 
+  // == Lane I ==
+  const createWorktreeSession = useCallback(
+    async (
+      presetId: string,
+      repoPath: string,
+      branchName: string,
+      baseBranch: string,
+      title?: string,
+    ) => {
+      try {
+        setError(null);
+        const explicit = title?.trim();
+        const fallback = branchName.trim().replace(/^velox\//, "");
+        const base = explicit || fallback;
+        const unique = base
+          ? uniqueSessionTitle(base, sessionsRef.current.map((s) => s.title))
+          : undefined;
+        const session = await veloxApi.createWorktreeSession({
+          presetId,
+          repoPath,
+          branchName,
+          baseBranch,
+          title: unique,
+          cols: 120,
+          rows: 34,
+        });
+        setSessions((prev) => upsertSession(prev, session));
+        setActiveSessionId(session.id);
+        void refreshRecentDirs();
+        return session;
+      } catch (err) {
+        const msg = getErrorMessage(err, "Failed to create worktree session");
+        setError(msg);
+        throw err;
+      }
+    },
+    [refreshRecentDirs],
+  );
+
+  const closeWorktreeSession = useCallback(
+    async (
+      id: string,
+      mode: RemoveWorktreeMode,
+      discardUncommitted = false,
+      deleteUnmergedBranch = false,
+    ) => {
+      setError(null);
+      const result = await veloxApi.removeSessionWorktree(
+        id,
+        mode,
+        discardUncommitted,
+        deleteUnmergedBranch,
+      );
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        if (activeIdRef.current === id) {
+          const awake = next.find(
+            (s) => s.status !== "sleeping" && s.status !== "exited",
+          );
+          setActiveSessionId(awake?.id ?? next[next.length - 1]?.id ?? null);
+        }
+        return next;
+      });
+      return result;
+    },
+    [],
+  );
+
   const wakeSession = useCallback(async (id: string, cols = 120, rows = 34) => {
     try {
       setError(null);
@@ -346,6 +415,9 @@ export function useSessions() {
     error,
     clearError,
     createSession,
+    // == Lane I ==
+    createWorktreeSession,
+    closeWorktreeSession,
     selectSession,
     focusSession,
     wakeSession,
