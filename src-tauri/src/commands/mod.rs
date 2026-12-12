@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod mcp;
+pub mod notify;
 pub mod paste;
 pub mod sessions;
 pub mod system;

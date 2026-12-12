@@ -107,6 +107,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
+            commands::notify::notify_attention,
             commands::sessions::list_sessions,
             commands::sessions::create_session,
             commands::sessions::wake_session,
@@ -166,6 +167,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            commands::notify::init(&handle);
             let setup_state = state.clone();
 
             let tap: Arc<dyn SessionTap> = setup_state.team.clone();

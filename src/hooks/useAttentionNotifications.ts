@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { onAction, sendNotification } from "@tauri-apps/plugin-notification";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { t } from "../i18n";
 import type { AgentActivity } from "../lib/agentActivity";
@@ -18,6 +20,8 @@ import type { SessionRecord } from "../types/ipc";
 const BATCH_WINDOW_MS = 1200;
 /** A session is not notified twice for the same reason within this time (flapping prompts). */
 const SAME_REASON_COOLDOWN_MS = 15_000;
+/** Emitted by the Rust side when a Velox-branded toast is clicked (`commands/notify.rs`). */
+const VELOX_TOAST_ACTIVATED = "velox://notification-activated";
 /** Notification ids remembered to map a click back to its session. */
 const MAX_TRACKED_NOTIFICATIONS = 64;
 
@@ -58,8 +62,12 @@ async function bringWindowToFront(): Promise<void> {
  * Holds no React state, so it never re-renders App; the returned callback is stable and meant
  * to be called from `reportActivity` with every activity transition.
  *
- * Clicking a toast brings Velox to the front and selects the session. On Windows the plugin
- * reports that click only while the toast is on screen, not once it sits in the Action Center.
+ * On Windows the toast is sent by the `notify_attention` command, so it carries the Velox name
+ * and logo even when the exe runs from `target\release` (the plugin would brand it "Windows
+ * PowerShell" there). Elsewhere, or if that command fails, the notification plugin sends it.
+ *
+ * Clicking a toast brings Velox to the front and selects the session. On Windows that click is
+ * reported only while the toast is on screen, not once it sits in the Action Center.
  */
 export function useAttentionNotifications(options: AttentionNotificationsOptions): NotifyAttention {
   const optionsRef = useRef(options);
@@ -84,11 +92,22 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
         const oldest = sessionByNotification.keys().next().value;
         if (oldest !== undefined) sessionByNotification.delete(oldest);
       }
-      try {
-        sendNotification({ id, ...content, extra: { sessionId: target.sessionId } });
-      } catch {
-        // The notification service is unavailable: the taskbar flash still applies.
-      }
+      const viaPlugin = () => {
+        try {
+          sendNotification({ id, ...content, extra: { sessionId: target.sessionId } });
+        } catch {
+          // The notification service is unavailable: the taskbar flash still applies.
+        }
+      };
+      invoke("notify_attention", { ...content, sessionId: target.sessionId }).catch(viaPlugin);
+    };
+
+    const openFromNotification = (sessionId: string | undefined) => {
+      void bringWindowToFront().then(() => {
+        if (sessionId && optionsRef.current.sessions.some((s) => s.id === sessionId)) {
+          optionsRef.current.onOpenSession(sessionId);
+        }
+      });
     };
 
     const batcher = createAttentionBatcher({
@@ -142,15 +161,21 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
           : event.notification
             ? sessionByNotification.get(event.notification.id)
             : undefined;
-      void bringWindowToFront().then(() => {
-        if (sessionId && optionsRef.current.sessions.some((s) => s.id === sessionId)) {
-          optionsRef.current.onOpenSession(sessionId);
-        }
-      });
+      openFromNotification(sessionId);
     })
       .then((listener) => {
         if (disposed) void listener.unregister();
         else removeActionListener = () => void listener.unregister();
+      })
+      .catch(() => {});
+
+    let removeToastListener: (() => void) | undefined;
+    void listen<{ sessionId?: string | null }>(VELOX_TOAST_ACTIVATED, (event) => {
+      openFromNotification(event.payload.sessionId ?? undefined);
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else removeToastListener = unlisten;
       })
       .catch(() => {});
 
@@ -159,6 +184,7 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
       batcher.dispose();
       batcherRef.current = null;
       removeActionListener?.();
+      removeToastListener?.();
     };
   }, []);
 
