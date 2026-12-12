@@ -44,6 +44,7 @@ import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
+import { DailyStatsHost } from "./components/DailyStatsModal";
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
   AgentKind,
@@ -1259,6 +1260,8 @@ export function App() {
           <TaskInbox pendingIncoming={pendingIncoming} onRespond={respond} />
         </Suspense>
       )}
+
+      <DailyStatsHost />
     </div>
   );
 }

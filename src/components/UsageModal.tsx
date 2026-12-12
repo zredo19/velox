@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  BarChart3,
   Eye,
   EyeOff,
   FlaskConical,
@@ -11,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { openDailyStats } from "../lib/dailyStatsRecorder";
 import { getErrorMessage } from "../lib/errors";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "../lib/tauri";
 import { useBackdropClose } from "../lib/useBackdropClose";
@@ -333,6 +335,18 @@ export function UsageModal({
             )}
           </div>
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                openDailyStats();
+              }}
+              title={t("dailyStats.openButton.tooltip")}
+              className="h-7 px-2 flex items-center gap-1.5 rounded-md text-[11.5px] text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 border border-[var(--velox-accent)]/28 cursor-pointer mr-1"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              {t("dailyStats.openButton")}
+            </button>
             <button
               type="button"
               onClick={onRefresh}
