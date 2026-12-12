@@ -25,7 +25,7 @@ import {
 import { useT } from "../i18n";
 import { useAmbient } from "../lib/ambient";
 import { hexToRgba, paletteBackdrop, readableAccent } from "../lib/albumPalette";
-import { activeLineIndex, parseLrc } from "../lib/lyrics";
+import { activeLineIndex, computeCenteredScrollTop, parseLrc } from "../lib/lyrics";
 import {
   errorText,
   formatMs,
@@ -240,7 +240,7 @@ function AppSetupView({ sp, onLegacy }: { sp: SpotifyState; onLegacy: () => void
     "shrink-0 w-4 h-4 mt-[2px] rounded-full bg-[var(--velox-hover)] text-[10px] font-bold flex items-center justify-center text-[var(--velox-ink)]";
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto flex flex-col px-5 py-5 gap-4">
+    <div className="flex-1 min-h-0 overflow-y-auto flex flex-col px-5 py-5 gap-4 whitespace-normal">
       <div className="flex items-center gap-3">
         <SpotifyGlyph className="w-9 h-9 shrink-0" />
         <div>
@@ -340,7 +340,7 @@ function AppSetupView({ sp, onLegacy }: { sp: SpotifyState; onLegacy: () => void
 
 function LoginView({ sp }: { sp: SpotifyState }) {
   return (
-    <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-4">
+    <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-4 whitespace-normal">
       <SpotifyGlyph className="w-12 h-12" />
       <div>
         <div className="text-[15px] font-semibold text-[var(--velox-ink)]">Tu Spotify dentro de Velox</div>
@@ -860,6 +860,7 @@ function LyricsView({
 
   const [activeIdx, setActiveIdx] = useState(-1);
   const [manualPaused, setManualPaused] = useState(false);
+  const [followNonce, setFollowNonce] = useState(0);
   const [windowVisible, setWindowVisible] = useState(() =>
     typeof document === "undefined" ? true : !document.hidden,
   );
@@ -870,6 +871,7 @@ function LyricsView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const pauseTimerRef = useRef<number | undefined>(undefined);
+  const hasAutoScrolledRef = useRef(false);
   const activeIdxRef = useRef(activeIdx);
   activeIdxRef.current = activeIdx;
   const spRef = useRef(sp);
@@ -943,10 +945,15 @@ function LyricsView({
   useEffect(() => {
     window.clearTimeout(pauseTimerRef.current);
     pauseTimerRef.current = undefined;
+    hasAutoScrolledRef.current = false;
     setManualPaused(false);
     lineRefs.current = [];
     scrollRef.current?.scrollTo({ top: 0 });
   }, [trackKey]);
+
+  useEffect(() => {
+    hasAutoScrolledRef.current = false;
+  }, [syncedLines]);
 
   useEffect(() => () => window.clearTimeout(pauseTimerRef.current), []);
 
@@ -996,29 +1003,46 @@ function LyricsView({
     };
     schedule();
     return () => window.clearTimeout(timer);
-  }, [sp.playing, syncedLines, windowVisible, windowFocused]);
+  }, [sp.playing, sp.positionAt, syncedLines, windowVisible, windowFocused]);
 
   const scrollToLine = useCallback((idx: number, smooth: boolean) => {
     const container = scrollRef.current;
     const row = lineRefs.current[idx];
     if (!container || !row) return;
-    const targetTop = row.offsetTop - container.clientHeight / 2 + row.clientHeight / 2;
+    const containerRect = container.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const targetTop = computeCenteredScrollTop({
+      containerTop: containerRect.top,
+      containerHeight: container.clientHeight,
+      scrollTop: container.scrollTop,
+      scrollHeight: container.scrollHeight,
+      rowTop: rowRect.top,
+      rowHeight: rowRect.height,
+    });
     const reduceMotion =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     container.scrollTo({
-      top: Math.max(0, targetTop),
+      top: targetTop,
       behavior: smooth && !reduceMotion ? "smooth" : "auto",
     });
   }, []);
 
   // Auto-center the active line unless the user scrolled manually recently.
   useEffect(() => {
-    if (manualPaused || activeIdx < 0 || syncedLines.length === 0) return;
-    scrollToLine(activeIdx, true);
-  }, [activeIdx, manualPaused, syncedLines.length, scrollToLine]);
+    if (manualPaused || syncedLines.length === 0) return;
+    if (activeIdx < 0) {
+      if (followNonce > 0) scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    const smooth = hasAutoScrolledRef.current;
+    hasAutoScrolledRef.current = true;
+    scrollToLine(activeIdx, smooth);
+  }, [activeIdx, manualPaused, syncedLines.length, followNonce, scrollToLine]);
 
   const pauseAutoScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && el.scrollHeight <= el.clientHeight) return;
     setManualPaused(true);
     window.clearTimeout(pauseTimerRef.current);
     pauseTimerRef.current = window.setTimeout(() => {
@@ -1029,22 +1053,29 @@ function LyricsView({
   const resumeAutoScroll = useCallback(() => {
     window.clearTimeout(pauseTimerRef.current);
     pauseTimerRef.current = undefined;
+    const latestIdx =
+      syncedLines.length > 0
+        ? activeLineIndex(syncedLines, spotifyPosition(spRef.current))
+        : -1;
+    if (latestIdx !== activeIdxRef.current) {
+      activeIdxRef.current = latestIdx;
+      setActiveIdx(latestIdx);
+    }
+    hasAutoScrolledRef.current = true;
     setManualPaused(false);
-    if (activeIdxRef.current >= 0) scrollToLine(activeIdxRef.current, true);
-  }, [scrollToLine]);
+    setFollowNonce((n) => n + 1);
+  }, [syncedLines]);
 
-  const handleSeekLine = useCallback(
-    (idx: number, timeMs: number) => {
-      window.clearTimeout(pauseTimerRef.current);
-      pauseTimerRef.current = undefined;
-      setManualPaused(false);
-      activeIdxRef.current = idx;
-      setActiveIdx(idx);
-      spotifySeek(timeMs);
-      scrollToLine(idx, true);
-    },
-    [scrollToLine],
-  );
+  const handleSeekLine = useCallback((idx: number, timeMs: number) => {
+    window.clearTimeout(pauseTimerRef.current);
+    pauseTimerRef.current = undefined;
+    hasAutoScrolledRef.current = true;
+    setManualPaused(false);
+    activeIdxRef.current = idx;
+    setActiveIdx(idx);
+    spotifySeek(timeMs);
+    setFollowNonce((n) => n + 1);
+  }, []);
 
   const handleScrollKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1065,7 +1096,7 @@ function LyricsView({
   const activePillBg = hexToRgba(accent, colorMode === "dark" ? 0.13 : 0.16);
 
   return (
-    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden whitespace-normal">
       <PaletteBackdrop background={backdrop} />
       {!track ? (
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-[var(--velox-ink-muted)]">
@@ -1110,53 +1141,55 @@ function LyricsView({
               if (e.target === scrollRef.current) pauseAutoScroll();
             }}
             onKeyDown={handleScrollKeyDown}
-            className="relative z-10 flex-1 min-h-0 overflow-y-auto px-3.5 pt-8 pb-24 space-y-1"
+            className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden whitespace-normal"
           >
-            {syncedLines.map((line, i) => {
-              const isActive = i === activeIdx;
-              const isPast = activeIdx >= 0 && i < activeIdx;
-              const empty = line.text.length === 0;
-              return (
-                <button
-                  key={`${line.timeMs}-${i}`}
-                  ref={(el) => {
-                    lineRefs.current[i] = el;
-                  }}
-                  type="button"
-                  onClick={() => handleSeekLine(i, line.timeMs)}
-                  title={t("spotify.lyrics.seekTooltip", { time: formatMs(line.timeMs) })}
-                  aria-current={isActive ? "true" : undefined}
-                  className={`w-full text-left px-2.5 rounded-lg transition-all duration-300 cursor-pointer border-l-2 ${
-                    empty ? "py-1" : "py-1.5"
-                  } ${
-                    isActive
-                      ? "font-semibold text-[14px] leading-snug"
-                      : isPast
-                        ? "border-transparent text-[12.5px] leading-relaxed text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/60"
-                        : "border-transparent text-[12.5px] leading-relaxed text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/60"
-                  }`}
-                  style={
-                    isActive
-                      ? {
-                          color: accent,
-                          borderLeftColor: accent,
-                          backgroundColor: activePillBg,
-                        }
-                      : undefined
-                  }
-                >
-                  {empty ? (
-                    <span className="inline-block tracking-[0.25em] text-[11px] opacity-65" aria-hidden="true">
-                      •••
-                    </span>
-                  ) : (
-                    line.text
-                  )}
-                </button>
-              );
-            })}
+            <div className="flex flex-col gap-1 px-3.5 pt-12 pb-36">
+              {syncedLines.map((line, i) => {
+                const isActive = i === activeIdx;
+                const isPast = activeIdx >= 0 && i < activeIdx;
+                const empty = line.text.length === 0;
+                return (
+                  <button
+                    key={`${line.timeMs}-${i}`}
+                    ref={(el) => {
+                      lineRefs.current[i] = el;
+                    }}
+                    type="button"
+                    onClick={() => handleSeekLine(i, line.timeMs)}
+                    title={t("spotify.lyrics.seekTooltip", { time: formatMs(line.timeMs) })}
+                    aria-current={isActive ? "true" : undefined}
+                    className={`block w-full shrink-0 text-left whitespace-normal break-words px-2.5 rounded-lg transition-all duration-300 cursor-pointer border-l-2 ${
+                      empty ? "py-1" : "py-1.5"
+                    } ${
+                      isActive
+                        ? "font-semibold text-[14px] leading-snug"
+                        : isPast
+                          ? "border-transparent text-[12.5px] leading-relaxed text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/60"
+                          : "border-transparent text-[12.5px] leading-relaxed text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/60"
+                    }`}
+                    style={
+                      isActive
+                        ? {
+                            color: accent,
+                            borderLeftColor: accent,
+                            backgroundColor: activePillBg,
+                          }
+                        : undefined
+                    }
+                  >
+                    {empty ? (
+                      <span className="inline-block tracking-[0.25em] text-[11px] opacity-65" aria-hidden="true">
+                        •••
+                      </span>
+                    ) : (
+                      line.text
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          {manualPaused && activeIdx >= 0 && (
+          {manualPaused && (
             <button
               type="button"
               onClick={resumeAutoScroll}
@@ -1172,12 +1205,12 @@ function LyricsView({
           ref={scrollRef}
           role="region"
           aria-label={t("spotify.lyrics.aria")}
-          className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-6 space-y-2"
+          className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden whitespace-normal px-4 pt-3 pb-6 space-y-2"
         >
           <div className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--velox-pill-bg)] border border-[var(--velox-pill-border)] text-[10.5px] text-[var(--velox-ink-muted)]">
             {t("spotify.lyrics.plainHint")}
           </div>
-          <div className="space-y-1.5 text-[12.5px] leading-relaxed text-[var(--velox-ink)] whitespace-pre-wrap select-text">
+          <div className="space-y-1.5 text-[12.5px] leading-relaxed text-[var(--velox-ink)] whitespace-pre-wrap break-words select-text">
             {plainLines.map((line, i) =>
               line.trim() ? <p key={i}>{line}</p> : <div key={i} className="h-2" />,
             )}
@@ -1356,7 +1389,7 @@ export default function SpotifyPanel() {
 
   if (!spotifyAvailable) {
     return (
-      <div className="flex-1 flex items-center justify-center p-6 text-[12px] text-[var(--velox-ink-muted)]">
+      <div className="flex-1 flex items-center justify-center p-6 text-[12px] text-[var(--velox-ink-muted)] whitespace-normal">
         Spotify solo funciona dentro de la app de Velox.
       </div>
     );
@@ -1366,7 +1399,7 @@ export default function SpotifyPanel() {
   if (!sp.loggedIn) return <LoginView sp={sp} />;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
+    <div className="flex-1 min-h-0 flex flex-col whitespace-normal">
       <NowPlaying sp={sp} backdrop={backdrop} accent={accent} />
       {sp.error && <ErrorLine text={sp.error} />}
       {sp.connected ? (

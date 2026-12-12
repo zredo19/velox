@@ -99,3 +99,61 @@ export function activeLineIndex(lines: readonly LyricLine[], positionMs: number)
 
   return ans;
 }
+
+export interface PlaybackClock {
+  playing: boolean;
+  positionMs: number;
+  /** Epoch ms when `positionMs` was measured (0 when unknown). */
+  positionAt: number;
+  durationMs?: number;
+}
+
+/**
+ * Extrapolates the current playback position at `now`, clamped to `[0, durationMs]`.
+ * Guards against uninitialized `positionAt <= 0` so playback never jumps to the end.
+ */
+export function interpolatedPositionMs(clock: PlaybackClock, now: number): number {
+  const elapsed =
+    clock.playing && clock.positionAt > 0 && Number.isFinite(now)
+      ? Math.max(0, now - clock.positionAt)
+      : 0;
+  const raw = Math.max(0, clock.positionMs + elapsed);
+  const duration = clock.durationMs ?? 0;
+  return duration > 0 ? Math.min(raw, duration) : raw;
+}
+
+/** Returns the active lyric line index for a live playback clock at `now`. */
+export function activeLineAtTime(
+  lines: readonly LyricLine[],
+  clock: PlaybackClock,
+  now: number,
+): number {
+  return activeLineIndex(lines, interpolatedPositionMs(clock, now));
+}
+
+export interface ScrollCenterMetrics {
+  /** Viewport Y of the scroll container's top edge (`container.getBoundingClientRect().top`). */
+  containerTop: number;
+  /** Visible height of the scroll container (`container.clientHeight`). */
+  containerHeight: number;
+  /** Current vertical scroll offset (`container.scrollTop`). */
+  scrollTop: number;
+  /** Total scrollable content height (`container.scrollHeight`). */
+  scrollHeight: number;
+  /** Viewport Y of the target row's top edge (`row.getBoundingClientRect().top`). */
+  rowTop: number;
+  /** Rendered height of the target row (`row.getBoundingClientRect().height`). */
+  rowHeight: number;
+}
+
+/**
+ * Computes the clamped `scrollTop` that vertically centers a lyric row inside its scroll container.
+ * Uses bounding rects instead of `offsetTop` so intermediate wrappers cannot skew alignment.
+ */
+export function computeCenteredScrollTop(m: ScrollCenterMetrics): number {
+  const maxScroll = Math.max(0, m.scrollHeight - m.containerHeight);
+  if (maxScroll === 0) return 0;
+  const rowTopInContent = m.scrollTop + (m.rowTop - m.containerTop);
+  const centered = rowTopInContent - (m.containerHeight - m.rowHeight) / 2;
+  return Math.max(0, Math.min(maxScroll, Math.round(centered)));
+}
