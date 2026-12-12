@@ -43,6 +43,7 @@ import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
 import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
+import { setAmbient } from "./lib/ambient";
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
   AgentKind,
@@ -157,6 +158,10 @@ export function App() {
   const [selectedRemote, setSelectedRemote] =
     useState<SelectedRemoteTarget | null>(null);
   const [activity, setActivity] = useState<Record<string, AgentActivity | null>>({});
+  // Backgrounds and the daily stats panel read agent activity from the ambient store.
+  useEffect(() => {
+    setAmbient({ agents: activity });
+  }, [activity]);
   const [completedSessions, setCompletedSessions] = useState<Record<string, boolean>>({});
   const toastTimerRef = useRef<number | undefined>(undefined);
 
