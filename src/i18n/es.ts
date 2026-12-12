@@ -699,4 +699,7 @@ export const es: Record<MessageKey, string> = {
   "dailyStats.chart.metric.music": "Música",
   "dailyStats.emptyHint": "La actividad se registra automáticamente mientras trabajan tus agentes, en sesiones de foco Flow y mientras suena música.",
   "dailyStats.footerNote": "Guardado localmente durante los últimos 30 días.",
+  // ---- Carril B ----
+  "themes.desc.aurora": "Aurora reactiva a tus agentes, la música y las portadas",
+  "themes.descLight.aurora": "Aurora clara reactiva a tus agentes, la música y las portadas",
 };

@@ -5,7 +5,7 @@
  */
 import { createSceneById } from "./sceneFactories";
 import { runScene, type SceneLoop } from "./shared/sceneLoop";
-import type { ColorMode } from "./types";
+import type { ColorMode, SceneAmbientSignals } from "./types";
 import type { SceneWorkerReply, SceneWorkerRequest } from "./sceneWorkerProtocol";
 
 const port = self as unknown as {
@@ -17,6 +17,7 @@ let loop: SceneLoop | null = null;
 let canvases: OffscreenCanvas[] = [];
 let lastResize: [number, number, number, number] | null = null;
 let lastMode: "live" | "slow" | "paused" = "paused";
+let lastAmbient: SceneAmbientSignals | null = null;
 
 function mountScene(kind: string, colorMode: ColorMode) {
   loop?.dispose();
@@ -27,6 +28,9 @@ function mountScene(kind: string, colorMode: ColorMode) {
   loop = runScene(scene, canvases, (boxes, backdrop) =>
     port.postMessage({ type: "layout", boxes, backdrop }),
   );
+  if (lastAmbient) {
+    loop.setAmbient(lastAmbient);
+  }
   if (lastResize) {
     loop.resize(...lastResize);
   }
@@ -52,11 +56,22 @@ port.onmessage = ({ data }) => {
       lastMode = data.mode;
       loop?.setMode(data.mode);
       break;
+    case "ambient":
+      lastAmbient = {
+        working: data.working,
+        blocked: data.blocked,
+        idle: data.idle,
+        musicPlaying: data.musicPlaying,
+        palette: data.palette,
+      };
+      loop?.setAmbient(lastAmbient);
+      break;
     case "dispose":
       loop?.dispose();
       loop = null;
       canvases = [];
       lastResize = null;
+      lastAmbient = null;
       break;
   }
 };

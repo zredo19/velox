@@ -37,6 +37,16 @@ export interface SceneLayer {
  */
 export type SceneMode = "live" | "slow" | "paused";
 
+/** Reactive ambient signals forwarded from the main-thread ambient store into a scene. */
+export interface SceneAmbientSignals {
+  working: number;
+  blocked: number;
+  idle: number;
+  musicPlaying: boolean;
+  /** Dominant album art colours ("#rrggbb"), dominant first; null when none. */
+  palette: readonly string[] | null;
+}
+
 /** An animated background scene drawn behind the terminal. */
 export interface Scene {
   /**
@@ -49,11 +59,14 @@ export interface Scene {
   backdrop(): string;
   /** Back to front. */
   layers: SceneLayer[];
+  /** Optional hook to receive throttled ambient signals (agents, music, album palette). */
+  setAmbient?(signals: SceneAmbientSignals): void;
 }
 
 export type ColorMode = "dark" | "light";
 
 export type CustomThemeId =
+  | "aurora"
   | "tokyo-night"
   | "catppuccin"
   | "synthwave"

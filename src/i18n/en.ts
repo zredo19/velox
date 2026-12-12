@@ -701,6 +701,9 @@ export const en = {
   "dailyStats.chart.metric.music": "Music",
   "dailyStats.emptyHint": "Activity is tracked automatically while agents work, during Flow focus, and while music plays.",
   "dailyStats.footerNote": "Stored locally for the last 30 days.",
+  // ---- Carril B ----
+  "themes.desc.aurora": "Reactive aurora that follows agents, music & album art",
+  "themes.descLight.aurora": "Daylight watercolor aurora reactive to agents & music",
 } as const;
 
 export type MessageKey = keyof typeof en;

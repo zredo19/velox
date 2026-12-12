@@ -37,6 +37,7 @@ const ALL_THEME_IDS: AgentThemeId[] = [
   "agy",
   "codex",
   "opencode",
+  "aurora",
   "tokyo-night",
   "catppuccin",
   "synthwave",

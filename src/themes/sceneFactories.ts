@@ -1,6 +1,7 @@
 import { createAgyScene } from "./agy/agyScene";
 import { createClaudeScene } from "./claude/claudeScene";
 import { createCodexScene } from "./codex/codexScene";
+import { createAuroraScene } from "./custom/auroraScene";
 import {
   createCatppuccinScene,
   createDraculaScene,
@@ -18,6 +19,7 @@ export const SCENES: Record<string, (mode: ColorMode) => Scene> = {
   claude: createClaudeScene,
   codex: createCodexScene,
   opencode: createOpencodeScene,
+  aurora: createAuroraScene,
   "tokyo-night": createTokyoNightScene,
   catppuccin: createCatppuccinScene,
   synthwave: createSynthwaveScene,

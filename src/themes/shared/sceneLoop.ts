@@ -8,7 +8,7 @@
  * motion stays evenly paced without timer-coalescing jitter.
  * `slow`: a few steps a second. `paused`: nothing runs.
  */
-import type { Rect, Scene, SceneMode } from "../types";
+import type { Rect, Scene, SceneAmbientSignals, SceneMode } from "../types";
 import { context2d, type AnyCanvas } from "./canvas";
 
 const TARGET_FPS = 60;
@@ -21,6 +21,7 @@ const SLOW_TICK_MS = 1000 / 2;
 export interface SceneLoop {
   resize(width: number, height: number, dpr: number, contentLeft: number): void;
   setMode(mode: SceneMode): void;
+  setAmbient(signals: SceneAmbientSignals): void;
   dispose(): void;
 }
 
@@ -132,6 +133,10 @@ export function runScene(
       if (next === mode) return;
       mode = next;
       schedule();
+    },
+
+    setAmbient(signals) {
+      scene.setAmbient?.(signals);
     },
 
     dispose() {
