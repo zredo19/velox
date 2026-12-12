@@ -358,6 +358,63 @@ const OPENCODE_SET = makeThemeSet(
 
 /* ---- Custom Selectable Themes -------------------------------------------------------- */
 
+const AURORA_SET = makeThemeSet(
+  "aurora",
+  {
+    base: "#0B0D14",
+    xterm: {
+      background: "#0B0D14",
+      foreground: "#E8EEF8",
+      cursor: "#2DD4BF",
+      cursorAccent: "#0B0D14",
+      selectionBackground: "rgba(45, 212, 191, 0.26)",
+      black: "#161B29",
+      red: "#F4637B",
+      green: "#2DD4BF",
+      yellow: "#F6C15B",
+      blue: "#6CA0FA",
+      magenta: "#C084FC",
+      cyan: "#38BDF8",
+      white: "#D4DFEE",
+      brightBlack: "#5D6B89",
+      brightRed: "#FB8498",
+      brightGreen: "#5EEAD4",
+      brightYellow: "#FCD37D",
+      brightBlue: "#93C5FD",
+      brightMagenta: "#D8B4FE",
+      brightCyan: "#7DD3FC",
+      brightWhite: "#F8FAFF",
+    },
+  },
+  {
+    base: "#E1E8F4",
+    xterm: {
+      background: "#E1E8F4",
+      foreground: "#141B2E",
+      cursor: "#0B7A75",
+      cursorAccent: "#E1E8F4",
+      selectionBackground: "rgba(11, 122, 117, 0.22)",
+      black: "#141B2E",
+      red: "#B51E3D",
+      green: "#0A6D5B",
+      yellow: "#875400",
+      blue: "#224DC4",
+      magenta: "#6B2FD1",
+      cyan: "#08687A",
+      white: "#404B66",
+      brightBlack: "#515D78",
+      brightRed: "#BE1E44",
+      brightGreen: "#09725C",
+      brightYellow: "#914F00",
+      brightBlue: "#2952CF",
+      brightMagenta: "#762DC9",
+      brightCyan: "#076E82",
+      brightWhite: "#566380",
+    },
+  },
+  true,
+);
+
 const TOKYO_NIGHT_SET = makeThemeSet(
   "tokyo-night",
   {
@@ -763,6 +820,7 @@ const THEME_MAP: Record<AgentThemeId, ThemeModeSet> = {
   agy: AGY_SET,
   codex: CODEX_SET,
   opencode: OPENCODE_SET,
+  aurora: AURORA_SET,
   "tokyo-night": TOKYO_NIGHT_SET,
   catppuccin: CATPPUCCIN_SET,
   synthwave: SYNTHWAVE_SET,
@@ -780,6 +838,16 @@ export const THEME_OPTIONS: readonly ThemeMeta[] = [
     category: "auto",
     swatches: ["#17120F", "#0B0E17", "#D97757", "#19C37D"],
     lightSwatches: ["#EFE6DB", "#CEDCF2", "#BD4D2B", "#0A8452"],
+  },
+  {
+    id: "aurora",
+    label: "Aurora",
+    lightLabel: "Aurora Mist",
+    description: "Reactive aurora that follows agents, music & album art",
+    lightDescription: "Daylight watercolor aurora reactive to agents & music",
+    category: "custom",
+    swatches: ["#0B0D14", "#121624", "#2DD4BF", "#818CF8"],
+    lightSwatches: ["#E1E8F4", "#CFD9EC", "#0B7A75", "#4F46E5"],
   },
   {
     id: "tokyo-night",

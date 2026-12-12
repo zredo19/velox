@@ -671,6 +671,10 @@ export const en = {
   "mcpShare.openNote": "A shared server runs inside Velox: agents started outside Velox can use it only while Velox is open.",
   "mcpShare.err.load": "Could not read the agent configs: {error}",
   "mcpShare.err.action": "Could not update {name}: {error}",
+
+  // ---- Carril B ----
+  "themes.desc.aurora": "Reactive aurora that follows agents, music & album art",
+  "themes.descLight.aurora": "Daylight watercolor aurora reactive to agents & music",
 } as const;
 
 export type MessageKey = keyof typeof en;

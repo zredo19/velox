@@ -1,5 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { AgentTheme, Rect, SceneMode } from "./types";
+import { getAmbient, subscribeAmbient } from "../lib/ambient";
+import type { AgentTheme, Rect, SceneAmbientSignals, SceneMode } from "./types";
+import { createThrottledAmbientSender } from "./ambientBridge";
 import { runScene, type SceneLoop } from "./shared/sceneLoop";
 import type { SceneWorkerReply, SceneWorkerRequest } from "./sceneWorkerProtocol";
 import {
@@ -35,6 +37,7 @@ interface Driver {
   switchTheme(theme: AgentTheme): void;
   resize(width: number, height: number, dpr: number, contentLeft: number): void;
   setMode(mode: SceneMode): void;
+  setAmbient(signals: SceneAmbientSignals): void;
   dispose(): void;
 }
 
@@ -63,6 +66,7 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
     // effects" are off for performance. The "Animated backgrounds" setting is the switch.
     let canvases: HTMLCanvasElement[] = [];
     let lastResize: [number, number, number, number] | null = null;
+    let lastAmbient: SceneAmbientSignals | null = null;
     let mode = currentMode();
     let revealed = false;
     let pauseTimer: number | undefined;
@@ -111,6 +115,7 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
               makeCanvases(scene.layers.length);
             }
             loop = runScene(scene, canvases, applyLayout);
+            if (lastAmbient) loop.setAmbient(lastAmbient);
             if (lastResize) loop.resize(...lastResize);
             loop.setMode(mode);
           })
@@ -124,6 +129,7 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
         resize: (width, height, dpr, contentLeft) =>
           loop?.resize(width, height, dpr, contentLeft),
         setMode: (next) => loop?.setMode(next),
+        setAmbient: (signals) => loop?.setAmbient(signals),
         dispose: () => {
           disposed = true;
           mountSeq += 1;
@@ -158,6 +164,7 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
         resize: (width, height, dpr, contentLeft) =>
           send({ type: "resize", width, height, dpr, contentLeft }),
         setMode: (next) => send({ type: "mode", mode: next }),
+        setAmbient: (signals) => send({ type: "ambient", ...signals }),
         dispose: () => {
           send({ type: "dispose" });
           worker.terminate();
@@ -219,6 +226,14 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
       }
     };
 
+    const ambientSender = createThrottledAmbientSender((signals) => {
+      lastAmbient = signals;
+      driver.setAmbient(signals);
+    });
+    const pushAmbient = () => ambientSender.push(getAmbient());
+    const unsubscribeAmbient = subscribeAmbient(pushAmbient);
+
+    pushAmbient();
     applyResize();
     applyMode(mode);
 
@@ -234,6 +249,8 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
     document.addEventListener("pointerenter", wakeOnHover);
 
     return () => {
+      unsubscribeAmbient();
+      ambientSender.dispose();
       window.clearTimeout(resizeTimer);
       window.clearTimeout(pauseTimer);
       window.removeEventListener("focus", updateMode);

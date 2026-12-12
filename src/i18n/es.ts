@@ -669,4 +669,8 @@ export const es: Record<MessageKey, string> = {
   "mcpShare.openNote": "Un servidor compartido corre dentro de Velox: los agentes abiertos fuera de Velox solo pueden usarlo mientras Velox esté abierto.",
   "mcpShare.err.load": "No se pudieron leer las configuraciones de los agentes: {error}",
   "mcpShare.err.action": "No se pudo actualizar {name}: {error}",
+
+  // ---- Carril B ----
+  "themes.desc.aurora": "Aurora reactiva a tus agentes, la música y las portadas",
+  "themes.descLight.aurora": "Aurora clara reactiva a tus agentes, la música y las portadas",
 };
