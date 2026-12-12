@@ -1089,6 +1089,7 @@ export const es: Record<MessageKey, string> = {
   "mobile.err.relayUrl": "La URL de relay debe ser una dirección https:// o http:// válida (o vacía para relays públicos).",
   "mobile.pair.copyLink": "Copiar enlace",
   "mobile.pair.copied": "Copiado",
+  "mobile.pair.expiredBurned": "El código se invalidó por demasiados intentos, genera uno nuevo.",
   "team.identity.hint": "Comparte tu invitación con un compañero y agrega la suya abajo. Peer-to-peer cifrado, sin VPN ni servidor.",
   "team.peer.missingId": "Pega el Velox ID de tu compañero para conectar.",
 };

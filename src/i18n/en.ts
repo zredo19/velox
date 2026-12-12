@@ -1091,6 +1091,7 @@ export const en = {
   "mobile.err.relayUrl": "Relay URL must be a valid https:// or http:// URL (or empty for public relays).",
   "mobile.pair.copyLink": "Copy link",
   "mobile.pair.copied": "Copied",
+  "mobile.pair.expiredBurned": "The pairing code was invalidated after too many failed attempts. Generate a new one.",
   "team.identity.hint": "Share your invite with a teammate and add theirs below. Encrypted peer-to-peer — no VPN or server required.",
   "team.peer.missingId": "Paste your teammate's Velox ID to connect.",
 } as const;
