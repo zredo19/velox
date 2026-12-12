@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { setAmbient } from "../lib/ambient";
 import { getCachedAlbumPalette, loadAlbumPalette } from "../lib/albumArt";
+import { interpolatedPositionMs } from "../lib/lyrics";
 import {
   EMPTY_SPOTIFY_STATE,
   errorText,
@@ -171,9 +172,15 @@ export function useSpotify(): SpotifyState {
 
 /** Current position, advanced locally while playing (no position events from the backend). */
 export function spotifyPosition(s: SpotifyState, now = Date.now()): number {
-  const duration = s.track?.durationMs ?? 0;
-  const pos = s.playing ? s.positionMs + Math.max(0, now - s.positionAt) : s.positionMs;
-  return duration > 0 ? Math.min(pos, duration) : pos;
+  return interpolatedPositionMs(
+    {
+      playing: s.playing,
+      positionMs: s.positionMs,
+      positionAt: s.positionAt,
+      durationMs: s.track?.durationMs,
+    },
+    now,
+  );
 }
 
 function claimAudio() {
