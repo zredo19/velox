@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { setAmbient } from "../lib/ambient";
+import { getCachedAlbumPalette, loadAlbumPalette } from "../lib/albumArt";
 import {
   EMPTY_SPOTIFY_STATE,
   errorText,
@@ -21,7 +23,7 @@ import {
   webToggle,
   type WebPlayerState,
 } from "../lib/spotifyWeb";
-import { registerExternalPlayer, stopFlowMusic } from "./useFlow";
+import { getFlowState, registerExternalPlayer, stopFlowMusic, subscribeFlow } from "./useFlow";
 
 /** Last state from the backend (librespot device, login, volume, errors). */
 let backend: SpotifyState = EMPTY_SPOTIFY_STATE;
@@ -35,7 +37,46 @@ let state: SpotifyState = EMPTY_SPOTIFY_STATE;
 /** Spotify was the last thing played: Ctrl+Shift+F and the play button act on it. */
 let lastUsed = false;
 let started = false;
+let ambientWired = false;
+let paletteImageUrl: string | null = null;
+let paletteSeq = 0;
 const listeners = new Set<() => void>();
+
+function syncAmbientMusicPlaying() {
+  setAmbient({ musicPlaying: state.playing || getFlowState().playing });
+}
+
+function syncAmbientPalette() {
+  const imageUrl = state.track?.image ?? null;
+  if (!imageUrl) {
+    if (paletteImageUrl !== null) {
+      paletteImageUrl = null;
+      paletteSeq += 1;
+    }
+    setAmbient({ albumPalette: null });
+    return;
+  }
+  if (imageUrl === paletteImageUrl) return;
+  paletteImageUrl = imageUrl;
+  const seq = ++paletteSeq;
+  const cached = getCachedAlbumPalette(imageUrl);
+  if (cached !== undefined) {
+    setAmbient({ albumPalette: cached });
+    return;
+  }
+  void loadAlbumPalette(imageUrl).then((palette) => {
+    if (seq !== paletteSeq) return;
+    setAmbient({ albumPalette: palette });
+  });
+}
+
+function wireAmbient() {
+  if (ambientWired) return;
+  ambientWired = true;
+  subscribeFlow(syncAmbientMusicPlaying);
+  syncAmbientMusicPlaying();
+  syncAmbientPalette();
+}
 
 function emit() {
   for (const l of listeners) l();
@@ -57,6 +98,8 @@ function recompute() {
       shuffle: w?.shuffle ?? backend.shuffle,
     };
   }
+  syncAmbientMusicPlaying();
+  syncAmbientPalette();
   emit();
 }
 
@@ -112,6 +155,7 @@ function start() {
 }
 
 function subscribe(l: () => void) {
+  wireAmbient();
   start();
   listeners.add(l);
   return () => {

@@ -671,6 +671,19 @@ export const en = {
   "mcpShare.openNote": "A shared server runs inside Velox: agents started outside Velox can use it only while Velox is open.",
   "mcpShare.err.load": "Could not read the agent configs: {error}",
   "mcpShare.err.action": "Could not update {name}: {error}",
+
+  // ---- Carril A ----
+  "spotify.lyrics.tab": "Lyrics",
+  "spotify.lyrics.loading": "Looking up lyrics…",
+  "spotify.lyrics.noTrack": "Play a song to see its lyrics.",
+  "spotify.lyrics.notFound": "No lyrics found for this track.",
+  "spotify.lyrics.instrumental": "Instrumental track",
+  "spotify.lyrics.instrumentalHint": "No vocals to display.",
+  "spotify.lyrics.plainHint": "Unsynced lyrics",
+  "spotify.lyrics.retry": "Retry",
+  "spotify.lyrics.syncResume": "Follow lyrics",
+  "spotify.lyrics.seekTooltip": "Jump to {time}",
+  "spotify.lyrics.aria": "Song lyrics",
 } as const;
 
 export type MessageKey = keyof typeof en;

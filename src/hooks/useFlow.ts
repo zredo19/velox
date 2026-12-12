@@ -253,6 +253,14 @@ function subscribe(l: () => void) {
 
 const getState = () => state;
 
+export function getFlowState(): FlowState {
+  return state;
+}
+
+export function subscribeFlow(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 export function useFlow(): FlowState {
   return useSyncExternalStore(subscribe, getState, getState);
 }

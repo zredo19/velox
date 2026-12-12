@@ -161,6 +161,8 @@ pub fn run() {
             commands::spotify::spotify_web_token,
             commands::spotify::spotify_web_device,
             commands::spotify::spotify_open_dashboard,
+            commands::spotify::spotify_lyrics,
+            commands::spotify::spotify_cover_data_url,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

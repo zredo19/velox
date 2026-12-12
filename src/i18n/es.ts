@@ -669,4 +669,17 @@ export const es: Record<MessageKey, string> = {
   "mcpShare.openNote": "Un servidor compartido corre dentro de Velox: los agentes abiertos fuera de Velox solo pueden usarlo mientras Velox esté abierto.",
   "mcpShare.err.load": "No se pudieron leer las configuraciones de los agentes: {error}",
   "mcpShare.err.action": "No se pudo actualizar {name}: {error}",
+
+  // ---- Carril A ----
+  "spotify.lyrics.tab": "Letra",
+  "spotify.lyrics.loading": "Buscando letra…",
+  "spotify.lyrics.noTrack": "Reproduce una canción para ver su letra.",
+  "spotify.lyrics.notFound": "No se encontró letra para esta canción.",
+  "spotify.lyrics.instrumental": "Canción instrumental",
+  "spotify.lyrics.instrumentalHint": "Sin letra vocal para mostrar.",
+  "spotify.lyrics.plainHint": "Letra sin sincronización",
+  "spotify.lyrics.retry": "Reintentar",
+  "spotify.lyrics.syncResume": "Seguir letra",
+  "spotify.lyrics.seekTooltip": "Ir a {time}",
+  "spotify.lyrics.aria": "Letra de la canción",
 };
