@@ -702,4 +702,16 @@ export const es: Record<MessageKey, string> = {
   // ---- Carril B ----
   "themes.desc.aurora": "Aurora reactiva a tus agentes, la música y las portadas",
   "themes.descLight.aurora": "Aurora clara reactiva a tus agentes, la música y las portadas",
+  // ---- Carril A ----
+  "spotify.lyrics.tab": "Letra",
+  "spotify.lyrics.loading": "Buscando letra…",
+  "spotify.lyrics.noTrack": "Reproduce una canción para ver su letra.",
+  "spotify.lyrics.notFound": "No se encontró letra para esta canción.",
+  "spotify.lyrics.instrumental": "Canción instrumental",
+  "spotify.lyrics.instrumentalHint": "Sin letra vocal para mostrar.",
+  "spotify.lyrics.plainHint": "Letra sin sincronización",
+  "spotify.lyrics.retry": "Reintentar",
+  "spotify.lyrics.syncResume": "Seguir letra",
+  "spotify.lyrics.seekTooltip": "Ir a {time}",
+  "spotify.lyrics.aria": "Letra de la canción",
 };

@@ -6,9 +6,11 @@
 //! no network. After [`IDLE_DISCONNECT`] without playing, the session is closed again.
 
 mod api;
+mod lyrics;
 mod web;
 
 pub use api::{Page, PlaylistItem, SearchResults, TrackItem};
+pub use lyrics::SpotifyLyrics;
 pub use web::app_client_id as saved_app_client_id;
 
 use librespot_connect::{
@@ -123,6 +125,8 @@ pub struct SpotifyService {
     rate_limited_until: Mutex<Option<Instant>>,
     /// App mode: device id of the Web Playback SDK player in the WebView.
     web_device: Mutex<Option<String>>,
+    /// In-memory LRCLIB cache (hits and confirmed misses).
+    lyrics_cache: Mutex<lyrics::LyricsCache>,
     app: OnceLock<AppHandle>,
 }
 
@@ -242,6 +246,7 @@ impl SpotifyService {
             http,
             rate_limited_until: Mutex::new(None),
             web_device: Mutex::new(None),
+            lyrics_cache: Mutex::new(lyrics::LyricsCache::default()),
             app: OnceLock::new(),
         })
     }

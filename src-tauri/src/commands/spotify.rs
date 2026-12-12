@@ -1,5 +1,5 @@
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::spotify::{Page, PlaylistItem, SearchResults, SpotifyState, TrackItem};
+use crate::spotify::{Page, PlaylistItem, SearchResults, SpotifyLyrics, SpotifyState, TrackItem};
 use crate::AppState;
 use tauri::State;
 
@@ -132,4 +132,29 @@ pub fn spotify_open_dashboard() -> VeloxResult<()> {
     result
         .map(|_| ())
         .map_err(|e| VeloxError::InvalidInput(format!("No se pudo abrir el navegador: {e}")))
+}
+
+/// Fetch synchronized or plain lyrics from LRCLIB (cached in memory).
+#[tauri::command]
+pub async fn spotify_lyrics(
+    state: State<'_, AppState>,
+    artist: String,
+    track: String,
+    album: String,
+    duration_ms: u64,
+) -> VeloxResult<SpotifyLyrics> {
+    state
+        .spotify
+        .lyrics(&artist, &track, &album, duration_ms)
+        .await
+        .map_err(err)
+}
+
+/// Download a Spotify CDN album cover as a data URL (fallback when a WebView canvas is CORS-tainted).
+#[tauri::command]
+pub async fn spotify_cover_data_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> VeloxResult<String> {
+    state.spotify.cover_data_url(&url).await.map_err(err)
 }

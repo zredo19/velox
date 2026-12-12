@@ -704,6 +704,18 @@ export const en = {
   // ---- Carril B ----
   "themes.desc.aurora": "Reactive aurora that follows agents, music & album art",
   "themes.descLight.aurora": "Daylight watercolor aurora reactive to agents & music",
+  // ---- Carril A ----
+  "spotify.lyrics.tab": "Lyrics",
+  "spotify.lyrics.loading": "Looking up lyrics…",
+  "spotify.lyrics.noTrack": "Play a song to see its lyrics.",
+  "spotify.lyrics.notFound": "No lyrics found for this track.",
+  "spotify.lyrics.instrumental": "Instrumental track",
+  "spotify.lyrics.instrumentalHint": "No vocals to display.",
+  "spotify.lyrics.plainHint": "Unsynced lyrics",
+  "spotify.lyrics.retry": "Retry",
+  "spotify.lyrics.syncResume": "Follow lyrics",
+  "spotify.lyrics.seekTooltip": "Jump to {time}",
+  "spotify.lyrics.aria": "Song lyrics",
 } as const;
 
 export type MessageKey = keyof typeof en;

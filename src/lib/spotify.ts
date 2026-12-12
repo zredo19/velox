@@ -64,6 +64,13 @@ export interface SpotifySearchResults {
   albums: SpotifyCollection[];
 }
 
+export interface SpotifyLyrics {
+  found: boolean;
+  instrumental: boolean;
+  syncedLyrics: string | null;
+  plainLyrics: string | null;
+}
+
 export type SpotifyListKind = "liked" | "playlist" | "album";
 export type SpotifyAction =
   | "toggle"
@@ -118,6 +125,14 @@ export const spotifyApi = {
   webToken: () => call<string>("spotify_web_token"),
   webDevice: (deviceId: string | null) => call<void>("spotify_web_device", { deviceId }),
   openDashboard: () => call<void>("spotify_open_dashboard"),
+  lyrics: (artist: string, track: string, album: string, durationMs: number) =>
+    call<SpotifyLyrics>("spotify_lyrics", {
+      artist,
+      track,
+      album,
+      durationMs: Math.max(0, Math.round(durationMs)),
+    }),
+  coverDataUrl: (url: string) => call<string>("spotify_cover_data_url", { url }),
   onState: (cb: (s: SpotifyState) => void): Promise<UnlistenFn> =>
     spotifyAvailable
       ? listen<SpotifyState>("spotify-state", (e) => cb(e.payload))
