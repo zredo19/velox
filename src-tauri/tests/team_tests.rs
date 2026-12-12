@@ -231,6 +231,7 @@ fn make_session(id: &str, title: &str, shared: bool, status: SessionStatus) -> S
         last_active_at: "2026-11-26T00:00:00Z".to_string(),
         exit_code: None,
         shared,
+        worktree: None,
     }
 }
 

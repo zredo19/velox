@@ -76,7 +76,13 @@ function Equalizer({ active, color }: { active: boolean; color?: string }) {
   );
 }
 
-function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: React.RefObject<HTMLButtonElement | null> }) {
+export function FlowPanel({
+  onClose,
+  anchorRef,
+}: {
+  onClose: () => void;
+  anchorRef: React.RefObject<HTMLButtonElement | null>;
+}) {
   const t = useT();
   const flow = useFlow();
   const ref = useRef<HTMLDivElement | null>(null);
@@ -356,7 +362,11 @@ function FlowPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: Rea
 }
 
 /** Title bar button: headphones, or a live equalizer and the focus countdown while playing. */
-export const FlowMusicButton = memo(function FlowMusicButton() {
+export const FlowMusicButton = memo(function FlowMusicButton({
+  activeOnly = false,
+}: {
+  activeOnly?: boolean;
+}) {
   const t = useT();
   const flow = useFlow();
   const sp = useSpotify();
@@ -365,6 +375,10 @@ export const FlowMusicButton = memo(function FlowMusicButton() {
   const spotifyOn = sp.playing && !flow.playing && !flow.loading;
   const active = flow.playing || flow.loading || spotifyOn;
   const focusRunning = flow.focusEndsAt !== null;
+
+  if (activeOnly && !active && !focusRunning && !open) {
+    return null;
+  }
 
   return (
     <>

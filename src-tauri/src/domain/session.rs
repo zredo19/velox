@@ -42,6 +42,21 @@ pub struct SessionRecord {
     /// Velox Online: teammates may see this session (read-only) and send it task requests.
     #[serde(default)]
     pub shared: bool,
+    // == Lane I ==
+    /// Git worktree Velox created for this session (None: plain folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeInfo>,
+}
+
+// == Lane I ==
+/// Git worktree metadata attached to a session created in an isolated branch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    pub repo_root: String,
+    pub path: String,
+    pub branch: String,
+    pub base_branch: String,
 }
 
 const MAX_PREVIOUS_AGENT_SESSION_IDS: usize = 20;

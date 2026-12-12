@@ -1,14 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useSessions } from "./hooks/useSessions";
+import { useSessionHierarchy } from "./hooks/useSessionHierarchy";
 import { useTelemetryStoreLifecycle } from "./hooks/useSystemTelemetry";
 import { useTeam } from "./hooks/useTeam";
+// == Lane I ==
+import { useSpawnRequests } from "./hooks/useSpawnRequests";
 import {
   findMatchingWorkspace,
   getFolderBasename,
-  getOrderedVisibleSessions,
   normalizeWorkspacePath,
 } from "./lib/workspaces";
+import { getOrderedVisibleSessionsWithHierarchy } from "./lib/sessionHierarchy";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { SplitView } from "./components/SplitView";
@@ -43,10 +46,14 @@ import { onFocusComplete, toggleFlowMusic, toggleFocus } from "./hooks/useFlow";
 import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
+import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
+import { openConnectorsPanel } from "./lib/connectors"; // == Lane K ==
+import type { SettingsSectionId } from "./components/SettingsModal"; // == Lane J ==
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
   AgentKind,
   LocalMessageEvent,
+  RemoveWorktreeMode,
   SessionRecord,
   UsageConfig,
   VeloxConfig,
@@ -85,6 +92,32 @@ const TaskInbox = lazy(() =>
     default: m.TaskInbox,
   })),
 );
+const SessionGraphView = lazy(() =>
+  import("./components/graph/SessionGraphView").then((m) => ({
+    default: m.SessionGraphView,
+  })),
+);
+const LeaderPicker = lazy(() =>
+  import("./components/team/LeaderPicker").then((m) => ({
+    default: m.LeaderPicker,
+  })),
+);
+// == Lane I ==
+const ChangesPanel = lazy(() =>
+  import("./components/changes/ChangesPanel").then((m) => ({
+    default: m.ChangesPanel,
+  })),
+);
+const CloseWorktreeDialog = lazy(() =>
+  import("./components/changes/CloseWorktreeDialog").then((m) => ({
+    default: m.CloseWorktreeDialog,
+  })),
+);
+const SpawnInbox = lazy(() =>
+  import("./components/changes/SpawnInbox").then((m) => ({
+    default: m.SpawnInbox,
+  })),
+);
 
 const DEFAULT_FONT_SIZE = 13;
 const RESTART_TOAST_MS = 7000;
@@ -112,6 +145,9 @@ export function App() {
     error,
     clearError,
     createSession,
+    // == Lane I ==
+    createWorktreeSession,
+    closeWorktreeSession,
     selectSession,
     focusSession,
     wakeSession,
@@ -136,10 +172,20 @@ export function App() {
   } | null>(null);
   const [mcpDrawerOpen, setMcpDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("general");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [themesOpen, setThemesOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
+  // == Lane I ==
+  const [changesOpen, setChangesOpen] = useState(false);
+  const [closingWorktreeSession, setClosingWorktreeSession] =
+    useState<SessionRecord | null>(null);
+  const [leaderPicker, setLeaderPicker] = useState<{
+    leaderId: string;
+    anchor: { x: number; y: number };
+  } | null>(null);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadThemePreference(),
   );
@@ -200,6 +246,25 @@ export function App() {
     respond,
     refresh: refreshTeam,
   } = useTeam({ onRemoteAutoMessage: handleRemoteAutoMessage });
+  // == Lane I ==
+  const { pendingSpawnRequests, respondSpawnRequest, respondSpawnRequestsBatch } =
+    useSpawnRequests();
+
+  const handleHierarchyError = useCallback(
+    (msg: string) => showToast(msg, 3500),
+    [showToast],
+  );
+  const { hierarchy, applyVassals, stopReporting } = useSessionHierarchy({
+    sessions,
+    onError: handleHierarchyError,
+  });
+  const openLeaderPicker = useCallback(
+    (leaderId: string, anchor: { x: number; y: number }) => {
+      setLeaderPicker({ leaderId, anchor });
+    },
+    [],
+  );
+  const closeLeaderPicker = useCallback(() => setLeaderPicker(null), []);
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
@@ -213,6 +278,12 @@ export function App() {
   // close again within a few seconds (e.g. Ctrl+W twice), or the toast's button.
   const guardedCloseSession = useCallback(
     (id: string) => {
+      // == Lane I == Ask Keep vs Delete when closing a session with a Velox worktree.
+      const target = sessionsLatestRef.current.find((s) => s.id === id);
+      if (target?.worktree) {
+        setClosingWorktreeSession(target);
+        return;
+      }
       const state = activityRef.current[id];
       const busy = state === "working" || state === "blocked";
       const armed = closeArmedRef.current;
@@ -404,8 +475,8 @@ export function App() {
   }, [colorMode, activeTheme.id]);
 
   const visibleSessions = useMemo(
-    () => getOrderedVisibleSessions(sessions, workspaces),
-    [sessions, workspaces],
+    () => getOrderedVisibleSessionsWithHierarchy(sessions, workspaces, hierarchy),
+    [sessions, workspaces, hierarchy],
   );
 
   const handleNothingToSplit = useCallback(
@@ -449,6 +520,7 @@ export function App() {
   const showBackground =
     !loading &&
     !selectedRemote &&
+    !graphOpen &&
     paneIds.some((id) => {
       const pane = sessions.find((s) => s.id === id);
       return pane !== undefined && pane.status !== "sleeping";
@@ -535,7 +607,14 @@ export function App() {
 
   const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
   const handleToggleMcpDrawer = useCallback(() => setMcpDrawerOpen((v) => !v), []);
-  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenSettings = useCallback(() => {
+    setSettingsSection("general");
+    setSettingsOpen(true);
+  }, []);
+  const handleOpenMobileSettings = useCallback(() => {
+    setSettingsSection("mobile");
+    setSettingsOpen(true);
+  }, []);
   const handleOpenPalette = useCallback(() => setPaletteOpen(true), []);
   const handleOpenShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const handleOpenThemes = useCallback(() => setThemesOpen(true), []);
@@ -545,6 +624,47 @@ export function App() {
   const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const handleCloseThemes = useCallback(() => setThemesOpen(false), []);
   const handleClearSelectedRemote = useCallback(() => setSelectedRemote(null), []);
+  // Opening the graph leaves any remote terminal; selecting a remote target closes the graph,
+  // so the remote is already null whenever the graph is open.
+  const handleToggleGraph = useCallback(() => {
+    setSelectedRemote(null);
+    setGraphOpen((v) => !v);
+  }, []);
+  const handleCloseGraph = useCallback(() => setGraphOpen(false), []);
+  // == Lane I ==
+  const handleToggleChanges = useCallback(() => setChangesOpen((v) => !v), []);
+  const handleCloseChanges = useCallback(() => setChangesOpen(false), []);
+  const handleCancelCloseWorktree = useCallback(() => setClosingWorktreeSession(null), []);
+  const handleConfirmCloseWorktree = useCallback(
+    async (
+      sessionId: string,
+      mode: RemoveWorktreeMode,
+      discardUncommitted: boolean,
+      deleteUnmergedBranch: boolean,
+    ) => {
+      const target = sessionsLatestRef.current.find((s) => s.id === sessionId);
+      const res = await closeWorktreeSession(
+        sessionId,
+        mode,
+        discardUncommitted,
+        deleteUnmergedBranch,
+      );
+      setClosingWorktreeSession(null);
+      if (mode === "delete" && res.removedWorktree) {
+        if (!res.deletedBranch && res.branchDeleteNote) {
+          showToast(t("worktree.close.keptBranchNote"), 4500);
+        } else if (target?.worktree) {
+          showToast(t("worktree.close.deletedToast", { branch: target.worktree.branch }), 3000);
+        }
+      }
+      return res;
+    },
+    [closeWorktreeSession, showToast, t],
+  );
+  const handleSelectRemoteTarget = useCallback((target: SelectedRemoteTarget | null) => {
+    if (target) setGraphOpen(false);
+    setSelectedRemote(target);
+  }, []);
 
   const handleSelectTheme = useCallback(
     (pref: ThemePreference) => {
@@ -584,12 +704,28 @@ export function App() {
   }, [showToast, t]);
 
   const handleLaunch = useCallback(
-    (presetId: string, cwd: string, title?: string) => {
+    (
+      presetId: string,
+      cwd: string,
+      title?: string,
+      worktree?: { repoRoot: string; branchName: string; baseBranch: string },
+    ) => {
       closeLauncher();
       setSelectedRemote(null);
-      void createSession(presetId, cwd, title);
+      setGraphOpen(false);
+      if (worktree) {
+        void createWorktreeSession(
+          presetId,
+          worktree.repoRoot,
+          worktree.branchName,
+          worktree.baseBranch,
+          title,
+        ).catch(() => {});
+      } else {
+        void createSession(presetId, cwd, title);
+      }
     },
-    [closeLauncher, createSession],
+    [closeLauncher, createSession, createWorktreeSession],
   );
 
   // A running agent keeps its original working directory; sleeping and waking it relaunches
@@ -658,6 +794,7 @@ export function App() {
   const handleDuplicateSession = useCallback(
     (session: SessionRecord) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       // createSession numbers the copy ("api #2", "api #3"…) instead of stacking "(2) (2)".
       void createSession(session.presetId, session.cwd, session.title);
       showToast(t("app.toast.duplicated", { title: session.title }));
@@ -682,6 +819,7 @@ export function App() {
   const handleQuickLaunch = useCallback(
     (presetId: string) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       void createSession(presetId, defaultCwd || undefined);
     },
     [createSession, defaultCwd],
@@ -773,6 +911,7 @@ export function App() {
   const handleSelectLocalSession = useCallback(
     (id: string) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       void selectSession(id);
     },
     [selectSession],
@@ -781,6 +920,7 @@ export function App() {
   const handleOpenInSplit = useCallback(
     (session: SessionRecord) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       openInSplit(session.id);
     },
     [openInSplit],
@@ -789,6 +929,7 @@ export function App() {
   const handleWakeLocalSession = useCallback(
     (id: string) => {
       setSelectedRemote(null);
+      setGraphOpen(false);
       void wakeSession(id);
     },
     [wakeSession],
@@ -879,6 +1020,7 @@ export function App() {
         const target = visibleSessions[(index + delta + count) % count];
         if (!target) return;
         setSelectedRemote(null);
+        setGraphOpen(false);
         void selectSession(target.id);
       };
       const run = (action: () => void) => {
@@ -894,8 +1036,11 @@ export function App() {
         else if (key === "t") run(() => setThemesOpen((v) => !v));
         else if (key === "l") run(handleToggleColorMode);
         else if (key === "f") run(toggleFlowMusic);
+        else if (key === "g") run(handleToggleGraph);
+        // == Lane I ==
+        else if (key === "d") run(handleToggleChanges);
         else if (key === "tab") run(() => cycleSession(-1));
-        else if (key === "s" && !selectedRemote) run(toggleSplit);
+        else if (key === "s" && !selectedRemote && !graphOpen) run(toggleSplit);
         else if (key === "h" && activeSessionId && !selectedRemote) run(handleSleepActive);
         return;
       }
@@ -917,6 +1062,7 @@ export function App() {
         if (target) {
           run(() => {
             setSelectedRemote(null);
+            setGraphOpen(false);
             void selectSession(target.id);
           });
         }
@@ -938,6 +1084,9 @@ export function App() {
     handleZoomOut,
     handleZoomReset,
     handleFindInTerminal,
+    handleToggleGraph,
+    handleToggleChanges,
+    graphOpen,
     toggleSplit,
   ]);
 
@@ -965,6 +1114,12 @@ export function App() {
         completedCount={completedCount}
         mcpDrawerOpen={mcpDrawerOpen}
         onToggleMcpDrawer={handleToggleMcpDrawer}
+        graphOpen={graphOpen}
+        onToggleGraph={handleToggleGraph}
+        changesOpen={changesOpen}
+        onToggleChanges={handleToggleChanges}
+        onOpenConnectors={openConnectorsPanel}
+        onOpenMobileSettings={handleOpenMobileSettings}
         onOpenSettings={handleOpenSettings}
         team={team}
         tasks={tasks}
@@ -1014,7 +1169,7 @@ export function App() {
             selectedRemote={selectedRemote}
             onSelectSession={handleSelectLocalSession}
             onDismissLocalMessage={dismissLocalMessage}
-            onSelectRemote={setSelectedRemote}
+            onSelectRemote={handleSelectRemoteTarget}
             onToggleShare={setShared}
             onWakeSession={handleWakeLocalSession}
             onSleepSession={sleepSession}
@@ -1034,6 +1189,9 @@ export function App() {
             onRenameWorkspace={handleRenameWorkspace}
             onLaunchAgentKind={handleLaunchAgentKind}
             onOpenSettings={handleOpenSettings}
+            hierarchy={hierarchy}
+            onOpenLeaderPicker={openLeaderPicker}
+            onStopReporting={stopReporting}
           />
         </div>
 
@@ -1046,7 +1204,7 @@ export function App() {
             </div>
           ) : (
             <>
-              {sessions.length === 0 && !selectedRemote && (
+              {sessions.length === 0 && !selectedRemote && !graphOpen && (
                 <EmptyState
                   presets={presets}
                   defaultCwd={defaultCwd}
@@ -1062,7 +1220,7 @@ export function App() {
                 visibleIds={paneIds}
                 splitShown={splitShown}
                 activeSessionId={activeSessionId}
-                hidden={selectedRemote !== null}
+                hidden={selectedRemote !== null || graphOpen}
                 fontFamily={fontFamily}
                 fontSize={fontSize}
                 animated={animated}
@@ -1076,6 +1234,23 @@ export function App() {
                 onDropSession={handleDropSessionInSplit}
                 onRatioChange={handleSplitRatioChange}
               />
+
+              {graphOpen && (
+                <Suspense fallback={null}>
+                  <SessionGraphView
+                    sessions={sessions}
+                    activeSessionId={activeSessionId}
+                    activity={activity}
+                    colorMode={colorMode}
+                    onOpenSession={handleSelectLocalSession}
+                    onWakeSession={wakeSession}
+                    onClose={handleCloseGraph}
+                    onToast={showToast}
+                    workspaces={workspaces}
+                    onOpenLeaderPicker={openLeaderPicker}
+                  />
+                </Suspense>
+              )}
 
               {selectedRemote &&
                 (remoteSessionMissing ? (
@@ -1117,6 +1292,22 @@ export function App() {
             </>
           )}
         </main>
+
+        {/* == Lane I == Right-hand Git Changes & review panel */}
+        {changesOpen && (
+          <Suspense fallback={null}>
+            <ChangesPanel
+              open={changesOpen}
+              session={selectedRemote ? null : activeSession}
+              sessionActivity={
+                !selectedRemote && activeSession ? (activity[activeSession.id] ?? null) : null
+              }
+              fontFamily={fontFamily}
+              onClose={handleCloseChanges}
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
       </div>
 
       {/* Subtle floating action toast */}
@@ -1154,6 +1345,9 @@ export function App() {
           />
         )}
 
+        {/* == Lane K == */}
+        <ConnectorsHost />
+
         {mcpDrawerOpen && (
           <McpDrawer
             open={mcpDrawerOpen}
@@ -1175,6 +1369,12 @@ export function App() {
             onTogglePeerFullControl={handleTogglePeerFullControl}
             onToggleCompletionSound={handleSetCompletionSound}
             onSave={handleSaveConfig}
+            // == Lane J ==
+            sceneIntensity={sceneIntensity}
+            onChangeSceneIntensity={handleChangeSceneIntensity}
+            onOpenMcpDrawer={handleToggleMcpDrawer}
+            onOpenUsage={handleOpenUsage}
+            initialSection={settingsSection}
           />
         )}
 
@@ -1210,6 +1410,10 @@ export function App() {
             onFindInTerminal={canFindInTerminal ? handleFindInTerminal : undefined}
             splitShown={splitShown}
             onToggleSplit={selectedRemote ? undefined : toggleSplit}
+            graphOpen={graphOpen}
+            onToggleGraph={handleToggleGraph}
+            changesOpen={changesOpen}
+            onToggleChanges={handleToggleChanges}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onZoomReset={handleZoomReset}
@@ -1247,11 +1451,44 @@ export function App() {
         {shortcutsOpen && (
           <ShortcutsModal open={shortcutsOpen} onClose={handleCloseShortcuts} />
         )}
+
+        {leaderPicker && (
+          <LeaderPicker
+            leaderId={leaderPicker.leaderId}
+            anchor={leaderPicker.anchor}
+            sessions={sessions}
+            workspaces={workspaces}
+            hierarchy={hierarchy}
+            onApply={applyVassals}
+            onClose={closeLeaderPicker}
+          />
+        )}
+
+        {/* == Lane I == */}
+        {closingWorktreeSession && (
+          <CloseWorktreeDialog
+            session={closingWorktreeSession}
+            onCancel={handleCancelCloseWorktree}
+            onConfirm={handleConfirmCloseWorktree}
+          />
+        )}
       </Suspense>
 
       {pendingIncoming.length > 0 && (
         <Suspense fallback={null}>
           <TaskInbox pendingIncoming={pendingIncoming} onRespond={respond} />
+        </Suspense>
+      )}
+
+      {/* == Lane I == */}
+      {pendingSpawnRequests.length > 0 && (
+        <Suspense fallback={null}>
+          <SpawnInbox
+            pendingRequests={pendingSpawnRequests}
+            offsetForTasks={pendingIncoming.length > 0}
+            onRespond={respondSpawnRequest}
+            onRespondBatch={respondSpawnRequestsBatch}
+          />
         </Suspense>
       )}
     </div>

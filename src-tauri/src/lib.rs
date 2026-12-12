@@ -1,12 +1,17 @@
 pub mod commands;
 pub mod domain;
 pub mod mcp;
+pub mod mobile; // Lane L
 pub mod pty;
 pub mod session;
 pub mod spotify;
 pub mod team;
 pub mod telemetry;
 pub mod usage;
+// == Lane I ==
+pub mod git;
+// == Lane K ==
+pub mod connectors;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -26,12 +31,15 @@ pub struct AppState {
     pub telemetry: Arc<TelemetryMonitor>,
     pub team: Arc<TeamHub>,
     pub usage: Arc<crate::usage::UsageService>,
+    // == Lane L ==
+    pub mobile: Arc<crate::mobile::service::MobileService>,
     pub spotify: Arc<crate::spotify::SpotifyService>,
 }
 
 impl AppState {
     pub fn new(config: VeloxConfig) -> Self {
         let team_config = config.team.clone();
+        let mobile_config = config.mobile.clone(); // Lane L
         let mcp = McpGatewayManager::new(
             PathBuf::from(&config.mcp_backends_path),
             config.mcp_gateway_port,
@@ -39,12 +47,19 @@ impl AppState {
         let sessions = Arc::new(SessionManager::new(config));
         let telemetry = Arc::new(TelemetryMonitor::new());
         let team = TeamHub::new(Arc::clone(&sessions), team_config);
+        // == Lane L ==
+        let mobile = crate::mobile::service::MobileService::new(
+            Arc::clone(&sessions) as Arc<dyn crate::team::hub::LocalSessions>,
+            mobile_config,
+            crate::mobile::devices::DeviceStore::open_default(),
+        );
         Self {
             sessions,
             mcp,
             telemetry,
             team,
             usage: Arc::new(crate::usage::UsageService::new()),
+            mobile,
             spotify: crate::spotify::SpotifyService::new(),
         }
     }
@@ -142,8 +157,41 @@ pub fn run() {
             commands::team::send_team_task,
             commands::team::list_team_tasks,
             commands::team::respond_team_task,
+            commands::graph::get_session_graph,
+            commands::graph::set_session_leader,
+            commands::graph::reset_session_leader,
+            commands::graph::clear_session_graph_history,
             commands::usage::get_usage,
             commands::usage::test_usage_command,
+            // == Lane L ==
+            commands::mobile::get_mobile_status,
+            commands::mobile::start_mobile_pairing,
+            commands::mobile::revoke_mobile_device,
+            // == Lane I ==
+            commands::git::git_repo_info,
+            commands::git::create_worktree_session,
+            commands::git::git_changes,
+            commands::git::git_file_diff,
+            commands::git::git_commit,
+            commands::git::git_worktree_removal_preview,
+            commands::git::remove_session_worktree,
+            commands::git::send_review_to_session,
+            commands::git::git_merge_into_base,
+            commands::git::git_pr_info,
+            commands::git::git_create_pr,
+            commands::git::list_spawn_requests,
+            commands::git::respond_spawn_request,
+            commands::git::respond_spawn_requests_batch,
+            // == Lane K ==
+            commands::connectors::list_connectors,
+            commands::connectors::enable_connector,
+            commands::connectors::disable_connector,
+            commands::connectors::test_connector,
+            commands::connectors::open_connector_link,
+            commands::connectors::add_custom_connector,
+            commands::connectors::remove_custom_connector,
+            commands::connectors::list_import_candidates,
+            commands::connectors::import_claude_mcp,
             commands::spotify::spotify_state,
             commands::spotify::spotify_login,
             commands::spotify::spotify_cancel_login,
@@ -166,7 +214,11 @@ pub fn run() {
             let handle = app.handle().clone();
             let setup_state = state.clone();
 
-            let tap: Arc<dyn SessionTap> = setup_state.team.clone();
+            // Lane L: PTY output feeds both the team mirrors and the phone mirrors.
+            let tap: Arc<dyn SessionTap> = Arc::new(mobile::mirror::FanoutTap(vec![
+                setup_state.team.clone(),
+                setup_state.mobile.mirror(),
+            ]));
             setup_state.sessions.set_tap(tap);
             setup_state.sessions.set_app_handle(handle.clone());
             // Sessions awake at the last close come back awake; sleeping ones stay asleep.
@@ -175,6 +227,21 @@ pub fn run() {
                 sessions_to_restore.wake_restored_sessions();
             });
             setup_state.team.start(handle.clone());
+            // == Lane L ==
+            {
+                let emit_handle = handle.clone();
+                setup_state.mobile.start(
+                    Arc::new(mobile::backend::TauriBackend::new(
+                        Arc::clone(&setup_state.sessions),
+                        Arc::clone(&setup_state.team),
+                        handle.clone(),
+                    )),
+                    Arc::new(mobile::server::TauriAssets::new(handle.clone())),
+                    Some(Arc::new(move |status: &mobile::service::MobileStatus| {
+                        let _ = emit_handle.emit(mobile::service::EVT_MOBILE_UPDATED, status);
+                    })),
+                );
+            }
             setup_state.spotify.set_app_handle(handle.clone());
 
             let bootstrap_port = if mcp_enabled { mcp_port } else { 0 };
@@ -287,6 +354,7 @@ pub fn run() {
             state_for_exit.sessions.shutdown();
             tauri::async_runtime::block_on(async {
                 state_for_exit.team.shutdown().await;
+                state_for_exit.mobile.shutdown().await; // Lane L
                 state_for_exit.mcp.shutdown().await;
             });
         }

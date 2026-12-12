@@ -17,7 +17,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = "0.4"
 dirs = "6"
@@ -41,11 +41,17 @@ tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
+tokio-tungstenite = "0.29.0"
 toml = "0.8"
+# == Lane K == (connectors: edit Codex config.toml keeping comments)
+toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 vt100 = "0.17.0"
+# == Lane L ==
+getrandom = "0.3"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -58,6 +64,7 @@ windows = { version = "0.62", features = [
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Credentials", # == Lane K == connector secrets
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
