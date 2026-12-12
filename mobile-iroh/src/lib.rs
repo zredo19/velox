@@ -1,24 +1,16 @@
-//! Browser-side iroh client compiled to WebAssembly for Velox Mobile.
+//! Browser-side iroh QUIC client compiled to WebAssembly for Velox Mobile.
 //!
-//! Milestone 1 feasibility stub: binds a minimal iroh `Endpoint` using n0 relays.
+//! Exposes [`VeloxIrohClient`] and [`VeloxIrohStream`] on `wasm32` targets while keeping
+//! framing and identity helpers reusable and natively testable on the host.
+
+pub mod framing;
+pub mod identity;
 
 #[cfg(target_arch = "wasm32")]
-use iroh::{endpoint::presets, Endpoint};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::prelude::*;
+mod wasm;
 
-/// Mobile remote protocol ALPN shared with the desktop backend.
+#[cfg(target_arch = "wasm32")]
+pub use wasm::{VeloxIrohClient, VeloxIrohStream};
+
+/// Mobile remote protocol ALPN shared with the Velox desktop backend (`src-tauri/src/mobile/protocol.rs`).
 pub const MOBILE_ALPN: &[u8] = b"velox/mobile/1";
-
-/// Feasibility probe: creates an iroh endpoint and returns its EndpointId string.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen]
-pub async fn probe_endpoint_id() -> Result<String, JsValue> {
-    let endpoint = Endpoint::builder(presets::N0)
-        .bind()
-        .await
-        .map_err(|err| JsValue::from_str(&format!("failed to bind iroh endpoint: {err}")))?;
-    let id = endpoint.id().to_string();
-    endpoint.close().await;
-    Ok(id)
-}

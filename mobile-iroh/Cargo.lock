@@ -2972,7 +2972,10 @@ dependencies = [
  "getrandom 0.4.4",
  "iroh",
  "js-sys",
+ "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]
