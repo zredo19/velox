@@ -2,6 +2,10 @@
 //! fake sessions/backend (no Tauri).
 
 use super::*;
+use crate::mobile::protocol::MAX_PROMPT_BYTES;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use std::time::Instant;
 use crate::domain::config::MobileConfig;
 use crate::domain::error::VeloxResult;
 use crate::domain::session::{SessionRecord, SessionStatus};
@@ -211,7 +215,7 @@ async fn start() -> Harness {
 
 async fn pair(h: &Harness) -> String {
     let info = h.svc.start_pairing().unwrap();
-    assert!(info.url.ends_with(&format!("/mobile#pair={}", info.code)));
+    assert!(info.url.contains(&format!("/mobile#pair={}", info.code)));
     assert!(info.qr_svg.contains("<svg"));
     let resp = reqwest::Client::new()
         .post(format!("{}{PAIR_PATH}", h.base))
@@ -556,52 +560,4 @@ async fn refuses_unspecified_bind_and_disabled_config() {
     svc.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn tailscale_serve_mode_publishes_https_and_turns_off() {
-    use crate::mobile::serve::tests::FakeCli;
-    let fake = Arc::new(Fake::default());
-    let cli = Arc::new(FakeCli::default());
-    let svc = MobileService::new(
-        Arc::clone(&fake) as Arc<dyn LocalSessions>,
-        MobileConfig {
-            enabled: true,
-            port: 0,
-            // Ignored in Serve mode: it always listens on 127.0.0.1.
-            bind_host: "100.64.0.9".into(),
-            tailscale_serve: true,
-            serve_https_port: 8443,
-            ..MobileConfig::default()
-        },
-        DeviceStore::in_memory(),
-    );
-    svc.set_tailscale_cli(cli.clone());
-    svc.start(Arc::new(FakeBackend(fake)), Arc::new(FakeAssets), None);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !svc.status().running {
-        assert!(Instant::now() < deadline, "serve mode did not come up");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let status = svc.status();
-    assert!(svc.listen_addr().unwrap().ip().is_loopback());
-    assert_eq!(
-        status.url.as_deref(),
-        Some("https://pc-dip.tail1234.ts.net:8443/mobile")
-    );
-    let pairing = svc.start_pairing().unwrap();
-    assert!(pairing
-        .url
-        .starts_with("https://pc-dip.tail1234.ts.net:8443/mobile#pair="));
-    let local_port = svc.listen_addr().unwrap().port();
-    assert_eq!(
-        cli.calls.lock().unwrap().last().unwrap(),
-        &crate::mobile::serve::serve_on_args(8443, local_port)
-    );
-
-    svc.apply_config(MobileConfig::default()).await;
-    assert_eq!(
-        cli.calls.lock().unwrap().last().unwrap(),
-        &crate::mobile::serve::serve_off_args(8443)
-    );
-    assert!(!svc.status().running);
-    svc.shutdown().await;
-}
+mod remote;

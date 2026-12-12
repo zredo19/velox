@@ -22,6 +22,8 @@ pub const PAIRING_CODE_LEN: usize = 8;
 pub const PAIRING_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 pub const PAIR_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 pub const PAIR_RATE_LIMIT_MAX: usize = 5;
+/// Wrong codes tolerated per pairing code (from any source) before the code is invalidated.
+pub const PAIR_MAX_FAILURES_PER_CODE: usize = 10;
 const MAX_DEVICE_NAME_CHARS: usize = 64;
 const MAX_DEVICES: usize = 32;
 
@@ -37,6 +39,43 @@ pub struct DeviceRecord {
     pub last_seen_at: String,
     /// Lowercase hex SHA-256 of the device token.
     pub token_hash: String,
+    /// iroh EndpointId of the phone when it paired remotely (None for LAN pairings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_id: Option<String>,
+}
+
+/// Why a pairing attempt failed (finer than [PairError]; sent to iroh phones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairFailure {
+    BadCode,
+    Expired,
+    NoPairing,
+    RateLimited,
+}
+
+impl PairFailure {
+    /// Wire code of pairError.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::BadCode => "badCode",
+            Self::Expired => "expired",
+            Self::NoPairing => "noPairing",
+            Self::RateLimited => "rateLimited",
+        }
+    }
+}
+
+/// Who is knocking: the rate limiter keys on the source IP (WebSocket) or the remote EndpointId.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PairKey {
+    Ip(IpAddr),
+    Endpoint(String),
+}
+
+impl From<IpAddr> for PairKey {
+    fn from(ip: IpAddr) -> Self {
+        Self::Ip(ip)
+    }
 }
 
 /// A paired phone as the desktop settings see it (never the hash).
@@ -187,6 +226,15 @@ impl DeviceStore {
 
     /// Registers a new phone and returns `(device_id, token)`. The token is not stored.
     pub fn add(&self, name: &str) -> std::io::Result<(String, String)> {
+        self.add_with_endpoint(name, None)
+    }
+
+    /// Like [Self::add], remembering the phone's iroh EndpointId.
+    pub fn add_with_endpoint(
+        &self,
+        name: &str,
+        endpoint_id: Option<String>,
+    ) -> std::io::Result<(String, String)> {
         let token = generate_token();
         let now = Utc::now().to_rfc3339();
         let record = DeviceRecord {
@@ -195,6 +243,7 @@ impl DeviceStore {
             created_at: now.clone(),
             last_seen_at: now,
             token_hash: hash_token(&token),
+            endpoint_id,
         };
         let id = record.id.clone();
         let snapshot = {
@@ -222,6 +271,14 @@ impl DeviceStore {
             }
         }
         found
+    }
+
+    /// The iroh EndpointId stored for device_id, if it paired remotely.
+    pub fn endpoint_id_of(&self, device_id: &str) -> Option<String> {
+        self.lock()
+            .iter()
+            .find(|d| d.id == device_id)
+            .and_then(|d| d.endpoint_id.clone())
     }
 
     pub fn exists(&self, device_id: &str) -> bool {
@@ -308,13 +365,16 @@ pub enum PairError {
 struct ActiveCode {
     code: String,
     expires_at: Instant,
+    failures: usize,
 }
 
 /// The single active one-time pairing code and the per-IP attempt limiter.
 #[derive(Default)]
 pub struct Pairing {
     active: Mutex<Option<ActiveCode>>,
-    attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    /// The last code was burned by too many wrong attempts (until a new one starts).
+    exhausted: std::sync::atomic::AtomicBool,
+    attempts: Mutex<HashMap<PairKey, VecDeque<Instant>>>,
 }
 
 impl Pairing {
@@ -329,7 +389,14 @@ impl Pairing {
         *self.active.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveCode {
             code,
             expires_at: now + PAIRING_CODE_TTL,
+            failures: 0,
         });
+        self.exhausted.store(false, Ordering::SeqCst);
+    }
+
+    /// True when the active code was invalidated by too many wrong attempts.
+    pub fn is_exhausted(&self) -> bool {
+        self.exhausted.load(Ordering::SeqCst)
     }
 
     /// When the active code expires, if one is pending.
@@ -343,11 +410,26 @@ impl Pairing {
     }
 
     pub fn cancel(&self) {
+        self.exhausted.store(false, Ordering::SeqCst);
         *self.active.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Consumes the active code if `presented` matches. Every call counts toward the IP limit.
     pub fn redeem(&self, presented: &str, ip: IpAddr, now: Instant) -> Result<(), PairError> {
+        self.redeem_detailed(presented, ip, now).map_err(|f| match f {
+            PairFailure::RateLimited => PairError::RateLimited,
+            _ => PairError::Invalid,
+        })
+    }
+
+    /// Like [Self::redeem] but says why it failed.
+    pub fn redeem_detailed(
+        &self,
+        presented: &str,
+        key: impl Into<PairKey>,
+        now: Instant,
+    ) -> Result<(), PairFailure> {
+        let key = key.into();
         {
             let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
             attempts.retain(|_, q| {
@@ -359,24 +441,34 @@ impl Pairing {
                 }
                 !q.is_empty()
             });
-            let q = attempts.entry(ip).or_default();
+            let q = attempts.entry(key).or_default();
             if q.len() >= PAIR_RATE_LIMIT_MAX {
-                return Err(PairError::RateLimited);
+                return Err(PairFailure::RateLimited);
             }
             q.push_back(now);
         }
 
         let presented = normalize_code(presented);
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(current) = active.as_ref() else {
-            return Err(PairError::Invalid);
+        let Some(current) = active.as_mut() else {
+            return Err(if self.is_exhausted() {
+                PairFailure::Expired
+            } else {
+                PairFailure::NoPairing
+            });
         };
         if now >= current.expires_at {
             *active = None;
-            return Err(PairError::Invalid);
+            return Err(PairFailure::Expired);
         }
         if !constant_time_eq(presented.as_bytes(), current.code.as_bytes()) {
-            return Err(PairError::Invalid);
+            // Fresh keys are free over iroh, so the per-source limit is not enough: cap the total.
+            current.failures += 1;
+            if current.failures >= PAIR_MAX_FAILURES_PER_CODE {
+                *active = None;
+                self.exhausted.store(true, Ordering::SeqCst);
+            }
+            return Err(PairFailure::BadCode);
         }
         *active = None;
         Ok(())
@@ -506,4 +598,25 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"ab"));
     }
-}
+
+    #[test]
+    fn too_many_wrong_codes_invalidate_the_code_across_sources() {
+        let p = Pairing::default();
+        let now = Instant::now();
+        p.start_with_code("K7Q2M9XR".into(), now);
+        for i in 0..PAIR_MAX_FAILURES_PER_CODE {
+            // Distinct sources: the per-source limiter never triggers.
+            let key = PairKey::Endpoint(format!("ep{i}"));
+            assert_eq!(p.redeem_detailed("WRONGWRO", key, now), Err(PairFailure::BadCode));
+        }
+        assert!(p.is_exhausted());
+        // Even the right code is refused now, as "expired".
+        assert_eq!(p.redeem("K7Q2M9XR", ip(9), now), Err(PairError::Invalid));
+        assert_eq!(
+            p.redeem_detailed("K7Q2M9XR", ip(10), now),
+            Err(PairFailure::Expired)
+        );
+        p.start_with_code("K7Q2M9XR".into(), now);
+        assert!(!p.is_exhausted());
+        assert_eq!(p.redeem("K7Q2M9XR", ip(11), now), Ok(()));
+    }}
