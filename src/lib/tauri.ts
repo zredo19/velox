@@ -204,7 +204,16 @@ function createDevMockApi() {
       relayUrl: "",
       peers: [],
     },
-    mobile: { enabled: false, port: 43140, bindHost: "", machineName: "", tailscaleServe: false, serveHttpsPort: 8443 }, // Lane L
+    // TODO(integration): drop the cast once Lane N updates MobileConfig in src/types/ipc.ts.
+    mobile: {
+      enabled: false,
+      port: 43140,
+      bindHost: "",
+      machineName: "",
+      remote: true,
+      webAppUrl: "",
+      relayUrl: "",
+    } as unknown as VeloxConfig["mobile"], // Lane P
     // == Lane I ==
     git: {
       worktreeRoot: "",

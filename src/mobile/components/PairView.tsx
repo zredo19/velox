@@ -1,20 +1,34 @@
-import { memo, useCallback, useState } from "react";
-import { AlertCircle, Globe, KeyRound, Smartphone } from "lucide-react";
+import { memo, useCallback, useEffect, useState } from "react";
+import { AlertCircle, Globe, KeyRound, Link2, Smartphone } from "lucide-react";
 import { VeloxLogo } from "../../components/icons/AgentIcons.tsx";
 import { PairError } from "../connection.ts";
 import { getMobileLocale, toggleMobileLocale, useMobileT } from "../i18n.ts";
-import { defaultDeviceName, normalizePairCode } from "../protocol.ts";
+import { defaultDeviceName, normalizePairCode, parsePairParams } from "../protocol.ts";
+
+export interface RemotePairTarget {
+  pcEndpointId: string;
+  relayUrl: string | null;
+  machineName: string | null;
+}
 
 export interface PairViewProps {
   autoPairing: boolean;
   authExpired: boolean;
+  hosted?: boolean;
+  remoteTarget?: RemotePairTarget | null;
   initialError?: string | null;
-  onPair: (code: string, deviceName: string) => Promise<void>;
+  onPair: (
+    code: string,
+    deviceName: string,
+    overrideTarget?: RemotePairTarget | null,
+  ) => Promise<void>;
 }
 
 export const PairView = memo(function PairView({
   autoPairing,
   authExpired,
+  hosted = false,
+  remoteTarget = null,
   initialError = null,
   onPair,
 }: PairViewProps) {
@@ -22,8 +36,31 @@ export const PairView = memo(function PairView({
   const locale = getMobileLocale();
   const [code, setCode] = useState("");
   const [deviceName, setDeviceName] = useState(() => defaultDeviceName());
+  const [pastedTarget, setPastedTarget] = useState<RemotePairTarget | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
+
+  useEffect(() => {
+    setError(initialError);
+  }, [initialError]);
+
+  const effectiveTarget = pastedTarget ?? remoteTarget;
+
+  const tryApplyLink = useCallback((raw: string): boolean => {
+    if (!raw.includes("#") && !raw.includes("pair=")) return false;
+    const parsed = parsePairParams(raw);
+    if (!parsed) return false;
+    setCode(parsed.code);
+    if (parsed.pcEndpointId) {
+      setPastedTarget({
+        pcEndpointId: parsed.pcEndpointId,
+        relayUrl: parsed.relayUrl,
+        machineName: parsed.machineName,
+      });
+    }
+    setError(null);
+    return true;
+  }, []);
 
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -34,10 +71,14 @@ export const PairView = memo(function PairView({
         setError(t("pair.errEmpty"));
         return;
       }
+      if (hosted && !effectiveTarget?.pcEndpointId) {
+        setError(t("pair.errNoPcId"));
+        return;
+      }
       setSubmitting(true);
       setError(null);
       try {
-        await onPair(cleaned, deviceName.trim() || defaultDeviceName());
+        await onPair(cleaned, deviceName.trim() || defaultDeviceName(), effectiveTarget);
       } catch (err) {
         if (err instanceof PairError && err.kind === "rateLimited") {
           setError(t("pair.errRateLimited"));
@@ -50,7 +91,7 @@ export const PairView = memo(function PairView({
         setSubmitting(false);
       }
     },
-    [code, deviceName, onPair, submitting, t],
+    [code, deviceName, effectiveTarget, hosted, onPair, submitting, t],
   );
 
   if (autoPairing) {
@@ -142,14 +183,36 @@ export const PairView = memo(function PairView({
                 spellCheck={false}
                 maxLength={12}
                 value={code}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData("text");
+                  if (tryApplyLink(pasted)) {
+                    e.preventDefault();
+                  }
+                }}
                 onChange={(e) => {
-                  setCode(e.target.value.toUpperCase());
-                  if (error) setError(null);
+                  if (!tryApplyLink(e.target.value)) {
+                    setCode(e.target.value.toUpperCase());
+                    if (error) setError(null);
+                  }
                 }}
                 placeholder={t("pair.codePlaceholder")}
                 className="w-full h-[52px] pl-11 pr-4 rounded-2xl bg-[var(--velox-surface)] border border-[var(--velox-border-strong)] font-mono text-[20px] tracking-[0.18em] uppercase text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]"
               />
             </div>
+            {effectiveTarget?.pcEndpointId ? (
+              <div className="mt-1.5 flex items-center gap-1.5 text-[13px] text-[var(--velox-success-text)]">
+                <Link2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {effectiveTarget.machineName
+                    ? t("pair.linkDetected", { machine: effectiveTarget.machineName })
+                    : t("pair.linkDetectedGeneric")}
+                </span>
+              </div>
+            ) : hosted ? (
+              <p className="mt-1.5 text-[13px] text-[var(--velox-ink-soft)]">
+                {t("pair.remoteNeedsLink")}
+              </p>
+            ) : null}
           </div>
 
           <div>

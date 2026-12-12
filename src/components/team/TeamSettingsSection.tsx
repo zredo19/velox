@@ -352,8 +352,7 @@ export function TeamSettingsSection({
         </div>
 
         <p className="text-[11px] text-[var(--velox-ink-soft)] leading-relaxed">
-          Share your invite with a teammate and add theirs below. Encrypted peer-to-peer — no
-          Tailscale or server required.
+          {t("team.identity.hint")}
         </p>
 
         {copyError && (
@@ -530,7 +529,7 @@ export function TeamSettingsSection({
 
                   {missingId && peer.name.trim().length > 0 && (
                     <div className="text-[11px] text-[var(--velox-warning-text)] pl-0.5">
-                      Paste teammate&apos;s Velox ID to reconnect without Tailscale.
+                      {t("team.peer.missingId")}
                     </div>
                   )}
 

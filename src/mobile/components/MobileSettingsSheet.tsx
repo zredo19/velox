@@ -76,9 +76,14 @@ export const MobileSettingsSheet = memo(function MobileSettingsSheet({
                 <div className="text-[16px] font-semibold text-[var(--velox-ink)] truncate">
                   {conn.machineName || "Velox"}
                 </div>
+                <div className="text-[12.5px] text-[var(--velox-ink-secondary)]">
+                  {conn.transport === "remote"
+                    ? t("conn.transportRemote")
+                    : t("conn.transportLocal")}
+                </div>
               </div>
             </div>
-            <ConnectionBadge state={conn.state} />
+            <ConnectionBadge state={conn.state} transport={conn.transport} />
           </div>
 
           {/* Language selector */}

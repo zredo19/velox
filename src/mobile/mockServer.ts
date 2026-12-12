@@ -582,7 +582,7 @@ export function createMockSocketFactory(): SocketFactory {
       }
     };
 
-    // Simulate fast Tailscale handshake (~80ms).
+    // Simulate fast connection handshake (~80ms).
     setTimeout(() => {
       if (closed) return;
       (sock as { readyState: number }).readyState = 1;

@@ -423,7 +423,7 @@ export function CommandPalette({
         section: "views",
         label: t("palette.action.pairPhone"),
         subtitle: t("palette.action.pairPhone.sub"),
-        keywords: "phone mobile movil telefono celular qr tailscale pair emparejar",
+        keywords: "phone mobile movil telefono celular qr remote remoto pair emparejar",
         icon: <Smartphone className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: () => {
           requestMobilePairing();

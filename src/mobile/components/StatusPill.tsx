@@ -1,6 +1,6 @@
 import { memo } from "react";
-import { Wifi, WifiOff, RefreshCw } from "lucide-react";
-import type { ConnectionState } from "../connection.ts";
+import { Globe, Wifi, WifiOff, RefreshCw } from "lucide-react";
+import type { ConnectionState, TransportKind } from "../connection.ts";
 import { useMobileT, type MobileMessageKey } from "../i18n.ts";
 import type { SessionStatus } from "../protocol.ts";
 
@@ -84,38 +84,62 @@ export const SessionStatusBadge = memo(function SessionStatusBadge({
 
 export const ConnectionBadge = memo(function ConnectionBadge({
   state,
+  transport,
   onTapRetry,
 }: {
   state: ConnectionState;
+  transport?: TransportKind;
   onTapRetry?: () => void;
 }) {
   const t = useMobileT();
 
   const config = (() => {
     switch (state) {
-      case "connected":
+      case "connected": {
+        const label =
+          transport === "remote"
+            ? t("conn.connectedRemote")
+            : transport === "local"
+              ? t("conn.connectedLocal")
+              : t("conn.connected");
         return {
-          label: t("conn.connected"),
+          label,
           cls: "text-[var(--velox-success-text)] bg-emerald-500/12 border-emerald-500/25",
           dot: "bg-[var(--velox-success-text)]",
-          icon: <Wifi className="w-3.5 h-3.5 shrink-0" />,
+          icon:
+            transport === "remote" ? (
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Wifi className="w-3.5 h-3.5 shrink-0" />
+            ),
           canRetry: false,
         };
+      }
       case "connecting":
       case "authenticating":
-      case "reconnecting":
+      case "reconnecting": {
+        const label =
+          state === "authenticating"
+            ? t("conn.authenticating")
+            : state === "connecting"
+              ? transport === "remote"
+                ? t("conn.connectingRemote")
+                : transport === "local"
+                  ? t("conn.connectingLocal")
+                  : t("conn.connecting")
+              : transport === "remote"
+                ? t("conn.reconnectingRemote")
+                : transport === "local"
+                  ? t("conn.reconnectingLocal")
+                  : t("conn.reconnecting");
         return {
-          label:
-            state === "authenticating"
-              ? t("conn.authenticating")
-              : state === "connecting"
-                ? t("conn.connecting")
-                : t("conn.reconnecting"),
+          label,
           cls: "text-[var(--velox-warning-text)] bg-amber-500/15 border-amber-500/30",
           dot: "bg-[var(--velox-warning-text)]",
           icon: <RefreshCw className="w-3.5 h-3.5 shrink-0" />,
           canRetry: true,
         };
+      }
       case "authFailed":
         return {
           label: t("conn.authFailed"),

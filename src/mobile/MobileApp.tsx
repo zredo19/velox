@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AttentionBanner } from "./components/AttentionBanner.tsx";
 import { MobileSettingsSheet } from "./components/MobileSettingsSheet.tsx";
 import { NewSessionSheet } from "./components/NewSessionSheet.tsx";
-import { PairView } from "./components/PairView.tsx";
+import { PairView, type RemotePairTarget } from "./components/PairView.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
 import {
   MobileConnection,
@@ -13,12 +13,20 @@ import {
   saveStoredAuth,
   type ConnectionSnapshot,
   type StoredAuth,
+  type TransportKind,
 } from "./connection.ts";
 import type { AttentionRecord } from "./helpers.ts";
 import { mt, useMobileT } from "./i18n.ts";
 import {
+  chooseConnectionTransports,
+  choosePairTransport,
+  createIrohSocketFactory,
+  isHostedMobileBuild,
+  pairOverIroh,
+} from "./irohTransport.ts";
+import {
   defaultDeviceName,
-  parsePairHash,
+  parsePairParams,
   type MobilePreset,
   type MobileSession,
   type MobileWorkspace,
@@ -36,21 +44,39 @@ function canUseSystemNotifications(): boolean {
 
 export function MobileApp() {
   const t = useMobileT();
+  const hosted = isHostedMobileBuild();
 
   const urlFlags = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
+    const transportParam = params.get("transport");
     return {
       isMock: params.get("mock") === "1",
       mockUnpaired: params.get("unpaired") === "1",
+      mockTransport:
+        transportParam === "remote" || (hosted && transportParam !== "local")
+          ? ("remote" as TransportKind)
+          : ("local" as TransportKind),
       initialSession: params.get("session"),
       initialNewSheet: params.get("new") === "1",
       initialSettings: params.get("settings") === "1",
-      hashPairCode: parsePairHash(window.location.hash),
+      hashPair: parsePairParams(window.location.hash),
     };
-  }, []);
+  }, [hosted]);
+
+  const [pendingRemoteTarget, setPendingRemoteTarget] = useState<RemotePairTarget | null>(() => {
+    const hp = urlFlags.hashPair;
+    if (hp?.pcEndpointId) {
+      return {
+        pcEndpointId: hp.pcEndpointId,
+        relayUrl: hp.relayUrl,
+        machineName: hp.machineName,
+      };
+    }
+    return null;
+  });
 
   const [auth, setAuth] = useState<StoredAuth | null>(() => {
-    if (urlFlags.hashPairCode) return null;
+    if (urlFlags.hashPair) return null;
     if (urlFlags.isMock) {
       return urlFlags.mockUnpaired
         ? null
@@ -62,13 +88,14 @@ export function MobileApp() {
     return loadStoredAuth();
   });
 
-  const [autoPairing, setAutoPairing] = useState<boolean>(!!urlFlags.hashPairCode);
+  const [autoPairing, setAutoPairing] = useState<boolean>(!!urlFlags.hashPair);
   const [pairError, setPairError] = useState<string | null>(null);
   const [authExpired, setAuthExpired] = useState(false);
 
   const connRef = useRef<MobileConnection | null>(null);
   const [connSnap, setConnSnap] = useState<ConnectionSnapshot>({
     state: "disconnected",
+    transport: hosted ? "remote" : "local",
     machineName: auth?.machineName ?? "Velox",
     lastError: null,
     protocol: null,
@@ -92,15 +119,61 @@ export function MobileApp() {
 
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const pendingRemoteTargetRef = useRef<RemotePairTarget | null>(pendingRemoteTarget);
+  pendingRemoteTargetRef.current = pendingRemoteTarget;
+  const autoPairStartedRef = useRef(false);
   const pushedHistoryRef = useRef(false);
   const bannerTimerRef = useRef<number | null>(null);
 
   const executePair = useCallback(
-    async (code: string, deviceName: string) => {
-      const res = urlFlags.isMock
-        ? await import("./mockServer.ts").then((m) => m.mockPairWithServer(code))
-        : await pairWithServer(code, deviceName);
-      const nextAuth: StoredAuth = { token: res.token, machineName: res.machineName };
+    async (code: string, deviceName: string, overrideTarget?: RemotePairTarget | null) => {
+      const target = overrideTarget ?? pendingRemoteTargetRef.current;
+      if (target?.pcEndpointId) {
+        setPendingRemoteTarget(target);
+      }
+
+      let res;
+      if (urlFlags.isMock) {
+        res = await import("./mockServer.ts").then((m) => m.mockPairWithServer(code));
+      } else {
+        const pairTransport = choosePairTransport({
+          hosted,
+          pcEndpointId: target?.pcEndpointId,
+        });
+        if (pairTransport === "remote") {
+          if (!target?.pcEndpointId) {
+            throw new PairError("invalid", "Missing PC EndpointId for remote pairing");
+          }
+          res = await pairOverIroh({
+            code,
+            deviceName,
+            pcEndpointId: target.pcEndpointId,
+            relayUrl: target.relayUrl,
+          });
+        } else {
+          try {
+            res = await pairWithServer(code, deviceName);
+          } catch (err) {
+            if (err instanceof PairError && err.kind === "network" && target?.pcEndpointId) {
+              res = await pairOverIroh({
+                code,
+                deviceName,
+                pcEndpointId: target.pcEndpointId,
+                relayUrl: target.relayUrl,
+              });
+            } else {
+              throw err;
+            }
+          }
+        }
+      }
+
+      const nextAuth: StoredAuth = {
+        token: res.token,
+        machineName: res.machineName || target?.machineName || "Velox",
+        ...(target?.pcEndpointId ? { pcEndpointId: target.pcEndpointId } : {}),
+        ...(target?.relayUrl ? { relayUrl: target.relayUrl } : {}),
+      };
       if (!urlFlags.isMock) {
         saveStoredAuth(nextAuth);
       }
@@ -108,21 +181,29 @@ export function MobileApp() {
       setPairError(null);
       setAuth(nextAuth);
     },
-    [urlFlags.isMock],
+    [hosted, urlFlags.isMock],
   );
 
-  // Auto-redeem `#pair=<CODE>` on launch and immediately strip the code from the URL.
+  // Auto-redeem `#pair=<CODE>&pc=...&relay=...&name=...` on launch and strip the hash immediately.
   useEffect(() => {
-    const code = urlFlags.hashPairCode;
-    if (!code) return;
+    const hashPair = urlFlags.hashPair;
+    if (!hashPair || autoPairStartedRef.current) return;
+    autoPairStartedRef.current = true;
     try {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     } catch {
       // Ignore history API restrictions
     }
+    const target: RemotePairTarget | null = hashPair.pcEndpointId
+      ? {
+          pcEndpointId: hashPair.pcEndpointId,
+          relayUrl: hashPair.relayUrl,
+          machineName: hashPair.machineName,
+        }
+      : null;
     let cancelled = false;
     setAutoPairing(true);
-    void executePair(code, defaultDeviceName())
+    void executePair(hashPair.code, defaultDeviceName(), target)
       .catch((err) => {
         if (cancelled) return;
         if (err instanceof PairError && err.kind === "rateLimited") {
@@ -139,9 +220,9 @@ export function MobileApp() {
     return () => {
       cancelled = true;
     };
-  }, [executePair, urlFlags.hashPairCode]);
+  }, [executePair, urlFlags.hashPair]);
 
-  // Manage WebSocket connection lifecycle whenever `auth` changes.
+  // Manage connection lifecycle (WebSocket local + iroh remote) whenever `auth` changes.
   useEffect(() => {
     if (!auth) {
       connRef.current?.dispose();
@@ -158,13 +239,50 @@ export function MobileApp() {
     let cleanup: (() => void) | undefined;
 
     const start = async () => {
-      const createSocket = urlFlags.isMock
-        ? (await import("./mockServer.ts")).createMockSocketFactory()
-        : undefined;
+      let createSocket;
+      let initialTransport: TransportKind = "local";
+      let fallbackTransport:
+        | { transport: TransportKind; createSocket: ReturnType<typeof createIrohSocketFactory> }
+        | undefined;
+
+      if (urlFlags.isMock) {
+        createSocket = (await import("./mockServer.ts")).createMockSocketFactory();
+        initialTransport = urlFlags.mockTransport;
+      } else {
+        const plan = chooseConnectionTransports({
+          hosted,
+          pcEndpointId: auth.pcEndpointId,
+        });
+        initialTransport = plan.primary;
+
+        if (plan.primary === "remote") {
+          if (!auth.pcEndpointId) {
+            clearStoredAuth();
+            setAuthExpired(true);
+            setAuth(null);
+            return;
+          }
+          createSocket = createIrohSocketFactory({
+            pcEndpointId: auth.pcEndpointId,
+            relayUrl: auth.relayUrl,
+          });
+        } else if (plan.fallback === "remote" && auth.pcEndpointId) {
+          fallbackTransport = {
+            transport: "remote",
+            createSocket: createIrohSocketFactory({
+              pcEndpointId: auth.pcEndpointId,
+              relayUrl: auth.relayUrl,
+            }),
+          };
+        }
+      }
+
       if (disposed) return;
 
       const conn = new MobileConnection({
         createSocket,
+        initialTransport,
+        fallbackTransport,
         initialMachineName: auth.machineName,
       });
       connRef.current = conn;
@@ -172,6 +290,13 @@ export function MobileApp() {
       const offState = conn.onStateChange((snap) => {
         setConnSnap(snap);
         if (snap.state === "authFailed") {
+          if (auth.pcEndpointId) {
+            setPendingRemoteTarget({
+              pcEndpointId: auth.pcEndpointId,
+              relayUrl: auth.relayUrl ?? null,
+              machineName: auth.machineName,
+            });
+          }
           if (!urlFlags.isMock) clearStoredAuth();
           setAuthExpired(true);
           setAuth(null);
@@ -181,7 +306,10 @@ export function MobileApp() {
           snap.machineName !== auth.machineName
         ) {
           if (!urlFlags.isMock) {
-            saveStoredAuth({ token: auth.token, machineName: snap.machineName });
+            saveStoredAuth({
+              ...auth,
+              machineName: snap.machineName,
+            });
           }
         }
       });
@@ -230,7 +358,7 @@ export function MobileApp() {
                   : mt("attention.finished", { title: msg.title });
               const options: NotificationOptions = {
                 body,
-                icon: "/mobile/icon-192.png",
+                icon: hosted ? "./icon-192.png" : "/mobile/icon-192.png",
                 tag: `velox-${msg.sessionId}`,
               };
               const showFallback = () => {
@@ -247,7 +375,7 @@ export function MobileApp() {
               };
               if ("serviceWorker" in navigator) {
                 void navigator.serviceWorker
-                  .getRegistration("/mobile/")
+                  .getRegistration(hosted ? "./" : "/mobile/")
                   .then((reg) => {
                     if (reg?.showNotification) {
                       return reg.showNotification("Velox", options);
@@ -284,7 +412,7 @@ export function MobileApp() {
       disposed = true;
       cleanup?.();
     };
-  }, [auth, urlFlags.isMock]);
+  }, [auth, hosted, urlFlags.isMock, urlFlags.mockTransport]);
 
   // Open newly created session as soon as it arrives in `sessions`.
   useEffect(() => {
@@ -347,11 +475,18 @@ export function MobileApp() {
   }, []);
 
   const handleUnpair = useCallback(() => {
+    if (auth?.pcEndpointId) {
+      setPendingRemoteTarget({
+        pcEndpointId: auth.pcEndpointId,
+        relayUrl: auth.relayUrl ?? null,
+        machineName: auth.machineName,
+      });
+    }
     if (!urlFlags.isMock) clearStoredAuth();
     setAuthExpired(false);
     setActiveSessionId(null);
     setAuth(null);
-  }, [urlFlags.isMock]);
+  }, [auth, urlFlags.isMock]);
 
   const handleCreateSession = useCallback(
     async (
@@ -390,6 +525,8 @@ export function MobileApp() {
       <PairView
         autoPairing={autoPairing}
         authExpired={authExpired}
+        hosted={hosted}
+        remoteTarget={pendingRemoteTarget}
         initialError={pairError}
         onPair={executePair}
       />
