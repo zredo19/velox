@@ -1,49 +1,17 @@
 // Pure helpers for the desktop "Mobile" settings section (tested in tests/mobileSettings.test.ts).
 import { isValidRelayUrl } from "../../lib/teamInvite.ts";
-import type { MobileDeviceInfo } from "../../types/ipc";
+import type {
+  MobileConfig,
+  MobileDeviceInfo,
+  MobileRemoteStatus,
+  MobileStatus,
+} from "../../types/ipc";
 
-// TODO(integration): replace these local contract types with MobileConfig / MobileStatus
-// from "../../types/ipc" once Lane N merges the updated IPC types.
-export type MobileRemoteState = "off" | "starting" | "online" | "error";
-
-export interface MobileRemoteStatus {
-  state: MobileRemoteState;
-  endpointId: string | null;
-  homeRelay: string | null;
-  error: string | null;
-}
-
-export interface MobileConfigV2 {
-  enabled: boolean;
-  port: number;
-  /** "" = automatic local LAN IP. Never 0.0.0.0 / ::. */
-  bindHost: string;
-  /** "" = this PC's name. */
-  machineName: string;
-  /** Accept remote iroh connections (default true). */
-  remote: boolean;
-  /** Published HTTPS PWA URL; "" = LAN only. */
-  webAppUrl: string;
-  /** Optional custom iroh relay URL; "" = public n0 relays. */
-  relayUrl: string;
-}
-
-export interface MobileStatusV2 {
-  enabled: boolean;
-  running: boolean;
-  url: string | null;
-  listenAddr: string | null;
-  lanIp: string | null;
-  error: string | null;
-  machineName: string;
-  /** False when this build has no mobile app (dev build). */
-  assetsAvailable: boolean;
-  devices: MobileDeviceInfo[];
-  connectedDeviceIds: string[];
-  /** True when the active pairing code was burned after 10 failed attempts (cleared on new code). */
-  pairingExpired?: boolean;
-  remote: MobileRemoteStatus;
-}
+export type { MobileRemoteStatus };
+export type MobileRemoteState = MobileRemoteStatus["state"];
+/** Aliases kept so the settings code reads the same; the source of truth is `types/ipc.ts`. */
+export type MobileConfigV2 = MobileConfig;
+export type MobileStatusV2 = MobileStatus;
 
 export const DEFAULT_MOBILE_CONFIG: MobileConfigV2 = {
   enabled: false,
