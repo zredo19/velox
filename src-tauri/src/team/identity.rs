@@ -156,9 +156,13 @@ pub fn short_endpoint_id(id: &str) -> String {
     format!("{head}…{tail}")
 }
 
+/// Compares bytes, not a `str` slice: slicing at `prefix.len()` would panic (and abort the
+/// app) when a multibyte character straddles that byte index, e.g. `"1234567ñ"`.
 fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
+    let head = s.as_bytes().get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix.as_bytes()) {
+        // `prefix` is ASCII and matched byte for byte, so `prefix.len()` is a char boundary.
+        s.get(prefix.len()..)
     } else {
         None
     }
@@ -220,6 +224,17 @@ fn from_hex(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_ascii_prefix_never_panics_on_multibyte_input() {
+        assert_eq!(strip_ascii_prefix("1234567ñ", "velox://"), None);
+        assert_eq!(strip_ascii_prefix("a🎉🚀", "velox://"), None);
+        assert_eq!(strip_ascii_prefix("ñ", "velox://"), None);
+        assert_eq!(strip_ascii_prefix("VELOX://abc", "velox://"), Some("abc"));
+        assert_eq!(strip_ascii_prefix("velox://ñ", "velox://"), Some("ñ"));
+        assert!(parse_peer_input("1234567ñ").is_err());
+        assert!(parse_peer_input("a🎉🚀").is_err());
+    }
 
     #[test]
     fn secret_key_persists_atomically_and_refuses_corrupt_overwrite() {

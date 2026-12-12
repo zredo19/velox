@@ -68,6 +68,10 @@ pub(crate) const COMPACT_SNAPSHOT_THRESHOLD_BYTES: usize = 32 * 1024;
 const COMPACT_SOURCE_MAX_BYTES: usize = 512 * 1024;
 /// Recent scrollback rows retained above the visible viewport in a compacted normal-screen snapshot.
 const COMPACT_SCROLLBACK_ROWS: usize = 150;
+/// Upper bounds for terminal sizes fed to vt100. `cols`/`rows` can come from a remote peer:
+/// unclamped, `65535 x 65535` makes vt100 allocate billions of cells and the app aborts (OOM).
+const MAX_TERMINAL_COLS: u16 = 1000;
+const MAX_TERMINAL_ROWS: u16 = 500;
 const LOCAL_QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const LOCAL_QUEUE_TIMEOUT: Duration = Duration::from_secs(120);
 const LOCAL_SEND_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -3817,8 +3821,8 @@ pub fn compact_snapshot_bytes(raw: &[u8], cols: u16, rows: u16) -> Vec<u8> {
         return raw.to_vec();
     }
 
-    let safe_cols = cols.max(10);
-    let safe_rows = rows.max(2);
+    let safe_cols = cols.clamp(10, MAX_TERMINAL_COLS);
+    let safe_rows = rows.clamp(2, MAX_TERMINAL_ROWS);
     let source = if raw.len() > COMPACT_SOURCE_MAX_BYTES {
         &raw[raw.len() - COMPACT_SOURCE_MAX_BYTES..]
     } else {
@@ -3885,8 +3889,8 @@ fn render_session_text_from_bytes(
     raw_rows: u16,
     max_lines: u32,
 ) -> String {
-    let cols = raw_cols.max(10);
-    let rows = raw_rows.max(2);
+    let cols = raw_cols.clamp(10, MAX_TERMINAL_COLS);
+    let rows = raw_rows.clamp(2, MAX_TERMINAL_ROWS);
 
     let mut parser = vt100::Parser::new(rows, cols, VT100_SCROLLBACK_LINES);
     parser.process(tail);
@@ -3925,6 +3929,14 @@ fn render_session_text_from_bytes(
 #[cfg(test)]
 mod render_tests {
     use super::*;
+
+    #[test]
+    fn compact_snapshot_clamps_huge_remote_sizes() {
+        // Above the compaction threshold, so the vt100 path runs; must not try to allocate 65535x65535.
+        let raw = vec![b'x'; COMPACT_SNAPSHOT_THRESHOLD_BYTES + 1024];
+        let out = compact_snapshot_bytes(&raw, u16::MAX, u16::MAX);
+        assert!(!out.is_empty());
+    }
 
     /// Replays a real ConPTY capture of Claude Code (alternate screen, 143x42).
     struct FixtureSessions(Vec<u8>);
