@@ -5,3 +5,6 @@ src-tauri/target/
 .DS_Store
 Thumbs.db
 src-tauri/target*/
+
+dist-mobile/
+mobile-iroh/target/
