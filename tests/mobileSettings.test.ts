@@ -26,6 +26,7 @@ const base: MobileStatusV2 = {
   assetsAvailable: true,
   devices: [],
   connectedDeviceIds: [],
+  pairingExpired: false,
   remote: {
     state: "off",
     endpointId: null,

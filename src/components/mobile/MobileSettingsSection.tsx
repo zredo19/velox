@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, QrCode, Radio, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, QrCode, Radio, Trash2 } from "lucide-react";
 import { useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import { formatShortEndpointId } from "../../lib/teamInvite";
@@ -104,9 +104,13 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
     };
   }, []);
 
-  // A new phone showed up while the QR was open: close it.
+  // Close the QR if a new phone paired or if the code was burned after too many failed attempts.
   useEffect(() => {
     if (!pairing || !status) return;
+    if (status.pairingExpired) {
+      setPairing(null);
+      return;
+    }
     const added = pairedSince(devicesAtPairingRef.current, status.devices);
     if (added) {
       setPairing(null);
@@ -466,6 +470,27 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
             <QrCode className="w-3.5 h-3.5" />
             {pairing ? t("mobile.pair.again") : t("mobile.pair")}
           </button>
+
+          {status?.pairingExpired && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 rounded-lg bg-amber-500/12 border border-amber-500/35 text-[11.5px] text-[var(--velox-warning-text)]"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>{t("mobile.pair.expiredBurned")}</span>
+              </span>
+              <button
+                type="button"
+                disabled={!canPair}
+                onClick={() => void startPairing()}
+                className="h-7 px-2.5 shrink-0 inline-flex items-center gap-1.5 rounded-md bg-[var(--velox-accent)] text-white text-[11.5px] font-medium disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <QrCode className="w-3 h-3" />
+                <span>{t("mobile.pair.again")}</span>
+              </button>
+            </div>
+          )}
 
           {pairing && (
             <div className="flex flex-col sm:flex-row items-center gap-4 p-3 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">

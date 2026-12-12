@@ -40,6 +40,8 @@ export interface MobileStatusV2 {
   assetsAvailable: boolean;
   devices: MobileDeviceInfo[];
   connectedDeviceIds: string[];
+  /** True when the active pairing code was burned after 10 failed attempts (cleared on new code). */
+  pairingExpired?: boolean;
   remote: MobileRemoteStatus;
 }
 

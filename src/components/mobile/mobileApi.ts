@@ -46,6 +46,7 @@ function createMockMobileApi(): MobileApi {
       },
     ],
     connectedDeviceIds: ["dev-1"],
+    pairingExpired: false,
     remote: {
       state: "online",
       endpointId: mockEndpointId,
@@ -58,12 +59,18 @@ function createMockMobileApi(): MobileApi {
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><rect width="21" height="21" fill="#fff"/><path d="M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2z" fill="#000"/></svg>';
   return {
     getStatus: async () => status,
-    startPairing: async () => ({
-      code: "K7Q2M9XR",
-      url: `${status.url}#pair=K7Q2M9XR&pc=${mockEndpointId}&relay=${encodeURIComponent(mockRelay)}&name=${encodeURIComponent(status.machineName)}`,
-      qrSvg: qr,
-      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-    }),
+    startPairing: async () => {
+      if (status.pairingExpired) {
+        status = { ...status, pairingExpired: false };
+        emit();
+      }
+      return {
+        code: "K7Q2M9XR",
+        url: `${status.url}#pair=K7Q2M9XR&pc=${mockEndpointId}&relay=${encodeURIComponent(mockRelay)}&name=${encodeURIComponent(status.machineName)}`,
+        qrSvg: qr,
+        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      };
+    },
     revokeDevice: async (deviceId) => {
       status = {
         ...status,
