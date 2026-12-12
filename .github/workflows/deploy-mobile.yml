@@ -1,0 +1,71 @@
+name: Deploy mobile (veloxmovil.exotype.cl)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/mobile/**"
+      - "mobile.html"
+      - "public/mobile/**"
+      - "deploy/mobile/**"
+      - ".github/workflows/deploy-mobile.yml"
+
+concurrency:
+  group: deploy-mobile
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Until the mobile app (src/mobile/) lands on main there is nothing to
+      # build: skip build AND deploy, so the live Worker velox-mobile is never
+      # overwritten with an empty/placeholder bundle. The job still succeeds.
+      - name: Detect mobile app sources
+        id: detect
+        run: |
+          if [ -d src/mobile ]; then
+            echo "has_app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::src/mobile/ not on main yet: skipping build and deploy (live Worker left untouched)."
+          fi
+
+      - uses: pnpm/action-setup@v4
+        if: steps.detect.outputs.has_app == 'true'
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        if: steps.detect.outputs.has_app == 'true'
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.detect.outputs.has_app == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build mobile app
+        if: steps.detect.outputs.has_app == 'true'
+        run: |
+          # TODO(Iturra): comando de build de la app móvil → deploy/mobile/dist
+          # (incluye compilar iroh a WASM). Debe dejar index.html y assets en
+          # deploy/mobile/dist, reemplazando la página temporal.
+          echo "::error::Mobile build command not defined yet (TODO Iturra)."
+          exit 1
+
+      - name: Deploy to Cloudflare Workers (velox-mobile)
+        if: steps.detect.outputs.has_app == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: deploy/mobile
+          command: deploy
