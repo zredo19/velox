@@ -1,0 +1,15 @@
+{
+  // Velox móvil (PWA) — the existing Worker "velox-mobile", served at
+  // https://veloxmovil.exotype.cl. Deployed by .github/workflows/deploy-mobile.yml.
+  // The custom_domain route is declared here so a deploy never drops the domain.
+  // ./dist is the build output of the mobile app (not committed).
+  "name": "velox-mobile",
+  "compatibility_date": "2026-04-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [
+    { "pattern": "veloxmovil.exotype.cl", "custom_domain": true }
+  ]
+}
