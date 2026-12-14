@@ -134,6 +134,19 @@ pub fn spotify_open_dashboard() -> VeloxResult<()> {
         .map_err(|e| VeloxError::InvalidInput(format!("No se pudo abrir el navegador: {e}")))
 }
 
+/// Launch the local Spotify desktop application via its URI scheme.
+#[tauri::command]
+pub fn spotify_open_app() -> VeloxResult<()> {
+    const URI: &str = "spotify:";
+    #[cfg(windows)]
+    let result = std::process::Command::new("explorer.exe").arg(URI).spawn();
+    #[cfg(not(windows))]
+    let result = std::process::Command::new("xdg-open").arg(URI).spawn();
+    result
+        .map(|_| ())
+        .map_err(|e| VeloxError::InvalidInput(format!("Could not launch Spotify: {e}")))
+}
+
 /// Fetch synchronized or plain lyrics from LRCLIB (cached in memory).
 #[tauri::command]
 pub async fn spotify_lyrics(

@@ -231,6 +231,7 @@ pub fn run() {
             commands::spotify::spotify_web_token,
             commands::spotify::spotify_web_device,
             commands::spotify::spotify_open_dashboard,
+            commands::spotify::spotify_open_app,
             commands::spotify::spotify_lyrics,
             commands::spotify::spotify_cover_data_url,
             // == Lane V3 ==
@@ -280,6 +281,7 @@ pub fn run() {
                 );
             }
             setup_state.spotify.set_app_handle(handle.clone());
+            setup_state.spotify.start_smtc();
 
             let bootstrap_port = if mcp_enabled { mcp_port } else { 0 };
             let sessions_for_hooks = Arc::clone(&setup_state.sessions);
