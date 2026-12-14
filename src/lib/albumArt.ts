@@ -52,7 +52,7 @@ function readPixels(img: HTMLImageElement): Uint8ClampedArray {
 }
 
 async function extractDirect(url: string): Promise<readonly string[] | null> {
-  const img = await loadImage(url, true);
+  const img = await loadImage(url, !url.startsWith("data:"));
   const pixels = readPixels(img);
   const palette = extractAlbumPalette(pixels);
   return palette.length > 0 ? palette : null;
@@ -101,14 +101,16 @@ export function loadAlbumPalette(url: string): Promise<readonly string[] | null>
     } catch {
       // CORS error or SecurityError on tainted canvas: fall back to backend fetch.
     }
-    try {
-      const palette = await extractViaBackend(url);
-      if (palette) {
-        remember(url, palette);
-        return palette;
+    if (!url.startsWith("data:")) {
+      try {
+        const palette = await extractViaBackend(url);
+        if (palette) {
+          remember(url, palette);
+          return palette;
+        }
+      } catch {
+        // Offline or unsupported host: leave uncached so a later play can retry.
       }
-    } catch {
-      // Offline or unsupported host: leave uncached so a later play can retry.
     }
     return null;
   })().finally(() => {

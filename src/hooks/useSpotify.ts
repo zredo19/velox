@@ -88,15 +88,18 @@ function recompute() {
     state = backend;
   } else {
     const w = web;
+    const useSmtcFallback = !w?.track && backend.source === "smtc" && backend.track !== null;
     state = {
       ...backend,
       connected: w?.ready ?? false,
       connecting: !(w?.ready ?? false) && webStarting,
-      track: w?.track ?? null,
-      playing: w?.playing ?? false,
-      positionMs: w?.positionMs ?? 0,
-      positionAt: w?.positionAt ?? 0,
-      shuffle: w?.shuffle ?? backend.shuffle,
+      source: w?.track ? "web" : useSmtcFallback ? "smtc" : w?.ready ? "web" : "none",
+      sourceName: useSmtcFallback ? backend.sourceName : null,
+      track: w?.track ?? (useSmtcFallback ? backend.track : null),
+      playing: w?.track ? w.playing : useSmtcFallback ? backend.playing : false,
+      positionMs: w?.track ? w.positionMs : useSmtcFallback ? backend.positionMs : 0,
+      positionAt: w?.track ? w.positionAt : useSmtcFallback ? backend.positionAt : 0,
+      shuffle: w?.track ? w.shuffle : useSmtcFallback ? backend.shuffle : backend.shuffle,
     };
   }
   syncAmbientMusicPlaying();
@@ -198,6 +201,32 @@ export async function spotifyLogin(): Promise<void> {
   }
 }
 
+/**
+ * 1-click Spotify login: reuses a saved custom app Client ID when present (zero 429s),
+ * otherwise launches the built-in 1-click OAuth browser flow directly.
+ */
+export async function spotifyQuickLogin(): Promise<void> {
+  try {
+    const savedId = await spotifyApi.appClientId().catch(() => null);
+    if (savedId && /^[0-9a-fA-F]{32}$/.test(savedId.trim())) {
+      await spotifyApi.appLogin(savedId.trim());
+    } else {
+      await spotifyApi.login();
+    }
+  } catch (e) {
+    setError(e);
+  }
+}
+
+/** Launch the local Spotify desktop application via `spotify:` URI. */
+export async function spotifyOpenApp(): Promise<void> {
+  try {
+    await spotifyApi.openApp();
+  } catch (e) {
+    setError(e);
+  }
+}
+
 /** App mode: connect the user's own Spotify app (opens the browser). */
 export async function spotifyAppLogin(clientId: string): Promise<void> {
   try {
@@ -265,6 +294,10 @@ export async function spotifyControl(action: SpotifyAction): Promise<void> {
     if (!state.playing || action !== "toggle") claimAudio();
   }
   try {
+    if (state.source === "smtc" && action !== "here") {
+      await spotifyApi.control(action);
+      return;
+    }
     if (state.webMode) {
       await webControl(action);
       return;
@@ -316,6 +349,12 @@ export function spotifySetVolume(volume: number): void {
 }
 
 export function spotifySeek(positionMs: number): void {
+  if (state.source === "smtc") {
+    backend = { ...backend, positionMs, positionAt: Date.now() };
+    recompute();
+    void spotifyApi.seek(positionMs).catch(setError);
+    return;
+  }
   if (state.webMode) {
     if (web) web = { ...web, positionMs, positionAt: Date.now() };
     recompute();
@@ -340,7 +379,8 @@ registerExternalPlayer({
     lastUsed = false;
     if (state.playing) void spotifyControl("pause");
   },
-  handlesToggle: () => state.playing || (lastUsed && state.track !== null),
+  handlesToggle: () =>
+    state.playing || (lastUsed && state.track !== null) || (state.source === "smtc" && state.track !== null),
   toggle: () => void spotifyControl("toggle"),
   pause: () => void spotifyControl("pause"),
   isPlaying: () => state.playing,
