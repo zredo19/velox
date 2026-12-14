@@ -37,4 +37,15 @@ describe("TitleBar & SpotifyPanel instant-access invariants", () => {
     assert.match(panel, /spotifyOpenApp\(\)/);
     assert.match(panel, /function CustomAppDisclosure/);
   });
+
+  it("does not hijack Escape from terminals when FlowPanel is pinned", () => {
+    const flow = readFileSync(new URL("../src/components/FlowMusic.tsx", import.meta.url), "utf8");
+    assert.match(flow, /if \(pinned && !ref\.current\?\.contains\(document\.activeElement\)\) return;/);
+  });
+
+  it("does not hijack Flow Play / Ctrl+Shift+F when SMTC Spotify is merely paused and not lastUsed", () => {
+    const hook = readFileSync(new URL("../src/hooks/useSpotify.ts", import.meta.url), "utf8");
+    assert.match(hook, /return sp\.playing \|\| \(wasLastUsed && sp\.track !== null\);/);
+    assert.doesNotMatch(hook, /state\.source === "smtc" && state\.track !== null/);
+  });
 });

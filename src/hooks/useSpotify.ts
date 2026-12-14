@@ -295,14 +295,14 @@ export async function spotifyControl(action: SpotifyAction): Promise<void> {
   }
   try {
     if (state.source === "smtc" && action !== "here") {
-      await spotifyApi.control(action);
+      await spotifyApi.control(action, true);
       return;
     }
     if (state.webMode) {
       await webControl(action);
       return;
     }
-    await spotifyApi.control(action);
+    await spotifyApi.control(action, false);
   } catch (e) {
     setError(e);
   }
@@ -333,7 +333,7 @@ async function webControl(action: SpotifyAction): Promise<void> {
   if (!(await webReady())) {
     throw new Error("El reproductor de Velox todavía está cargando; prueba en unos segundos");
   }
-  await spotifyApi.control(action === "toggle" && !local ? "here" : action);
+  await spotifyApi.control(action === "toggle" && !local ? "here" : action, false);
 }
 
 let volumeTimer: number | undefined;
@@ -350,9 +350,14 @@ export function spotifySetVolume(volume: number): void {
 
 export function spotifySeek(positionMs: number): void {
   if (state.source === "smtc") {
+    const prevPos = backend.positionMs;
+    const prevAt = backend.positionAt;
     backend = { ...backend, positionMs, positionAt: Date.now() };
     recompute();
-    void spotifyApi.seek(positionMs).catch(setError);
+    void spotifyApi.seek(positionMs, true).catch((e) => {
+      backend = { ...backend, positionMs: prevPos, positionAt: prevAt };
+      setError(e);
+    });
     return;
   }
   if (state.webMode) {
@@ -363,7 +368,7 @@ export function spotifySeek(positionMs: number): void {
   }
   backend = { ...backend, positionMs, positionAt: Date.now() };
   recompute();
-  void spotifyApi.seek(positionMs).catch(setError);
+  void spotifyApi.seek(positionMs, false).catch(setError);
 }
 
 export function clearSpotifyError(): void {
@@ -373,14 +378,21 @@ export function clearSpotifyError(): void {
   }
 }
 
+/** Decide whether shared play/pause controls (Ctrl+Shift+F / Flow play) should act on Spotify. */
+export function shouldSpotifyHandleToggle(
+  sp: Pick<SpotifyState, "playing" | "track">,
+  wasLastUsed: boolean,
+): boolean {
+  return sp.playing || (wasLastUsed && sp.track !== null);
+}
+
 // Flow music and Spotify never play at once; the shared shortcut acts on the last one used.
 registerExternalPlayer({
   onFlowStart: () => {
     lastUsed = false;
     if (state.playing) void spotifyControl("pause");
   },
-  handlesToggle: () =>
-    state.playing || (lastUsed && state.track !== null) || (state.source === "smtc" && state.track !== null),
+  handlesToggle: () => shouldSpotifyHandleToggle(state, lastUsed),
   toggle: () => void spotifyControl("toggle"),
   pause: () => void spotifyControl("pause"),
   isPlaying: () => state.playing,

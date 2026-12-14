@@ -777,6 +777,9 @@ export const TitleBar = memo(function TitleBar({
                 }
                 ignoreRefs={musicIgnoreRefs}
                 initialTab={musicPanel.tab}
+                onTabChange={(nextTab) =>
+                  setMusicPanel((cur) => (cur.open ? { ...cur, tab: nextTab } : cur))
+                }
               />
             )}
           </div>

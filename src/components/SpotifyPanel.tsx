@@ -1485,7 +1485,7 @@ function Library({
   expanded: boolean;
 }) {
   const t = useT();
-  const [tab, setTab] = useState<Tab>(() => (sp.loggedIn ? "lyrics" : "lyrics"));
+  const [tab, setTab] = useState<Tab>("lyrics");
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<SpotifyCollection | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1695,15 +1695,22 @@ export default function SpotifyPanel({ expanded = false }: { expanded?: boolean 
             <LogOut className="w-3 h-3" />
             {t("spotify.footer.logout")}
           </button>
+        ) : sp.loggingIn ? (
+          <button
+            type="button"
+            onClick={spotifyCancelLogin}
+            className="h-6 px-2 rounded text-[11px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer"
+          >
+            {t("spotify.connect.cancel")}
+          </button>
         ) : (
           <button
             type="button"
-            disabled={sp.loggingIn}
             onClick={() => void spotifyQuickLogin()}
-            className="h-6 px-2.5 rounded-full text-[11px] font-semibold text-black hover:brightness-110 transition-all cursor-pointer disabled:opacity-50"
+            className="h-6 px-2.5 rounded-full text-[11px] font-semibold text-black hover:brightness-110 transition-all cursor-pointer"
             style={{ background: SPOTIFY_GREEN }}
           >
-            {sp.loggingIn ? t("spotify.nowPlaying.connecting") : t("spotify.footer.connectAccount")}
+            {t("spotify.footer.connectAccount")}
           </button>
         )}
       </div>

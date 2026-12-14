@@ -1721,9 +1721,7 @@ export const es: Record<MessageKey, string> = {
   "spotify.footer.disconnected": "Desconectado",
   "spotify.footer.syncedDesktop": "Sincronizado con {source}",
   "spotify.footer.connectAccount": "Conectar cuenta",
-  "spotify.footer.useCustomApp": "App propia",
   "spotify.footer.logout": "Salir",
   "spotify.footer.logoutTooltip": "Desconectar cuenta de Spotify",
   "spotify.footer.dismissError": "Ocultar",
-  "spotify.lyrics.syncedBadge": "Sincronizada",
 };

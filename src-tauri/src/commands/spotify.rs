@@ -49,8 +49,12 @@ pub async fn spotify_play(
 }
 
 #[tauri::command]
-pub async fn spotify_control(state: State<'_, AppState>, action: String) -> VeloxResult<()> {
-    state.spotify.control(&action).await.map_err(err)
+pub async fn spotify_control(
+    state: State<'_, AppState>,
+    action: String,
+    target_smtc: Option<bool>,
+) -> VeloxResult<()> {
+    state.spotify.control(&action, target_smtc).await.map_err(err)
 }
 
 #[tauri::command]
@@ -59,8 +63,16 @@ pub async fn spotify_set_volume(state: State<'_, AppState>, volume: f32) -> Velo
 }
 
 #[tauri::command]
-pub async fn spotify_seek(state: State<'_, AppState>, position_ms: u32) -> VeloxResult<()> {
-    state.spotify.seek(position_ms).await.map_err(err)
+pub async fn spotify_seek(
+    state: State<'_, AppState>,
+    position_ms: u32,
+    target_smtc: Option<bool>,
+) -> VeloxResult<()> {
+    state
+        .spotify
+        .seek(position_ms, target_smtc)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

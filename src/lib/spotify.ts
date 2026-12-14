@@ -124,9 +124,16 @@ export const spotifyApi = {
   logout: () => call<void>("spotify_logout"),
   play: (contextUri: string | null, trackUri: string | null, shuffle = false) =>
     call<void>("spotify_play", { contextUri, trackUri, shuffle }),
-  control: (action: SpotifyAction) => call<void>("spotify_control", { action }),
+  control: (action: SpotifyAction, targetSmtc?: boolean) =>
+    call<void>("spotify_control", targetSmtc === undefined ? { action } : { action, targetSmtc }),
   setVolume: (volume: number) => call<void>("spotify_set_volume", { volume }),
-  seek: (positionMs: number) => call<void>("spotify_seek", { positionMs: Math.round(positionMs) }),
+  seek: (positionMs: number, targetSmtc?: boolean) =>
+    call<void>(
+      "spotify_seek",
+      targetSmtc === undefined
+        ? { positionMs: Math.round(positionMs) }
+        : { positionMs: Math.round(positionMs), targetSmtc },
+    ),
   playlists: (offset = 0) => call<SpotifyPage<SpotifyCollection>>("spotify_playlists", { offset }),
   tracks: (kind: SpotifyListKind, id: string | null, offset = 0) =>
     call<SpotifyPage<SpotifyTrack>>("spotify_tracks", { kind, id, offset }),

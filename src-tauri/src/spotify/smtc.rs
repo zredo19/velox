@@ -4,8 +4,11 @@
 //! with zero OAuth login, zero Client ID, and zero Premium requirement, feeding Now Playing,
 //! cover art, accurate timeline anchors for synced lyrics, and transport controls.
 
-use super::{now_ms, NowPlaying};
+use super::NowPlaying;
+#[cfg(windows)]
+use super::now_ms;
 use std::sync::mpsc;
+#[cfg(windows)]
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -78,8 +81,11 @@ impl SmtcHandle {
     }
 }
 
-/// Returns whether a Windows AUMID belongs to a desktop web browser.
+/// Returns whether a Windows AUMID belongs to a desktop web browser (excluding embedded WebViews).
 fn is_browser_aumid(aumid_lower: &str) -> bool {
+    if aumid_lower.contains("webview") || aumid_lower.contains("velox") {
+        return false;
+    }
     const BROWSERS: &[&str] = &[
         "chrome", "msedge", "edge", "brave", "firefox", "opera", "vivaldi", "zen", "arc",
     ];
@@ -152,9 +158,15 @@ pub(crate) fn resolve_timeline_anchor(
     current_ms: i64,
     prev: Option<(u32, bool, i64)>,
 ) -> (u32, i64) {
-    if let Some(updated) = last_updated_unix_ms {
-        if (current_ms - updated).abs() <= MAX_PLAUSIBLE_UPDATE_AGE_MS {
-            return (raw_pos_ms, updated.min(current_ms));
+    let stale_resume = matches!(
+        (prev, last_updated_unix_ms),
+        (Some((_, false, prev_anchor)), Some(updated)) if playing && updated <= prev_anchor
+    );
+    if !stale_resume {
+        if let Some(updated) = last_updated_unix_ms {
+            if (current_ms - updated).abs() <= MAX_PLAUSIBLE_UPDATE_AGE_MS {
+                return (raw_pos_ms, updated.min(current_ms));
+            }
         }
     }
     if let Some((prev_pos, prev_playing, prev_anchor)) = prev {
@@ -294,9 +306,17 @@ mod win {
                     .and_then(|op| op.join().ok());
             }
 
-            let next = manager.as_ref().and_then(|mgr| {
-                read_best_snapshot(mgr, &mut prev_timeline, &mut cover_cache)
-            });
+            let next = match manager.as_ref() {
+                Some(mgr) => match read_best_snapshot(mgr, &mut prev_timeline, &mut cover_cache) {
+                    Ok(snap) => snap,
+                    Err(()) => {
+                        // Manager handle went stale (e.g. Explorer restart); re-acquire next tick.
+                        manager = None;
+                        None
+                    }
+                },
+                None => None,
+            };
             let now = now_ms();
             if should_emit_smtc_update(last_emitted.as_ref(), next.as_ref(), now) {
                 last_emitted = next.clone();
@@ -313,6 +333,7 @@ mod win {
 
             match rx.recv_timeout(wait) {
                 Ok(cmd) => {
+                    let is_seek = matches!(cmd, SmtcCommand::Seek { .. });
                     let res = match manager.as_ref() {
                         Some(mgr) => execute_command(mgr, cmd),
                         None => {
@@ -323,8 +344,15 @@ mod win {
                     if let Err(err) = res {
                         tracing::debug!(error = %err, "SMTC command failed");
                     }
-                    // Brief settle so Windows reflects toggle/skip/seek on the immediate re-poll.
-                    std::thread::sleep(Duration::from_millis(80));
+                    // Force a fresh authoritative state emit after seek so rejected/clamped seeks
+                    // immediately reconcile the frontend progress bar and synced lyrics.
+                    if is_seek {
+                        last_emitted = None;
+                        prev_timeline = None;
+                        std::thread::sleep(Duration::from_millis(140));
+                    } else {
+                        std::thread::sleep(Duration::from_millis(80));
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -342,9 +370,9 @@ mod win {
 
     fn find_best_session(
         mgr: &GlobalSystemMediaTransportControlsSessionManager,
-    ) -> Option<(GlobalSystemMediaTransportControlsSession, String)> {
-        let sessions = mgr.GetSessions().ok()?;
-        let count = sessions.Size().ok()?;
+    ) -> Result<Option<(GlobalSystemMediaTransportControlsSession, String)>, ()> {
+        let sessions = mgr.GetSessions().map_err(|_| ())?;
+        let count = sessions.Size().map_err(|_| ())?;
         let mut best: Option<(u8, GlobalSystemMediaTransportControlsSession, String)> = None;
 
         for idx in 0..count {
@@ -390,20 +418,28 @@ mod win {
                 }
             }
         }
-        best.map(|(_, s, aumid)| (s, aumid))
+        Ok(best.map(|(_, s, aumid)| (s, aumid)))
     }
 
     fn read_best_snapshot(
         mgr: &GlobalSystemMediaTransportControlsSessionManager,
         prev_timeline: &mut Option<(String, u32, bool, i64)>,
         cover_cache: &mut Option<CoverCache>,
-    ) -> Option<SmtcSnapshot> {
-        let (session, aumid) = find_best_session(mgr)?;
-        let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    ) -> Result<Option<SmtcSnapshot>, ()> {
+        let Some((session, aumid)) = find_best_session(mgr)? else {
+            return Ok(None);
+        };
+        let Some(props) = session
+            .TryGetMediaPropertiesAsync()
+            .ok()
+            .and_then(|op| op.join().ok())
+        else {
+            return Ok(None);
+        };
         let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
         let title = title.trim().to_string();
         if title.is_empty() {
-            return None;
+            return Ok(None);
         }
         let artist_raw = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
         let artists = if artist_raw.trim().is_empty() {
@@ -461,22 +497,28 @@ mod win {
             resolve_timeline_anchor(raw_pos_ms, last_updated_unix_ms, playing, now, prev_for_track);
         *prev_timeline = Some((track_key.clone(), position_ms, playing, position_at));
 
+        // Only reuse cached thumbnails when a cover was actually loaded: Spotify Desktop often
+        // populates `Thumbnail()` asynchronously after Title/Artist change, so `None` must retry.
         let image = match cover_cache.as_ref() {
-            Some(cached) if cached.key == track_key => cached.data_url.clone(),
+            Some(cached) if cached.key == track_key && cached.data_url.is_some() => {
+                cached.data_url.clone()
+            }
             _ => {
                 let loaded = props
                     .Thumbnail()
                     .ok()
                     .and_then(|thumb| read_thumbnail_data_url(&thumb));
-                *cover_cache = Some(CoverCache {
-                    key: track_key,
-                    data_url: loaded.clone(),
-                });
+                if loaded.is_some() {
+                    *cover_cache = Some(CoverCache {
+                        key: track_key,
+                        data_url: loaded.clone(),
+                    });
+                }
                 loaded
             }
         };
 
-        Some(SmtcSnapshot {
+        Ok(Some(SmtcSnapshot {
             track: NowPlaying {
                 uri: build_smtc_uri(&artists, &title),
                 name: title,
@@ -490,13 +532,13 @@ mod win {
             position_at,
             shuffle,
             source_label: source_label_from_aumid(&aumid),
-        })
+        }))
     }
 
     fn read_thumbnail_data_url(thumb: &IRandomAccessStreamReference) -> Option<String> {
         let stream = thumb.OpenReadAsync().ok()?.join().ok()?;
         let size = stream.Size().ok()?;
-        if size == 0 || size as usize > MAX_THUMBNAIL_BYTES {
+        if size == 0 || size > MAX_THUMBNAIL_BYTES as u64 {
             return None;
         }
         let count = u32::try_from(size).ok()?;
@@ -516,7 +558,7 @@ mod win {
         mgr: &GlobalSystemMediaTransportControlsSessionManager,
         cmd: SmtcCommand,
     ) -> Result<(), String> {
-        let Some((session, _)) = find_best_session(mgr) else {
+        let Some((session, _)) = find_best_session(mgr).ok().flatten() else {
             let msg = "No active Spotify session found on Windows".to_string();
             reply_err(cmd, msg.clone());
             return Err(msg);
@@ -555,11 +597,18 @@ mod win {
                     .map(|t| t.Duration)
                     .unwrap_or(0);
                 let target_100ns = start + i64::from(position_ms) * 10_000;
-                let res = session
+                let res = match session
                     .TryChangePlaybackPositionAsync(target_100ns)
                     .and_then(|op| op.join())
-                    .map(|_| ())
-                    .map_err(|e| format!("Windows media seek failed: {e}"));
+                {
+                    Ok(true) => Ok(()),
+                    Ok(false) => {
+                        // Spotify Desktop may reject or ignore SMTC seeks; the loop forces a fresh
+                        // timeline snapshot emit right after this command so the UI snaps back.
+                        Ok(())
+                    }
+                    Err(e) => Err(format!("Windows media seek failed: {e}")),
+                };
                 let _ = reply.send(res.clone());
                 res
             }
@@ -603,6 +652,9 @@ mod tests {
         assert_eq!(select_session_rank("Chrome", true, true, false), None);
         // Unrelated app is ignored
         assert_eq!(select_session_rank("Discord.exe", true, true, true), None);
+        // Velox's own embedded WebView2 must never self-match as a browser SMTC session
+        assert_eq!(select_session_rank("msedgewebview2.exe", true, true, true), None);
+        assert_eq!(select_session_rank("Velox.exe", true, true, true), None);
     }
 
     #[test]
@@ -636,6 +688,17 @@ mod tests {
         assert_eq!(
             resolve_timeline_anchor(25_000, None, true, now, Some((10_000, true, now - 4_000))),
             (25_000, now)
+        );
+        // Resuming from paused with a stale pause-era LastUpdatedTime re-anchors to now
+        assert_eq!(
+            resolve_timeline_anchor(
+                10_000,
+                Some(now - 60_000),
+                true,
+                now,
+                Some((10_000, false, now - 30_000))
+            ),
+            (10_000, now)
         );
     }
 

@@ -1723,11 +1723,9 @@ export const en = {
   "spotify.footer.disconnected": "Disconnected",
   "spotify.footer.syncedDesktop": "Synced with {source}",
   "spotify.footer.connectAccount": "Connect account",
-  "spotify.footer.useCustomApp": "Custom app",
   "spotify.footer.logout": "Sign out",
   "spotify.footer.logoutTooltip": "Disconnect Spotify account",
   "spotify.footer.dismissError": "Dismiss",
-  "spotify.lyrics.syncedBadge": "Synced",
 } as const;
 
 export type MessageKey = keyof typeof en;

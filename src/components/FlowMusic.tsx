@@ -94,11 +94,13 @@ export function FlowPanel({
   anchorRef,
   ignoreRefs,
   initialTab,
+  onTabChange,
 }: {
   onClose: () => void;
   anchorRef: React.RefObject<HTMLElement | null>;
   ignoreRefs?: React.RefObject<HTMLElement | null>[];
   initialTab?: MusicTab;
+  onTabChange?: (tab: MusicTab) => void;
 }) {
   const t = useT();
   const flow = useFlow();
@@ -111,6 +113,7 @@ export function FlowPanel({
   const [tab, setTabState] = useState<MusicTab>(() => initialTab ?? loadTab());
   const setTab = (next: MusicTab) => {
     setTabState(next);
+    onTabChange?.(next);
     try {
       localStorage.setItem(TAB_KEY, next);
     } catch {
@@ -137,6 +140,8 @@ export function FlowPanel({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // When pinned, never steal Escape from terminals (Vim, agent TUIs, fzf).
+        if (pinned && !ref.current?.contains(document.activeElement)) return;
         e.preventDefault();
         e.stopPropagation();
         onClose();
