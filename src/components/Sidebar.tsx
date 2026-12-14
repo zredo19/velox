@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -870,26 +869,36 @@ export const Sidebar = memo(function Sidebar({
       ref={asideRef}
       className="velox-sidebar w-[256px] shrink-0 flex flex-col h-full select-none overflow-hidden"
     >
-      {/* Header with filter toggle & "+ New" launcher button (Add Workspace lives in Workspaces section) */}
-      <div className="flex items-center justify-between h-10 px-3 border-b border-[var(--velox-border-subtle)]">
-        <span className="text-[length:var(--velox-text-md)] font-medium text-[var(--velox-ink-secondary)]">
-          {t("sidebar.sessions")}
+      {/* Refined translucent header with live session badge, filter toggle & jewel-like "+ New" */}
+      <div className="velox-sidebar-header flex items-center justify-between h-11 px-3 border-b border-[var(--velox-border-subtle)]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[length:var(--velox-text-md)] font-semibold tracking-[-0.015em] text-[var(--velox-ink)] truncate">
+            {t("sidebar.sessions")}
+          </span>
           {sessions.length > 0 && (
-            <span className="ml-1.5 font-mono text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] tabular-nums">
-              {totalAwakeCount}/{sessions.length}
+            <span className="inline-flex items-center gap-1.5 h-[20px] px-1.5 rounded-full bg-[var(--velox-tint)] border border-[var(--velox-border-subtle)] font-mono text-[10.5px] text-[var(--velox-ink-secondary)] tabular-nums shrink-0">
+              {totalAwakeCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--velox-success)] shadow-[0_0_6px_var(--velox-success)]"
+                />
+              )}
+              <span>
+                {totalAwakeCount}/{sessions.length}
+              </span>
             </span>
           )}
-        </span>
-        <div className="flex items-center gap-1">
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
           {(sessions.length > 1 || hasWorkspaces) && (
             <button
               type="button"
               onClick={() => setFilterOpen((v) => !v)}
               title={t("sidebar.filter.tooltip")}
               aria-label={t("sidebar.filter.aria")}
-              className={`h-7 w-7 inline-flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+              className={`h-7 w-7 inline-flex items-center justify-center rounded-[var(--velox-radius-md)] transition-[color,background-color,transform] duration-[var(--velox-dur-fast)] active:scale-90 cursor-pointer ${
                 filterOpen || filterQuery
-                  ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
+                  ? "bg-[var(--velox-active)] text-[var(--velox-ink)] border border-[var(--velox-border)]"
                   : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
               }`}
             >
@@ -901,7 +910,7 @@ export const Sidebar = memo(function Sidebar({
             onClick={onOpenLauncher}
             title={t("titlebar.new.tooltip")}
             aria-label={t("titlebar.new.aria")}
-            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-[var(--velox-radius-sm)] bg-[var(--velox-accent)]/15 hover:bg-[var(--velox-accent)]/25 active:scale-[0.97] text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/30 text-[length:var(--velox-text-sm)] font-medium transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="velox-accent-btn h-7 px-2.5 inline-flex items-center gap-1 rounded-[var(--velox-radius-md)] bg-[var(--velox-accent)]/16 hover:bg-[var(--velox-accent)]/26 active:scale-95 text-[var(--velox-accent-soft)] border border-[var(--velox-accent)]/32 text-[length:var(--velox-text-sm)] font-medium transition-[color,background-color,border-color,transform,box-shadow] duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t("titlebar.new")}</span>
@@ -912,7 +921,7 @@ export const Sidebar = memo(function Sidebar({
       {/* Collapsible inline filter input */}
       {filterOpen && (
         <div className="px-2.5 py-2 border-b border-[var(--velox-border-subtle)] animate-velox-toast-in">
-          <div className="flex items-center gap-1.5 px-2 h-7 rounded-md bg-[var(--velox-canvas)]/85 border border-[var(--velox-border-strong)] focus-within:border-[var(--velox-accent)] focus-within:ring-2 focus-within:ring-[var(--velox-focus-ring)] transition-colors">
+          <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border)] focus-within:border-[var(--velox-accent)]/70 focus-within:ring-2 focus-within:ring-[var(--velox-focus-ring)] transition-[border-color,box-shadow] duration-[var(--velox-dur-fast)]">
             <Search className="w-3 h-3 text-[var(--velox-ink-muted)] shrink-0" />
             <input
               ref={filterInputRef}
@@ -933,7 +942,7 @@ export const Sidebar = memo(function Sidebar({
                 type="button"
                 onClick={() => setFilterQuery("")}
                 aria-label={t("sidebar.filter.clear")}
-                className="text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] cursor-pointer"
+                className="text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] transition-colors cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -946,14 +955,14 @@ export const Sidebar = memo(function Sidebar({
       <div
         ref={listScrollRef}
         style={{ contain: "layout style" }}
-        className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-1"
+        className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2.5 space-y-1.5"
       >
         {workspaceView ? (
           <>
             {/* Workspaces section */}
-            <div className="space-y-1.5">
-              <div className="px-1.5 pb-0.5 flex items-center justify-between">
-                <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
+            <div className="space-y-2">
+              <div className="px-2 pb-0.5 flex items-center justify-between">
+                <span className="text-[11px] font-medium tracking-[0.015em] text-[var(--velox-ink-muted)]">
                   {t("sidebar.workspaces")}
                 </span>
                 {onAddWorkspace && (
@@ -961,7 +970,7 @@ export const Sidebar = memo(function Sidebar({
                     type="button"
                     onClick={onAddWorkspace}
                     title={t("sidebar.addWorkspace")}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] text-[11px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-[color,background-color] duration-[var(--velox-dur-fast)] cursor-pointer"
                   >
                     <FolderPlus className="w-3 h-3" />
                     <span>{t("common.add")}</span>
@@ -991,7 +1000,7 @@ export const Sidebar = memo(function Sidebar({
                       if (el) workspaceDropRefs.current.set(workspace.id, el);
                       else workspaceDropRefs.current.delete(workspace.id);
                     }}
-                    className={`space-y-1 rounded-lg transition-all duration-150 ${
+                    className={`space-y-1 rounded-[10px] transition-[background-color,box-shadow] duration-[var(--velox-dur-base)] ${
                       isDropTarget
                         ? "ring-1 ring-[var(--velox-accent)] bg-[var(--velox-accent)]/[0.11] p-0.5 -m-0.5"
                         : ""
@@ -1021,39 +1030,35 @@ export const Sidebar = memo(function Sidebar({
                           toggleWorkspaceCollapsed(workspace.id);
                         }
                       }}
-                      className={`group flex items-center gap-1.5 px-1.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                      className={`velox-ws-header group flex items-center gap-1.5 px-2 py-1.5 rounded-[9px] transition-[background-color,border-color,color] duration-[var(--velox-dur-fast)] cursor-pointer ${
                         isDropTarget
                           ? "bg-[var(--velox-accent)]/20 text-[var(--velox-ink)]"
                           : hasActiveChild && isCollapsed
-                            ? "bg-[var(--velox-active)]/75 text-[var(--velox-ink)]"
-                            : "hover:bg-[var(--velox-hover)]/75 text-[var(--velox-ink-secondary)]"
+                            ? "bg-[var(--velox-active)]/80 text-[var(--velox-ink)] border border-[var(--velox-border)]"
+                            : "border border-transparent hover:bg-[var(--velox-hover)]/75 text-[var(--velox-ink-secondary)]"
                       }`}
                     >
                       <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-[var(--velox-ink-muted)]">
-                        {isCollapsed ? (
-                          <ChevronRight className="w-3 h-3" />
-                        ) : (
-                          <ChevronDown className="w-3 h-3" />
-                        )}
+                        <ChevronRight
+                          className={`w-3 h-3 transition-transform duration-150 ease-[var(--velox-ease-out)] ${
+                            isCollapsed ? "rotate-0" : "rotate-90"
+                          }`}
+                        />
                       </span>
 
-                      {isCollapsed ? (
-                        <Folder
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            hasActiveChild
-                              ? "text-[var(--velox-accent-soft)]"
-                              : "text-[var(--velox-ink-muted)]"
-                          }`}
-                        />
-                      ) : (
-                        <FolderOpen
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            hasActiveChild
-                              ? "text-[var(--velox-accent-soft)]"
-                              : "text-[var(--velox-ink-soft)]"
-                          }`}
-                        />
-                      )}
+                      <span
+                        className={`w-5 h-5 rounded-[6px] flex items-center justify-center shrink-0 border transition-colors duration-[var(--velox-dur-fast)] ${
+                          hasActiveChild
+                            ? "bg-[var(--velox-accent)]/14 border-[var(--velox-accent)]/28 text-[var(--velox-accent-soft)]"
+                            : "bg-[var(--velox-tint-subtle)] border-[var(--velox-border-subtle)] text-[var(--velox-ink-soft)]"
+                        }`}
+                      >
+                        {isCollapsed ? (
+                          <Folder className="w-3 h-3" />
+                        ) : (
+                          <FolderOpen className="w-3 h-3" />
+                        )}
+                      </span>
 
                       {isRenamingWs ? (
                         <input
@@ -1082,7 +1087,7 @@ export const Sidebar = memo(function Sidebar({
                             e.stopPropagation();
                             handleWorkspaceRenameStart(workspace);
                           }}
-                          className="flex-1 min-w-0 truncate text-[12px] font-medium text-[var(--velox-ink)]"
+                          className="flex-1 min-w-0 truncate text-[12px] font-medium tracking-[-0.01em] text-[var(--velox-ink)]"
                         >
                           {workspace.name}
                         </span>
@@ -1120,7 +1125,7 @@ export const Sidebar = memo(function Sidebar({
                       ) : (
                         <>
                           {group.sessions.length > 0 && (
-                            <span className="shrink-0 font-mono text-[10px] text-[var(--velox-ink-muted)] tabular-nums group-hover:hidden">
+                            <span className="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--velox-tint-subtle)] text-[var(--velox-ink-muted)] tabular-nums group-hover:hidden">
                               {group.sessions.length}
                             </span>
                           )}
@@ -1141,7 +1146,7 @@ export const Sidebar = memo(function Sidebar({
                               }}
                               title={t("sidebar.workspace.options")}
                               aria-label={t("sidebar.workspace.optionsFor", { name: workspace.name })}
-                              className="hidden group-hover:flex h-5 w-5 items-center justify-center rounded text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)] transition-colors cursor-pointer"
+                              className="hidden group-hover:flex h-5 w-5 items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)] transition-colors cursor-pointer"
                             >
                               <MoreHorizontal className="w-3 h-3" />
                             </button>
@@ -1154,7 +1159,7 @@ export const Sidebar = memo(function Sidebar({
                               }}
                               title={t("sidebar.workspace.newSessionIn", { name: workspace.name })}
                               aria-label={t("sidebar.workspace.newSessionIn", { name: workspace.name })}
-                              className="h-5 w-5 flex items-center justify-center rounded bg-[var(--velox-tint-subtle)] hover:bg-[var(--velox-accent)]/25 text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] border border-[var(--velox-border-subtle)] hover:border-[var(--velox-accent)]/40 active:scale-90 transition-all cursor-pointer"
+                              className="h-5 w-5 flex items-center justify-center rounded-[var(--velox-radius-sm)] bg-[var(--velox-tint-subtle)] hover:bg-[var(--velox-accent)]/22 text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] border border-[var(--velox-border-subtle)] hover:border-[var(--velox-accent)]/40 active:scale-90 transition-[color,background-color,border-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer"
                             >
                               <Plus className="w-3 h-3" />
                             </button>
@@ -1163,9 +1168,9 @@ export const Sidebar = memo(function Sidebar({
                       )}
                     </div>
 
-                    {/* Workspace sessions */}
+                    {/* Workspace sessions with soft gradient indent rail */}
                     {!isCollapsed && (
-                      <div className="ml-2 pl-1.5 border-l border-[var(--velox-border-subtle)] space-y-1">
+                      <div className="velox-workspace-rail relative ml-3 pl-2 space-y-1">
                         {group.sessions.length > 0 ? (
                           <>
                             {renderGroupRows(
@@ -1188,7 +1193,7 @@ export const Sidebar = memo(function Sidebar({
                           <button
                             type="button"
                             onClick={() => onOpenLauncherForWorkspace?.(workspace)}
-                            className="w-full px-2 py-1 rounded-md text-left text-[11px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-accent-text,var(--velox-accent-soft))] hover:bg-[var(--velox-hover)]/60 flex items-center gap-1.5 transition-colors cursor-pointer"
+                            className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[11px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-accent-text,var(--velox-accent-soft))] hover:bg-[var(--velox-hover)]/60 flex items-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <Plus className="w-3 h-3 shrink-0" />
                             <span className="truncate">{t("sidebar.workspace.openSessionIn", { name: workspace.name })}</span>
@@ -1209,14 +1214,14 @@ export const Sidebar = memo(function Sidebar({
                 Boolean(onMoveSessionToOther))) && (
               <div
                 ref={otherDropRef}
-                className={`pt-2.5 mt-2 border-t border-[var(--velox-border-subtle)] space-y-1 rounded-lg transition-all duration-150 ${
+                className={`pt-2.5 mt-2 border-t border-[var(--velox-border-subtle)] space-y-1 rounded-[10px] transition-[background-color,box-shadow] duration-[var(--velox-dur-base)] ${
                   dragState?.targetWorkspaceId === OTHER_DROP_TARGET
                     ? "ring-1 ring-[var(--velox-accent)] bg-[var(--velox-accent)]/[0.11] p-1.5 -mx-0.5"
                     : ""
                 }`}
               >
-                <div className="px-1.5 pb-0.5 flex items-center justify-between gap-2">
-                  <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]">
+                <div className="px-2 pb-0.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium tracking-[0.015em] text-[var(--velox-ink-muted)]">
                     {t("sidebar.other")}
                   </span>
                   {dragState?.targetWorkspaceId === OTHER_DROP_TARGET ? (
@@ -1309,10 +1314,12 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   type="button"
                   onClick={onAddWorkspace}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-dashed border-[var(--velox-border)] hover:border-[var(--velox-accent)]/40 bg-transparent hover:bg-[var(--velox-hover)]/60 text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] flex items-center gap-2 transition-all cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-[10px] border border-dashed border-[var(--velox-border)] hover:border-[var(--velox-accent)]/45 bg-[var(--velox-tint-subtle)]/40 hover:bg-[var(--velox-hover)]/70 text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] flex items-center gap-2 transition-[color,background-color,border-color] duration-[var(--velox-dur-fast)] cursor-pointer"
                 >
-                  <FolderPlus className="w-3.5 h-3.5 text-[var(--velox-accent-soft)] shrink-0" />
-                  <span className="truncate">{t("sidebar.addWorkspace")}</span>
+                  <span className="w-5 h-5 rounded-[6px] bg-[var(--velox-accent)]/12 border border-[var(--velox-accent)]/25 flex items-center justify-center shrink-0">
+                    <FolderPlus className="w-3 h-3 text-[var(--velox-accent-soft)]" />
+                  </span>
+                  <span className="truncate font-medium">{t("sidebar.addWorkspace")}</span>
                 </button>
               </div>
             )}

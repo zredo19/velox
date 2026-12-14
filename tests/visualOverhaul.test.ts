@@ -195,3 +195,24 @@ describe("TitleBar top-level light/dark toggle & motion hygiene", () => {
     assert.doesNotMatch(src, /animate-pulse(?!\s+motion-reduce:animate-none)(?!\s+shrink-0\s+motion-reduce:animate-none)/, "TitleBar pulse indicators should respect reduced motion");
   });
 });
+
+describe("Sidebar redesign & 144fps icon animation invariants", () => {
+  it("drives focused working sidebar icons on native display rAF without 60fps setTimeout capping", () => {
+    const src = readFileSync(new URL("../src/components/sidebar/useIconAnimation.ts", import.meta.url), "utf8");
+    assert.doesNotMatch(src, /LIVE_FRAME_MS\s*=\s*1000\s*\/\s*60/, "useIconAnimation should not throttle focused rAF to 60fps");
+    assert.match(src, /window\.requestAnimationFrame\(onLiveFrame\)/, "focused icons should step smoothly on native rAF");
+    assert.match(src, /SLOW_FRAME_MS\s*=\s*1000\s*\/\s*12/, "unfocused window should still drop to 12fps");
+  });
+
+  it("uses targeted GPU transitions and reduced-motion hygiene across redesigned Sidebar components", () => {
+    const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
+    const sidebar = readFileSync(new URL("../src/components/Sidebar.tsx", import.meta.url), "utf8");
+    const footer = readFileSync(new URL("../src/components/sidebar/SidebarFooter.tsx", import.meta.url), "utf8");
+    assert.doesNotMatch(row, /\btransition-all\b/, "SidebarSessionRow should avoid broad transition-all");
+    assert.doesNotMatch(sidebar, /\btransition-all\b/, "Sidebar should avoid broad transition-all");
+    assert.doesNotMatch(footer, /\btransition-all\b/, "SidebarFooter should avoid broad transition-all");
+    assert.match(row, /velox-icon-well/, "SidebarSessionRow should frame agent icons inside sculpted squircle icon wells");
+    assert.match(row, /group-hover:opacity-100/, "SidebarSessionRow hover actions should transition smoothly via GPU opacity/transform");
+    assert.match(row, /animate-pulse\s+motion-reduce:animate-none/, "SidebarSessionRow waiting dot should honor reduced motion");
+  });
+});

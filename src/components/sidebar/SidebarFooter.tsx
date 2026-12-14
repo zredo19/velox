@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { ArrowRight, ChevronDown, ChevronRight, Moon, X } from "lucide-react";
+import { ArrowRight, ChevronRight, Moon, X } from "lucide-react";
 import type { AgentKind, LocalMessageEvent } from "../../types/ipc";
 import { useT } from "../../i18n";
 import { summarizeLocalMessages } from "../../lib/sidebarFooterState";
@@ -66,15 +66,15 @@ export const SidebarFooter = memo(function SidebarFooter({
             aria-expanded={messagesExpanded}
             aria-label={t("sidebar.msg.toggleAria")}
             onClick={() => setMessagesExpanded((v) => !v)}
-            className="w-full h-7 px-2 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] flex items-center gap-1.5 text-[length:var(--velox-text-xs)] text-[var(--velox-ink)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="w-full h-7 px-2.5 rounded-[9px] bg-[var(--velox-elevated)]/90 hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] flex items-center gap-1.5 text-[length:var(--velox-text-xs)] text-[var(--velox-ink)] transition-[background-color,border-color] duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${summaryDotClass}`} />
             <span className="flex-1 min-w-0 truncate text-left font-medium">{summaryLabel}</span>
-            {messagesExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--velox-ink-muted)]" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--velox-ink-muted)]" />
-            )}
+            <ChevronRight
+              className={`w-3.5 h-3.5 shrink-0 text-[var(--velox-ink-muted)] transition-transform duration-150 ease-[var(--velox-ease-out)] ${
+                messagesExpanded ? "rotate-90" : "rotate-0"
+              }`}
+            />
           </button>
 
           {messagesExpanded && (
@@ -150,7 +150,7 @@ export const SidebarFooter = memo(function SidebarFooter({
 
       {showHibernate && (
         <div
-          className={`p-2 border-t border-[var(--velox-border-subtle)] ${
+          className={`px-2.5 py-2 border-t border-[var(--velox-border-subtle)] ${
             showAgentCrew ? "velox-sidebar-hibernate-full" : ""
           }`}
         >
@@ -158,7 +158,7 @@ export const SidebarFooter = memo(function SidebarFooter({
             type="button"
             onClick={onSleepIdleSessions}
             title={t("keepAwake.sleepIdle.tooltip")} // == Lane S ==
-            className="w-full h-8 px-2.5 rounded-[var(--velox-radius-md)] inline-flex items-center justify-center gap-1.5 text-[length:var(--velox-text-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] active:scale-[0.985] transition-all duration-150 cursor-pointer"
+            className="w-full h-8 px-2.5 rounded-[9px] inline-flex items-center justify-center gap-1.5 text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] bg-[var(--velox-tint-subtle)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border-subtle)] hover:border-[var(--velox-border)] active:scale-[0.985] transition-[color,background-color,border-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <Moon className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t("sidebar.sleepIdle")}</span>
