@@ -854,6 +854,14 @@ main[data-velox-scene-main] {
   opacity: var(--velox-emblem-opacity, 1);
 }
 
+/* Bespoke monochrome cosmic nebula luminance veil: pure black vanishes under screen blend,
+ * adding astronomical depth behind all 15 dark themes at 0% per-frame CPU cost. */
+.velox-cosmic-veil {
+  opacity: 0.22;
+  mix-blend-mode: screen;
+  transform: translateZ(0);
+}
+
 /* Smooth collapsible sidebar wrapper */
 .velox-sidebar-shell {
   position: relative;

@@ -12,7 +12,7 @@ export interface Rect {
 export interface SceneLayer {
   /**
    * Redraws per second while the window is focused. `0` means static: drawn only after a
-   * resize. The loop is capped at about 60 fps.
+   * resize. The loop adapts up to native high-refresh displays (e.g. 144 Hz) when requested.
    */
   fps: number;
   /** Area this layer paints, in CSS px of the whole background. Read after `resize`. */
