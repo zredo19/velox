@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 registerHooks({
@@ -179,5 +179,19 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
 
     assert.ok(rec.fillRects >= 260, `expected >= 260 static star draws in Aurora dark, got ${rec.fillRects}`);
     assert.ok(rec.fillStyles.size >= 3, `expected multi-temperature star palette in Aurora dark, got ${rec.fillStyles.size}`);
+  });
+});
+
+describe("TitleBar top-level light/dark toggle & motion hygiene", () => {
+  it("renders an always-visible top-level light/dark mode toggle button directly in TitleBar before the More menu", () => {
+    const src = readFileSync(new URL("../src/components/TitleBar.tsx", import.meta.url), "utf8");
+    const moreIdx = src.indexOf("{moreOpen && (");
+    assert.ok(moreIdx > 0, "expected overflow menu block in TitleBar");
+    const beforeMore = src.slice(0, moreIdx);
+    assert.match(beforeMore, /onClick=\{onToggleColorMode\}/, "top-level TitleBar must bind onToggleColorMode directly");
+    assert.match(beforeMore, /titlebar\.toLight\.tooltip/, "top-level toggle must use titlebar.toLight.tooltip");
+    assert.match(beforeMore, /titlebar\.toDark\.tooltip/, "top-level toggle must use titlebar.toDark.tooltip");
+    assert.match(beforeMore, /aria-pressed=\{colorMode === "light"\}/, "top-level toggle must expose aria-pressed");
+    assert.doesNotMatch(src, /animate-pulse(?!\s+motion-reduce:animate-none)(?!\s+shrink-0\s+motion-reduce:animate-none)/, "TitleBar pulse indicators should respect reduced motion");
   });
 });
