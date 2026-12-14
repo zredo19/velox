@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Copy,
@@ -41,7 +41,7 @@ import type {
   UsageSnapshot,
 } from "../types/ipc";
 import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
-import { FlowMusicButton, FlowPanel } from "./FlowMusic";
+import { FlowActiveChip, FlowPanel, SpotifyTitleBarButton, type MusicTab } from "./FlowMusic";
 import { UsageMeters } from "./UsageMeters";
 import { ConnectorsAttentionDot } from "./connectors/ConnectorsAttentionDot"; // == Lane R ==
 
@@ -182,10 +182,27 @@ export const TitleBar = memo(function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [flowOpen, setFlowOpen] = useState(false);
+  const [musicPanel, setMusicPanel] = useState<{ open: boolean; tab: MusicTab }>({
+    open: false,
+    tab: "spotify",
+  });
   const teamBtnRef = useRef<HTMLButtonElement | null>(null);
+  const spotifyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const flowChipRef = useRef<HTMLButtonElement | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const musicIgnoreRefs = useMemo(() => [spotifyBtnRef, flowChipRef, moreBtnRef], []);
+
+  const toggleMusicPanel = useCallback((tab: MusicTab) => {
+    setMoreOpen(false);
+    setMusicPanel((cur) =>
+      cur.open && cur.tab === tab ? { ...cur, open: false } : { open: true, tab },
+    );
+  }, []);
+
+  const closeMusicPanel = useCallback(() => {
+    setMusicPanel((cur) => (cur.open ? { ...cur, open: false } : cur));
+  }, []);
 
   const handleCloseTeamPopover = useCallback(() => {
     setTeamPopoverOpen(false);
@@ -454,8 +471,19 @@ export const TitleBar = memo(function TitleBar({
             </button>
           )}
 
-          {/* Flow Music surfaces in the bar only while playing or counting down; idle lives in More */}
-          <FlowMusicButton activeOnly />
+          {/* Flow active chip surfaces only while Flow focus/lofi is running */}
+          <FlowActiveChip
+            buttonRef={flowChipRef}
+            open={musicPanel.open && musicPanel.tab === "flow"}
+            onClick={() => toggleMusicPanel("flow")}
+          />
+
+          {/* Always-visible Spotify trigger (compact icon when idle, live Now Playing pill when playing) */}
+          <SpotifyTitleBarButton
+            buttonRef={spotifyBtnRef}
+            open={musicPanel.open && musicPanel.tab === "spotify"}
+            onClick={() => toggleMusicPanel("spotify")}
+          />
 
           {/* Unified RAM + MCP identity pill (always visible, opens MCP drawer) */}
           <RamMcpPill
@@ -586,7 +614,7 @@ export const TitleBar = memo(function TitleBar({
               ref={moreBtnRef}
               type="button"
               onClick={() => {
-                setFlowOpen(false);
+                closeMusicPanel();
                 setMoreOpen((v) => !v);
               }}
               title={t("titlebar.more.tooltip")}
@@ -670,7 +698,7 @@ export const TitleBar = memo(function TitleBar({
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => runMoreAction(() => setFlowOpen(true))}
+                  onClick={() => runMoreAction(() => setMusicPanel({ open: true, tab: "flow" }))}
                   className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                 >
                   <Headphones className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
@@ -737,8 +765,19 @@ export const TitleBar = memo(function TitleBar({
               </div>
             )}
 
-            {flowOpen && (
-              <FlowPanel onClose={() => setFlowOpen(false)} anchorRef={moreBtnRef} />
+            {musicPanel.open && (
+              <FlowPanel
+                onClose={closeMusicPanel}
+                anchorRef={
+                  musicPanel.tab === "spotify"
+                    ? spotifyBtnRef
+                    : flowChipRef.current
+                      ? flowChipRef
+                      : moreBtnRef
+                }
+                ignoreRefs={musicIgnoreRefs}
+                initialTab={musicPanel.tab}
+              />
             )}
           </div>
         </div>
