@@ -13,36 +13,36 @@ const PRESET_DESC_KEYS: Record<AgentPreset["kind"], MessageKey> = {
   shell: "agent.desc.shell",
 };
 
-/* Deterministic observatory starfield coordinates for the welcome canvas (0% JS runtime cost). */
+/* Deterministic observatory starfield coordinates on a 160x100 aspect-safe grid (0% JS runtime cost). */
 const EMPTY_STARS: ReadonlyArray<{ x: number; y: number; r: number; o: number; c: string; glint?: boolean }> = [
-  { x: 6, y: 10, r: 1.1, o: 0.72, c: "#FFFFFF", glint: true },
-  { x: 11, y: 24, r: 0.7, o: 0.44, c: "#CFE5FF" },
-  { x: 16, y: 14, r: 0.9, o: 0.56, c: "#FFF2DA" },
-  { x: 19, y: 38, r: 0.65, o: 0.35, c: "#FFFFFF" },
-  { x: 8, y: 48, r: 0.85, o: 0.42, c: "#CFE5FF" },
-  { x: 13, y: 66, r: 0.75, o: 0.38, c: "#FFFFFF" },
-  { x: 24, y: 8, r: 1.0, o: 0.65, c: "#CFE5FF" },
-  { x: 28, y: 22, r: 0.65, o: 0.42, c: "#FFFFFF" },
-  { x: 33, y: 12, r: 0.85, o: 0.52, c: "#FFF2DA" },
-  { x: 39, y: 7, r: 0.7, o: 0.38, c: "#FFFFFF" },
-  { x: 46, y: 11, r: 0.95, o: 0.54, c: "#CFE5FF" },
-  { x: 54, y: 8, r: 0.7, o: 0.42, c: "#FFFFFF" },
-  { x: 62, y: 15, r: 1.15, o: 0.74, c: "#FFFFFF", glint: true },
-  { x: 68, y: 9, r: 0.75, o: 0.46, c: "#CFE5FF" },
-  { x: 74, y: 21, r: 1.0, o: 0.68, c: "#FFF2DA" },
-  { x: 79, y: 12, r: 0.8, o: 0.58, c: "#FFFFFF" },
-  { x: 84, y: 27, r: 1.25, o: 0.82, c: "#CFE5FF", glint: true },
-  { x: 89, y: 16, r: 0.85, o: 0.62, c: "#FFFFFF" },
-  { x: 93, y: 34, r: 0.95, o: 0.55, c: "#FFF2DA" },
-  { x: 87, y: 46, r: 0.75, o: 0.48, c: "#FFFFFF" },
-  { x: 92, y: 58, r: 1.05, o: 0.6, c: "#CFE5FF", glint: true },
-  { x: 81, y: 69, r: 0.7, o: 0.44, c: "#FFFFFF" },
-  { x: 75, y: 82, r: 0.85, o: 0.46, c: "#FFF2DA" },
-  { x: 88, y: 86, r: 0.7, o: 0.4, c: "#CFE5FF" },
-  { x: 22, y: 79, r: 0.8, o: 0.4, c: "#CFE5FF" },
-  { x: 10, y: 84, r: 0.95, o: 0.52, c: "#FFFFFF" },
-  { x: 34, y: 88, r: 0.65, o: 0.34, c: "#FFF2DA" },
-  { x: 65, y: 89, r: 0.7, o: 0.36, c: "#FFFFFF" },
+  { x: 10, y: 10, r: 1.1, o: 0.72, c: "#FFFFFF", glint: true },
+  { x: 18, y: 24, r: 0.7, o: 0.44, c: "#CFE5FF" },
+  { x: 26, y: 14, r: 0.9, o: 0.56, c: "#FFF2DA" },
+  { x: 30, y: 38, r: 0.65, o: 0.35, c: "#FFFFFF" },
+  { x: 13, y: 48, r: 0.85, o: 0.42, c: "#CFE5FF" },
+  { x: 21, y: 66, r: 0.75, o: 0.38, c: "#FFFFFF" },
+  { x: 38, y: 8, r: 1.0, o: 0.65, c: "#CFE5FF" },
+  { x: 45, y: 22, r: 0.65, o: 0.42, c: "#FFFFFF" },
+  { x: 53, y: 12, r: 0.85, o: 0.52, c: "#FFF2DA" },
+  { x: 62, y: 7, r: 0.7, o: 0.38, c: "#FFFFFF" },
+  { x: 74, y: 11, r: 0.95, o: 0.54, c: "#CFE5FF" },
+  { x: 86, y: 8, r: 0.7, o: 0.42, c: "#FFFFFF" },
+  { x: 99, y: 15, r: 1.15, o: 0.74, c: "#FFFFFF", glint: true },
+  { x: 109, y: 9, r: 0.75, o: 0.46, c: "#CFE5FF" },
+  { x: 118, y: 21, r: 1.0, o: 0.68, c: "#FFF2DA" },
+  { x: 126, y: 12, r: 0.8, o: 0.58, c: "#FFFFFF" },
+  { x: 134, y: 27, r: 1.25, o: 0.82, c: "#CFE5FF", glint: true },
+  { x: 142, y: 16, r: 0.85, o: 0.62, c: "#FFFFFF" },
+  { x: 149, y: 34, r: 0.95, o: 0.55, c: "#FFF2DA" },
+  { x: 139, y: 46, r: 0.75, o: 0.48, c: "#FFFFFF" },
+  { x: 147, y: 58, r: 1.05, o: 0.6, c: "#CFE5FF", glint: true },
+  { x: 130, y: 69, r: 0.7, o: 0.44, c: "#FFFFFF" },
+  { x: 120, y: 82, r: 0.85, o: 0.46, c: "#FFF2DA" },
+  { x: 141, y: 86, r: 0.7, o: 0.4, c: "#CFE5FF" },
+  { x: 35, y: 79, r: 0.8, o: 0.4, c: "#CFE5FF" },
+  { x: 16, y: 84, r: 0.95, o: 0.52, c: "#FFFFFF" },
+  { x: 54, y: 88, r: 0.65, o: 0.34, c: "#FFF2DA" },
+  { x: 104, y: 89, r: 0.7, o: 0.36, c: "#FFFFFF" },
 ];
 
 export interface EmptyStateProps {
@@ -81,33 +81,33 @@ export const EmptyState = memo(function EmptyState({
         className="velox-empty-veil pointer-events-none absolute inset-0 h-full w-full object-cover select-none"
       />
 
-      {/* Lightweight static observatory starfield + subtle constellation geometry */}
+      {/* Lightweight static observatory starfield + subtle constellation geometry (aspect-safe circles) */}
       <svg
         aria-hidden="true"
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
+        viewBox="0 0 160 100"
+        preserveAspectRatio="xMidYMid slice"
         className="velox-empty-stars pointer-events-none absolute inset-0 h-full w-full"
       >
-        <g stroke="#CFE5FF" strokeOpacity="0.08" strokeWidth="0.12" fill="none">
-          <line x1="6" y1="10" x2="16" y2="14" />
-          <line x1="16" y1="14" x2="24" y2="8" />
-          <line x1="62" y1="15" x2="74" y2="21" />
-          <line x1="74" y1="21" x2="84" y2="27" />
-          <line x1="84" y1="27" x2="89" y2="16" />
+        <g stroke="#CFE5FF" strokeOpacity="0.08" strokeWidth="0.14" fill="none">
+          <line x1="10" y1="10" x2="26" y2="14" />
+          <line x1="26" y1="14" x2="38" y2="8" />
+          <line x1="99" y1="15" x2="118" y2="21" />
+          <line x1="118" y1="21" x2="134" y2="27" />
+          <line x1="134" y1="27" x2="142" y2="16" />
         </g>
         {EMPTY_STARS.map((s, idx) => (
           <g key={idx}>
-            <circle cx={s.x} cy={s.y} r={s.r * 0.16} fill={s.c} fillOpacity={s.o} />
+            <circle cx={s.x} cy={s.y} r={s.r * 0.19} fill={s.c} fillOpacity={s.o} />
             {s.glint && (
               <>
                 <line
-                  x1={s.x - 0.65}
+                  x1={s.x - 0.95}
                   y1={s.y}
-                  x2={s.x + 0.65}
+                  x2={s.x + 0.95}
                   y2={s.y}
                   stroke={s.c}
                   strokeOpacity={s.o * 0.55}
-                  strokeWidth="0.09"
+                  strokeWidth="0.1"
                 />
                 <line
                   x1={s.x}
@@ -116,7 +116,7 @@ export const EmptyState = memo(function EmptyState({
                   y2={s.y + 0.95}
                   stroke={s.c}
                   strokeOpacity={s.o * 0.55}
-                  strokeWidth="0.09"
+                  strokeWidth="0.1"
                 />
               </>
             )}

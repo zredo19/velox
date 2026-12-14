@@ -362,7 +362,7 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
         ctx.restore();
       }
       for (const s of stars) {
-        if (s.twinkle) continue;
+        if (s.twinkle && s.x >= left) continue;
         const px = s.size / dpr;
         ctx.fillStyle = starPalette[s.colorIdx] ?? "#EEF4FF";
         ctx.globalAlpha = s.alpha;

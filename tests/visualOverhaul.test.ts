@@ -215,6 +215,24 @@ describe("Sidebar redesign & 144fps icon animation invariants", () => {
     assert.match(row, /group-hover:opacity-100/, "SidebarSessionRow hover actions should transition smoothly via GPU opacity/transform");
     assert.match(row, /animate-pulse\s+motion-reduce:animate-none/, "SidebarSessionRow waiting dot should honor reduced motion");
   });
+
+  it("keeps hidden SidebarSessionRow secondary actions out of keyboard Tab order and a11y tree at rest", () => {
+    const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
+    const dockLine = row.match(/className=\{`velox-row-actions[^`\n]*/)?.[0] ?? "";
+    assert.ok(dockLine.length > 0, "expected velox-row-actions dock in SidebarSessionRow");
+    assert.match(
+      dockLine,
+      /\binvisible\b/,
+      "unhovered/unfocused action dock must set visibility: hidden (invisible) so Shift+Tab does not land on hidden Close/Sleep buttons",
+    );
+    assert.match(dockLine, /\bgroup-hover:visible\b/, "action dock must become visible on hover");
+    assert.match(dockLine, /\bgroup-focus-within:visible\b/, "action dock must become visible on focus-within");
+    assert.match(
+      dockLine,
+      /transition-\[[^\]]*visibility[^\]]*\]/,
+      "action dock transition should include visibility so fade-out stays smooth before hiding",
+    );
+  });
 });
 
 describe("144fps GPU compositor motion & cosmic EmptyState invariants", () => {

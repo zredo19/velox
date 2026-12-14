@@ -108,7 +108,7 @@ export interface SceneStyle {
   starColor?: string;
   /** Shooting star streak colour (defaults to starColor). */
   shootingStarColor?: string;
-  /** Multiplier applied to star opacity (`0` hides stars completely, e.g. clean daylight). */
+  /** Multiplier applied to night-sky star opacity (`0` switches layer 0 to subtle static daylight flecks). */
   starOpacityScale?: number;
   /** Max opacity of drifting ambient glyphs/pixels (defaults to 0.30). */
   ambientAlphaMax?: number;
@@ -430,11 +430,14 @@ export function createSpriteScene(style: SceneStyle): Scene {
     ctx.fillStyle = color;
     ctx.globalAlpha = alpha;
     ctx.fillRect(s.x, s.y, px, px);
-    if (s.glint && alpha > 0.44) {
+    const daylightBeacon = starOpacityScale <= 0 && s.beacon && alpha > 0.24;
+    if (s.glint && (alpha > 0.44 || daylightBeacon)) {
       const arm = (s.beacon ? 3.2 : 2.1) / dpr;
       const thin = Math.max(1 / dpr, px * 0.55);
       const mid = (px - thin) * 0.5;
-      ctx.globalAlpha = Math.min(0.65, (alpha - 0.42) * 0.85);
+      ctx.globalAlpha = daylightBeacon
+        ? Math.min(0.28, alpha * 0.65)
+        : Math.min(0.65, (alpha - 0.42) * 0.85);
       ctx.fillRect(s.x - arm, s.y + mid, px + arm * 2, thin);
       ctx.fillRect(s.x + mid, s.y - arm, thin, px + arm * 2);
     }

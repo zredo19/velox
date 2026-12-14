@@ -610,7 +610,7 @@ export const TitleBar = memo(function TitleBar({
           >
             <Sun
               aria-hidden="true"
-              className={`w-3.5 h-3.5 absolute transition-[transform,opacity] duration-200 ease-[var(--velox-ease-spring)] ${
+              className={`w-3.5 h-3.5 absolute transition-[transform,opacity] duration-200 ease-[var(--velox-ease-spring)] motion-reduce:transition-none ${
                 colorMode === "dark"
                   ? "opacity-100 rotate-0 scale-100"
                   : "opacity-0 -rotate-90 scale-50 pointer-events-none"
@@ -618,7 +618,7 @@ export const TitleBar = memo(function TitleBar({
             />
             <Moon
               aria-hidden="true"
-              className={`w-3.5 h-3.5 absolute transition-[transform,opacity] duration-200 ease-[var(--velox-ease-spring)] ${
+              className={`w-3.5 h-3.5 absolute transition-[transform,opacity] duration-200 ease-[var(--velox-ease-spring)] motion-reduce:transition-none ${
                 colorMode === "light"
                   ? "opacity-100 rotate-0 scale-100"
                   : "opacity-0 rotate-90 scale-50 pointer-events-none"
