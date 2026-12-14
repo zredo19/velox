@@ -25,10 +25,12 @@
   --velox-radius-lg: 12px;
   --velox-radius-full: 9999px;
 
-  /* Motion (short, crisp <= 150ms) */
+  /* Motion (crisp, GPU-composited curves tuned for 60–144+ Hz displays) */
   --velox-dur-fast: 100ms;
-  --velox-dur-base: 140ms;
+  --velox-dur-base: 150ms;
+  --velox-dur-smooth: 220ms;
   --velox-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --velox-ease-spring: cubic-bezier(0.22, 1.22, 0.36, 1);
 
   /* Semantic status colors (Dark Mode) */
   --velox-success: #22C55E;

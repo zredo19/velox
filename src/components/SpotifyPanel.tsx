@@ -188,9 +188,9 @@ function Bars({ color = SPOTIFY_GREEN }: { color?: string }) {
       {[0, 1, 2].map((i) => (
         <span
           key={i}
-          className="w-[3px] rounded-sm"
+          className="w-[3px] h-full rounded-sm will-change-transform"
           style={{
-            height: "100%",
+            transformOrigin: "bottom",
             background: color,
             animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate`,
           }}

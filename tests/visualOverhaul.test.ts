@@ -216,3 +216,26 @@ describe("Sidebar redesign & 144fps icon animation invariants", () => {
     assert.match(row, /animate-pulse\s+motion-reduce:animate-none/, "SidebarSessionRow waiting dot should honor reduced motion");
   });
 });
+
+describe("144fps GPU compositor motion & cosmic EmptyState invariants", () => {
+  it("animates velox-eq equalizer bars via GPU transform: scaleY instead of layout-thrashing height", () => {
+    const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+    const eqBlock = css.match(/@keyframes\s+velox-eq\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    assert.ok(eqBlock.length > 0, "expected @keyframes velox-eq in src/index.css");
+    assert.match(eqBlock, /scaleY\(/, "velox-eq should animate transform: scaleY()");
+    assert.doesNotMatch(eqBlock, /\bheight\s*:/, "velox-eq must not animate layout property height");
+  });
+
+  it("removes layout-thrashing drop-preview transitions and live WebGL backdrop-blur stalls", () => {
+    const split = readFileSync(new URL("../src/components/SplitView.tsx", import.meta.url), "utf8");
+    const search = readFileSync(new URL("../src/components/TerminalSearchBar.tsx", import.meta.url), "utf8");
+    assert.doesNotMatch(split, /transition-\[left,top,width,height\]/, "SplitView drop preview must not transition layout geometry");
+    assert.doesNotMatch(search, /backdrop-blur/, "TerminalSearchBar over live WebGL should not use backdrop-blur");
+  });
+
+  it("renders cosmic nebula veil and starlight layer in EmptyState", () => {
+    const empty = readFileSync(new URL("../src/components/EmptyState.tsx", import.meta.url), "utf8");
+    assert.match(empty, /cosmic-nebula-veil\.jpg/, "EmptyState should layer the bespoke cosmic nebula veil");
+    assert.match(empty, /velox-empty-stars/, "EmptyState should render lightweight starlight geometry");
+  });
+});

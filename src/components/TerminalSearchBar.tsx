@@ -196,7 +196,7 @@ export function TerminalSearchBar({ term, mode, focusRequest, onClose }: Termina
     <div
       role="search"
       aria-label={t("search.aria")}
-      className="absolute right-3 top-2.5 z-30 max-w-[calc(100%-24px)] h-8 pl-2.5 pr-1 flex items-center gap-1 rounded-lg bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] backdrop-blur-[6px] animate-velox-pop-in"
+      className="absolute right-3 top-2.5 z-30 max-w-[calc(100%-24px)] h-8 pl-2.5 pr-1 flex items-center gap-1 rounded-[10px] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] animate-velox-pop-in"
     >
       <Search className="w-3.5 h-3.5 shrink-0 text-[var(--velox-ink-muted)]" />
       <input

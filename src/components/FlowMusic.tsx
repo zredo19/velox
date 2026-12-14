@@ -69,19 +69,20 @@ const SCENE_ICONS: Record<GenerativeSceneId, typeof Music> = {
   brown: Waves,
 };
 
-/** Three bouncing bars while music plays. */
+/** Three bouncing bars while music plays (GPU-composited via transform: scaleY). */
 function Equalizer({ active, color }: { active: boolean; color?: string }) {
   return (
     <span className="flex items-end gap-[2px] h-3 w-3" aria-hidden="true">
       {[0, 1, 2].map((i) => (
         <span
           key={i}
-          className="w-[3px] rounded-sm bg-[var(--velox-accent-soft)]"
+          className="w-[3px] h-full rounded-sm bg-[var(--velox-accent-soft)] will-change-transform"
           style={{
+            transformOrigin: "bottom",
             ...(color ? { background: color } : {}),
             ...(active
-              ? { height: "100%", animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate` }
-              : { height: "35%" }),
+              ? { animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate` }
+              : { transform: "scaleY(0.35)" }),
           }}
         />
       ))}
