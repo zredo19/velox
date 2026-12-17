@@ -715,6 +715,14 @@ fn agy_root() -> Option<PathBuf> {
     Some(dirs::home_dir()?.join(".gemini").join("antigravity-cli"))
 }
 
+/// Every AGY app data dir: the default one plus each isolated account
+/// (`~/.gemini/antigravity-cli-<name>`). Conversation ids are UUIDs, unique across them.
+fn agy_roots() -> Vec<PathBuf> {
+    dirs::home_dir()
+        .map(|home| crate::domain::agent::agy_app_data_dirs(&home))
+        .unwrap_or_default()
+}
+
 /// Read the active Antigravity credential profile name from `~/.gemini/antigravity-cli/profiles/.active`.
 pub fn read_active_agy_profile() -> Option<String> {
     let raw = std::fs::read_to_string(agy_root()?.join("profiles").join(".active")).ok()?;
@@ -752,30 +760,31 @@ pub fn is_agy_subagent_conversation(session_id: &str) -> bool {
     if !is_uuid(session_id) {
         return false;
     }
-    let Some(root) = agy_root() else {
-        return false;
-    };
-    let logs = root
-        .join("brain")
-        .join(session_id)
-        .join(".system_generated")
-        .join("logs");
-    let compact = logs.join("transcript.jsonl");
-    if compact.is_file() {
-        return is_agy_subagent_transcript(&compact);
-    }
-    let full = logs.join("transcript_full.jsonl");
-    if full.is_file() {
-        return is_agy_subagent_transcript(&full);
+    for root in agy_roots() {
+        let logs = root
+            .join("brain")
+            .join(session_id)
+            .join(".system_generated")
+            .join("logs");
+        let compact = logs.join("transcript.jsonl");
+        if compact.is_file() {
+            return is_agy_subagent_transcript(&compact);
+        }
+        let full = logs.join("transcript_full.jsonl");
+        if full.is_file() {
+            return is_agy_subagent_transcript(&full);
+        }
     }
     false
 }
 
 pub fn agy_conversation_exists(session_id: &str) -> bool {
     is_uuid(session_id)
-        && agy_root()
-            .map(|root| root.join("conversations").join(format!("{session_id}.db")))
-            .is_some_and(|p| p.is_file())
+        && agy_roots().iter().any(|root| {
+            root.join("conversations")
+                .join(format!("{session_id}.db"))
+                .is_file()
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -785,58 +794,84 @@ pub struct AgyHistoryEntry {
     pub conversation_id: Option<String>,
 }
 
+/// `(path, len, mtime)` of one `history.jsonl`, the cache key for its parsed entries.
+type AgyHistoryStamp = (PathBuf, u64, SystemTime);
+
 struct AgyHistoryCache {
-    path: PathBuf,
-    len: u64,
-    modified: SystemTime,
+    stamps: Vec<AgyHistoryStamp>,
     entries: Arc<Vec<AgyHistoryEntry>>,
 }
 
 static AGY_HISTORY_CACHE: Mutex<Option<AgyHistoryCache>> = Mutex::new(None);
 
-/// Parse `~/.gemini/antigravity-cli/history.jsonl` (one entry per prompt) in file order,
-/// caching parsed entries by `(path, len, mtime)` so unchanged files are not re-read on 6s ticks.
-pub fn read_agy_history_cached() -> Option<Arc<Vec<AgyHistoryEntry>>> {
-    let path = agy_root()?.join("history.jsonl");
-    let meta = std::fs::metadata(&path).ok()?;
-    let len = meta.len();
-    let modified = meta.modified().ok();
+fn parse_agy_history(raw: &str) -> impl Iterator<Item = AgyHistoryEntry> + '_ {
+    raw.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .map(|v| AgyHistoryEntry {
+            timestamp_ms: v.get("timestamp").and_then(|t| t.as_i64()).unwrap_or(0),
+            workspace: v
+                .get("workspace")
+                .and_then(|w| w.as_str())
+                .map(normalize_path)
+                .unwrap_or_default(),
+            conversation_id: v
+                .get("conversationId")
+                .and_then(|c| c.as_str())
+                .filter(|c| is_uuid(c))
+                .map(ToOwned::to_owned),
+        })
+}
 
-    if let Some(mtime) = modified {
+/// Parse every AGY `history.jsonl` (one entry per prompt; the default account's and each
+/// isolated account's) into one list in time order, caching parsed entries by each file's
+/// `(path, len, mtime)` so unchanged files are not re-read on 6s ticks.
+pub fn read_agy_history_cached() -> Option<Arc<Vec<AgyHistoryEntry>>> {
+    let paths: Vec<PathBuf> = agy_roots()
+        .into_iter()
+        .map(|root| root.join("history.jsonl"))
+        .filter(|p| p.is_file())
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let stamps: Option<Vec<AgyHistoryStamp>> = paths
+        .iter()
+        .map(|p| {
+            let meta = std::fs::metadata(p).ok()?;
+            Some((p.clone(), meta.len(), meta.modified().ok()?))
+        })
+        .collect();
+
+    if let Some(stamps) = stamps.as_ref() {
         let cache = AGY_HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = cache.as_ref() {
-            if entry.path == path && entry.len == len && entry.modified == mtime {
+            if &entry.stamps == stamps {
                 return Some(Arc::clone(&entry.entries));
             }
         }
     }
 
-    let raw = std::fs::read_to_string(&path).ok()?;
-    let entries: Arc<Vec<AgyHistoryEntry>> = Arc::new(
-        raw.lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .map(|v| AgyHistoryEntry {
-                timestamp_ms: v.get("timestamp").and_then(|t| t.as_i64()).unwrap_or(0),
-                workspace: v
-                    .get("workspace")
-                    .and_then(|w| w.as_str())
-                    .map(normalize_path)
-                    .unwrap_or_default(),
-                conversation_id: v
-                    .get("conversationId")
-                    .and_then(|c| c.as_str())
-                    .filter(|c| is_uuid(c))
-                    .map(ToOwned::to_owned),
-            })
-            .collect(),
-    );
+    let mut merged: Vec<AgyHistoryEntry> = Vec::new();
+    let mut files_read = 0;
+    for path in &paths {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            merged.extend(parse_agy_history(&raw));
+            files_read += 1;
+        }
+    }
+    if files_read == 0 {
+        return None;
+    }
+    if files_read > 1 {
+        // Each file is in prompt order; interleave them by time (stable for equal stamps).
+        merged.sort_by_key(|e| e.timestamp_ms);
+    }
+    let entries = Arc::new(merged);
 
-    if let Some(mtime) = modified {
+    if let Some(stamps) = stamps {
         let mut cache = AGY_HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         *cache = Some(AgyHistoryCache {
-            path,
-            len,
-            modified: mtime,
+            stamps,
             entries: Arc::clone(&entries),
         });
     }
@@ -844,7 +879,7 @@ pub fn read_agy_history_cached() -> Option<Arc<Vec<AgyHistoryEntry>>> {
     Some(entries)
 }
 
-/// Parse `~/.gemini/antigravity-cli/history.jsonl` (one entry per prompt) in file order.
+/// Every AGY `history.jsonl` (one entry per prompt), merged in time order.
 pub fn read_agy_history() -> Option<Vec<AgyHistoryEntry>> {
     read_agy_history_cached().map(|arc| (*arc).clone())
 }
