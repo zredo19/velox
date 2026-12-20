@@ -653,13 +653,6 @@ export function App() {
   const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const handleCloseThemes = useCallback(() => setThemesOpen(false), []);
   const handleClearSelectedRemote = useCallback(() => setSelectedRemote(null), []);
-  // Opening the graph leaves any remote terminal; selecting a remote target closes the graph,
-  // so the remote is already null whenever the graph is open.
-  const handleToggleGraph = useCallback(() => {
-    setSelectedRemote(null);
-    setGraphOpen((v) => !v);
-  }, []);
-  const handleCloseGraph = useCallback(() => setGraphOpen(false), []);
   const handleToggleHud = useCallback(() => {
     const next = hudStateRef.current === "on" ? "closing" : "on";
     saveHudMode(next === "on");
@@ -669,6 +662,14 @@ export function App() {
     }
     setHudState(next);
   }, []);
+  // Opening the graph leaves any remote terminal; selecting a remote target closes the graph,
+  // so the remote is already null whenever the graph is open.
+  const handleToggleGraph = useCallback(() => {
+    setSelectedRemote(null);
+    if (!graphOpen && hudStateRef.current === "on") handleToggleHud();
+    setGraphOpen((v) => !v);
+  }, [graphOpen, handleToggleHud]);
+  const handleCloseGraph = useCallback(() => setGraphOpen(false), []);
   useEffect(() => {
     if (hudState !== "closing") return;
     const timer = window.setTimeout(() => setHudState("off"), HUD_EXIT_MS);
@@ -714,10 +715,16 @@ export function App() {
     },
     [closeWorktreeSession, showToast, t],
   );
-  const handleSelectRemoteTarget = useCallback((target: SelectedRemoteTarget | null) => {
-    if (target) setGraphOpen(false);
-    setSelectedRemote(target);
-  }, []);
+  const handleSelectRemoteTarget = useCallback(
+    (target: SelectedRemoteTarget | null) => {
+      if (target) {
+        setGraphOpen(false);
+        if (hudStateRef.current === "on") handleToggleHud();
+      }
+      setSelectedRemote(target);
+    },
+    [handleToggleHud],
+  );
 
   const handleSelectTheme = useCallback(
     (pref: ThemePreference) => {

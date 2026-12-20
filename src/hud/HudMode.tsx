@@ -6,7 +6,7 @@
 import "@fontsource-variable/jetbrains-mono";
 import "./hud.css";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { Maximize2, Minimize2, X } from "lucide-react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import HudHero from "./hero/HudHero";
 import type { HeroCallout, HeroPalette, HeroSceneId, HeroStats, HeroTransitionKind } from "./hero/types";
 import type { HudEvent, HudSignals } from "./data/types";
@@ -16,6 +16,21 @@ import { useT } from "../i18n";
 import { CalloutLayer, type CalloutLayerHandle } from "./shell/Callouts";
 import { setFramePaused } from "./shell/frameLoop";
 import { useHeroMode } from "./shell/useHeroMode";
+import { Brackets } from "./panels/Primitives";
+import { TopStrip } from "./panels/TopStrip";
+import { SessionRouter } from "./panels/SessionRouter";
+import { QuotaGauges } from "./panels/QuotaGauges";
+import { EvidenceMatrix } from "./panels/EvidenceMatrix";
+import { Handoffs } from "./panels/Handoffs";
+import { Throughput } from "./panels/Throughput";
+import { EventLog } from "./panels/EventLog";
+import { Ticker } from "./panels/Ticker";
+
+export interface HudModeData {
+  signals: HudSignals | null;
+  events: readonly HudEvent[];
+  log: readonly HudEvent[];
+}
 
 export interface HudModeProps {
   /** True during the 400 ms exit fade; App unmounts the HUD afterwards. */
@@ -27,6 +42,8 @@ export interface HudModeProps {
   team: TeamSnapshot | null;
   usageSnapshot: UsageSnapshot | null;
   onExit: () => void;
+  /** Optional injected data (used by the dev shell preview to supply mocks). */
+  data?: HudModeData;
 }
 
 const DEFAULT_PALETTE: HeroPalette = {
@@ -37,10 +54,59 @@ const DEFAULT_PALETTE: HeroPalette = {
   ink: "#e6e9ef",
 };
 
+const EMPTY_EVENTS: readonly HudEvent[] = [];
 const BOOT_MS = 1200;
 const BANNER_MS = 1800;
+const PANEL_THROTTLE_MS = 250;
 
-export default function HudMode({ closing, sessions, activeSessionId, onExit }: HudModeProps) {
+function useThrottledPanelData(signals: HudSignals | null, log: readonly HudEvent[]) {
+  const [snap, setSnap] = useState<{ signals: HudSignals | null; log: readonly HudEvent[] }>({
+    signals,
+    log,
+  });
+  const lastMsRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<{ signals: HudSignals | null; log: readonly HudEvent[] } | null>(null);
+
+  useEffect(() => {
+    const now = performance.now();
+    const elapsed = now - lastMsRef.current;
+    if (elapsed >= PANEL_THROTTLE_MS || snap.signals === null) {
+      lastMsRef.current = now;
+      pendingRef.current = null;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      setSnap({ signals, log });
+      return;
+    }
+    pendingRef.current = { signals, log };
+    if (timerRef.current === null) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        const latest = pendingRef.current;
+        pendingRef.current = null;
+        if (latest) {
+          lastMsRef.current = performance.now();
+          setSnap(latest);
+        }
+      }, PANEL_THROTTLE_MS - elapsed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signals, log]);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  return snap;
+}
+
+export default function HudMode({ closing, sessions, activeSessionId, onExit, data }: HudModeProps) {
   const t = useT();
   const mode = useHeroMode();
   const [focus, setFocus] = useState(false);
@@ -55,9 +121,17 @@ export default function HudMode({ closing, sessions, activeSessionId, onExit }: 
   const statsRef = useRef<HeroStats | null>(null);
   const calloutsRef = useRef<CalloutLayerHandle | null>(null);
 
-  // T5 replaces these with useHudSignals().
-  const signals: HudSignals | null = null;
-  const events: readonly HudEvent[] = useMemo(() => [], []);
+  // T5 (velox #7) replaces these placeholders with:
+  // const hookData = useHudData({ sessions, activeSessionId, activity, workingSinceRef, team, usageSnapshot }, !data);
+  const signals: HudSignals | null = data?.signals ?? null;
+  const events: readonly HudEvent[] = data?.events ?? EMPTY_EVENTS;
+  const log: readonly HudEvent[] = data?.log ?? EMPTY_EVENTS;
+
+  const panelData = useThrottledPanelData(signals, log);
+  const panelSessions = panelData.signals?.sessions ?? [];
+  const panelLinks = panelData.signals?.links ?? [];
+  const activeCount = panelData.signals?.counts.working ?? 0;
+  const nowMs = panelData.signals?.at ?? Date.now();
 
   useEffect(() => {
     const timer = window.setTimeout(() => setBooting(false), BOOT_MS);
@@ -94,7 +168,10 @@ export default function HudMode({ closing, sessions, activeSessionId, onExit }: 
     if (kind === "iris") setFlash((n) => n + 1);
   }, []);
 
-  const active = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const active = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId],
+  );
   const style = {
     "--hud-accent": scene.palette.primary,
     "--hud-accent-2": scene.palette.secondary,
@@ -125,7 +202,9 @@ export default function HudMode({ closing, sessions, activeSessionId, onExit }: 
         <CalloutLayer register={registerCallouts} />
         <div className="hud-hero-title">
           <span className="hud-hero-title-main">{scene.title}</span>
-          <span className="hud-hero-title-sub">HERO // {mode.toUpperCase()}</span>
+          <span className="hud-hero-title-sub">
+            HERO // {mode.toUpperCase()} · {panelSessions.length} NODES
+          </span>
         </div>
         <Brackets />
         {banner && (
@@ -136,26 +215,26 @@ export default function HudMode({ closing, sessions, activeSessionId, onExit }: 
         )}
       </div>
 
-      <header className="hud-top hud-reveal" style={{ "--i": 1 } as CSSProperties}>
-        <span className="hud-brand">VELOX</span>
-        <span className="hud-label">{scene.title}</span>
-        <span className="hud-top-fill" />
-        <button type="button" className="hud-icon-btn" onClick={onExit} title={t("hud.exit")} aria-label={t("hud.exit")}>
-          <X aria-hidden="true" />
-        </button>
-      </header>
+      <TopStrip
+        sceneTitle={scene.title}
+        mode={mode}
+        signals={panelData.signals}
+        statsRef={statsRef}
+        exitLabel={t("hud.exit")}
+        onExit={onExit}
+      />
 
       <aside className="hud-right">
-        {["SESSION ROUTER", "QUOTA", "EVIDENCE MATRIX", "HANDOFFS", "THROUGHPUT"].map((name, i) => (
-          <section key={name} className="hud-panel hud-reveal" style={{ "--i": i + 2 } as CSSProperties}>
-            <h3 className="hud-panel-title">{name}</h3>
-          </section>
-        ))}
+        <SessionRouter sessions={panelSessions} activeCount={activeCount} />
+        <QuotaGauges signals={panelData.signals} />
+        <EvidenceMatrix sessions={panelSessions} palette={scene.palette} />
+        <Handoffs log={panelData.log} links={panelLinks} sessions={panelSessions} nowMs={nowMs} />
+        <Throughput signals={panelData.signals} palette={scene.palette} />
       </aside>
 
       <section className="hud-term-frame hud-reveal" style={{ "--i": 3 } as CSSProperties}>
         <div className="hud-term-head">
-          <span className="hud-live-dot" />
+          <span className="hud-live-dot" data-mode={mode} />
           <span className="hud-label hud-term-title">LIVE // {active?.title ?? "NO SESSION"}</span>
           <button
             type="button"
@@ -172,11 +251,14 @@ export default function HudMode({ closing, sessions, activeSessionId, onExit }: 
         <Brackets />
       </section>
 
-      <section className="hud-log hud-panel hud-reveal" style={{ "--i": 4 } as CSSProperties}>
-        <h3 className="hud-panel-title">EVENT LOG</h3>
-      </section>
+      <EventLog log={panelData.log} sessions={panelSessions} />
 
-      <footer className="hud-ticker hud-reveal" style={{ "--i": 5 } as CSSProperties} />
+      <Ticker
+        log={panelData.log}
+        sessions={panelSessions}
+        turnsToday={panelData.signals?.totals.turnsToday ?? null}
+        mode={mode}
+      />
 
       {flash > 0 && <div key={flash} className="hud-flash" aria-hidden="true" />}
       <div className="hud-boot" aria-hidden="true">
@@ -184,16 +266,5 @@ export default function HudMode({ closing, sessions, activeSessionId, onExit }: 
         <div className="hud-boot-text">SYSTEM ONLINE</div>
       </div>
     </div>
-  );
-}
-
-function Brackets() {
-  return (
-    <span className="hud-brackets" aria-hidden="true">
-      <i />
-      <i />
-      <i />
-      <i />
-    </span>
   );
 }

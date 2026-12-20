@@ -70,6 +70,16 @@ describe("App HUD integration", () => {
   it("marks the split root so the HUD can place it with CSS only", () => {
     assert.match(read("../src/components/SplitView.tsx"), /data-velox-split/);
   });
+
+  it("exits the HUD via handleToggleHud when opening the graph or selecting a remote session", () => {
+    const graphMatch = app.match(/const handleToggleGraph = useCallback\(\(\) => \{[\s\S]*?\}, \[[^\]]*\]\);/);
+    assert.ok(graphMatch, "handleToggleGraph should exist");
+    assert.match(graphMatch[0], /!graphOpen && hudStateRef\.current === "on"\) handleToggleHud\(\)/);
+
+    const remoteMatch = app.match(/const handleSelectRemoteTarget = useCallback\([\s\S]*?\}, \[[^\]]*\]\);/);
+    assert.ok(remoteMatch, "handleSelectRemoteTarget should exist");
+    assert.match(remoteMatch[0], /hudStateRef\.current === "on"\) handleToggleHud\(\)/);
+  });
 });
 
 describe("hud.css scope", () => {
