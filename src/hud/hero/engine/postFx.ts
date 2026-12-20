@@ -1,8 +1,9 @@
 /**
  * Post-processing pipeline for the hero engine:
- * HDR HalfFloat scene targets -> UnrealBloomPass -> single final shader pass
- * carrying transitions (iris inversion, glitch cut, cross-zoom), ACES tone mapping,
- * subtle chromatic aberration, animated film grain, vignette, scanlines, and punch.
+ * HDR HalfFloat scene targets -> UnrealBloomPass -> GPU auto-exposure (64x36 -> 16x9 -> 4x2 -> 1x1
+ * with ~0.5 s adaptation clamped to [0.35, 1.15]) -> single final shader pass carrying transitions
+ * (iris inversion, glitch cut, cross-zoom), ACES tone mapping, subtle chromatic aberration,
+ * animated film grain, vignette, faint scanlines, and event punch exposure.
  */
 import * as THREE from "three";
 import { FullScreenQuad } from "three/examples/jsm/postprocessing/Pass.js";
@@ -15,6 +16,11 @@ export const TRANSITION_CODE: Record<HeroTransitionKind, number> = {
   zoom: 3,
 };
 
+export const AUTO_EXPOSURE_MIN = 0.35;
+export const AUTO_EXPOSURE_MAX = 1.15;
+export const AUTO_EXPOSURE_ADAPT_SEC = 0.5;
+export const AUTO_EXPOSURE_KEY = 0.16;
+
 export interface PostFxFrameParams {
   timeSec: number;
   exposure: number;
@@ -25,11 +31,80 @@ export interface PostFxFrameParams {
   irisCenterY: number;
 }
 
-const FINAL_VERTEX_SHADER = /* glsl */ `
+const FULLSCREEN_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
   void main() {
     vUv = uv;
     gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+// Samples the HDR buffer over a 4x4 sub-grid per pixel of the 64x36 luminance map.
+const LUM_EXTRACT_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+  uniform sampler2D tSrc;
+  uniform vec2 uTexelStep;
+  varying vec2 vUv;
+
+  void main() {
+    float acc = 0.0;
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        vec2 off = (vec2(float(x), float(y)) - 1.5) * uTexelStep;
+        vec3 c = clamp(texture2D(tSrc, clamp(vUv + off, 0.0, 1.0)).rgb, vec3(0.0), vec3(6.0));
+        acc += dot(c, vec3(0.2126, 0.7152, 0.0722));
+      }
+    }
+    float lum = acc / 16.0;
+    gl_FragColor = vec4(lum, lum, lum, 1.0);
+  }
+`;
+
+// Generic box downsample pass used for 64x36 -> 16x9 -> 4x2 -> 1x1.
+const LUM_DOWNSAMPLE_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+  uniform sampler2D tSrc;
+  uniform vec2 uTexelStep;
+  varying vec2 vUv;
+
+  void main() {
+    float acc = 0.0;
+    acc += texture2D(tSrc, clamp(vUv + vec2(-1.5, -0.5) * uTexelStep, 0.0, 1.0)).r;
+    acc += texture2D(tSrc, clamp(vUv + vec2(-0.5, -0.5) * uTexelStep, 0.0, 1.0)).r;
+    acc += texture2D(tSrc, clamp(vUv + vec2( 0.5, -0.5) * uTexelStep, 0.0, 1.0)).r;
+    acc += texture2D(tSrc, clamp(vUv + vec2( 1.5, -0.5) * uTexelStep, 0.0, 1.0)).r;
+    acc += texture2D(tSrc, clamp(vUv + vec2(-1.5,  0.5) * uTexelStep, 0.0, 1.0)).r;
+    acc += texture2D(tSrc, clamp(vUv + vec2(-0.5,  0.5) * uTexelStep, 0.0, 1.0)).r;
+    acc += texture2D(tSrc, clamp(vUv + vec2( 0.5,  0.5) * uTexelStep, 0.0, 1.0)).r;
+    acc += texture2D(tSrc, clamp(vUv + vec2( 1.5,  0.5) * uTexelStep, 0.0, 1.0)).r;
+    float lum = acc / 8.0;
+    gl_FragColor = vec4(lum, lum, lum, 1.0);
+  }
+`;
+
+// Exponentially adapts a 1x1 exposure value toward clamp(key / lum, 0.35, 1.15) over ~0.5 s.
+const LUM_ADAPT_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+  uniform sampler2D tPrev;
+  uniform sampler2D tLum;
+  uniform float uDt;
+  uniform float uFirstFrame;
+  uniform float uKey;
+  uniform float uMinExp;
+  uniform float uMaxExp;
+  uniform float uAdaptSec;
+
+  void main() {
+    float curLum = max(texture2D(tLum, vec2(0.5)).r, 0.001);
+    float targetExp = clamp(uKey / max(curLum, 0.06), uMinExp, uMaxExp);
+    float adapted = targetExp;
+    if (uFirstFrame < 0.5) {
+      float prevExp = clamp(texture2D(tPrev, vec2(0.5)).r, uMinExp, uMaxExp);
+      float alpha = 1.0 - exp(-max(uDt, 0.0) / max(uAdaptSec, 0.05));
+      adapted = mix(prevExp, targetExp, alpha);
+    }
+    adapted = clamp(adapted, uMinExp, uMaxExp);
+    gl_FragColor = vec4(adapted, adapted, adapted, 1.0);
   }
 `;
 
@@ -38,6 +113,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
 
   uniform sampler2D tSceneA;
   uniform sampler2D tSceneB;
+  uniform sampler2D tAutoExposure;
   uniform vec2 uResolution;
   uniform float uTime;
   uniform int uTransitionKind;
@@ -113,13 +189,12 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
     return acc / totalW;
   }
 
-  vec3 toDisplay(vec3 hdr) {
-    return linearToSrgb(acesFilm(max(hdr, vec3(0.0)) * uExposure));
+  vec3 toDisplay(vec3 hdr, float autoExp) {
+    return linearToSrgb(acesFilm(max(hdr, vec3(0.0)) * autoExp * uExposure));
   }
 
   vec3 invertCrisp(vec3 disp) {
     vec3 inv = 1.0 - disp;
-    // Slight cool-alabaster archival tint matching the reference lens contrast.
     vec3 tinted = inv * vec3(0.985, 0.982, 0.972);
     return mix(inv, smoothstep(0.0, 1.0, tinted), 0.16);
   }
@@ -131,6 +206,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
     vec2 radDir = normalize(centered + vec2(1e-5));
     float edgeDist = length(centered * vec2(aspect, 1.0));
     float baseChroma = uChroma * (0.35 + edgeDist * 1.15);
+    float autoExp = clamp(texture2D(tAutoExposure, vec2(0.5)).r, 0.35, 1.15);
 
     vec3 disp = vec3(0.0);
     float invertMask = 0.0;
@@ -153,11 +229,10 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
         float pxWidth = 1.6 / max(uResolution.y, 1.0);
         float inside = 1.0 - smoothstep(r - pxWidth, r + pxWidth, dist);
 
-        // Magnify slightly inside the inverted lens.
         float mag = 1.0 + 0.065 * inside;
         vec2 sampleUv = uIrisCenter + (uv - uIrisCenter) / mag;
-        vec3 hdrA = sampleWithChroma(tSceneA, sampleUv, radDir, baseChroma + inside * 0.0014);
-        vec3 normA = toDisplay(hdrA);
+        vec3 hdrA = sampleWithChroma(tSceneA, sampleUv, radDir, baseChroma + inside * 0.0005);
+        vec3 normA = toDisplay(hdrA, autoExp);
         vec3 invA = invertCrisp(normA);
         disp = mix(normA, invA, inside);
         invertMask = inside;
@@ -173,7 +248,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
         float zoom = mix(1.06, 1.0, k);
         vec2 uvB = vec2(0.5) + (uv - vec2(0.5)) / zoom;
         vec3 hdrB = sampleWithChroma(tSceneB, uvB, radDir, baseChroma + (1.0 - k) * 0.003);
-        vec3 normB = toDisplay(hdrB);
+        vec3 normB = toDisplay(hdrB, autoExp);
         vec3 invB = invertCrisp(normB);
         disp = mix(invB, normB, k);
         invertMask = 1.0 - k;
@@ -201,8 +276,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
       vec3 hdrA = sampleWithChroma(tSceneA, guv, hDir, split);
       vec3 hdrB = sampleWithChroma(tSceneB, guv, hDir, split);
       vec3 hdr = mix(hdrA, hdrB, showB);
-      disp = toDisplay(hdr);
-      // Brief flash along active tear strips.
+      disp = toDisplay(hdr, autoExp);
       disp += vec3(0.18, 0.14, 0.2) * step(0.012, abs(tear)) * env;
     } else if (uTransitionKind == 3) {
       // Cross-zoom: radial blur zooming A in and B out with smooth blend.
@@ -213,23 +287,23 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
       float scaleB = mix(0.62, 1.0, mixT);
       vec3 hdrA = sampleZoomBlur(tSceneA, uv, vec2(0.5), scaleA, blurEnv, baseChroma);
       vec3 hdrB = sampleZoomBlur(tSceneB, uv, vec2(0.5), scaleB, blurEnv, baseChroma);
-      disp = toDisplay(mix(hdrA, hdrB, mixT));
+      disp = toDisplay(mix(hdrA, hdrB, mixT), autoExp);
     } else {
       vec3 hdr = sampleWithChroma(tSceneA, uv, radDir, baseChroma);
-      disp = toDisplay(hdr);
+      disp = toDisplay(hdr, autoExp);
     }
 
     // Soft vignette (attenuated when inverted so iris frame remains bright and clean).
-    float vig = 1.0 - smoothstep(0.42, 1.05, length(centered * vec2(1.08, 0.98))) * uVignette;
+    float vig = 1.0 - smoothstep(0.45, 1.08, length(centered * vec2(1.08, 0.98))) * uVignette;
     disp *= mix(vig, mix(1.0, vig, 0.28), invertMask);
 
-    // Very faint horizontal scanlines.
-    float scan = sin(gl_FragCoord.y * PI * 0.92) * 0.5 + 0.5;
-    disp *= 1.0 - (1.0 - scan) * uScanlines * mix(1.0, 0.55, invertMask);
+    // Pixel-aligned faint scanlines (no beat-frequency moire banding).
+    float scan = sin(gl_FragCoord.y * PI) * 0.5 + 0.5;
+    disp *= 1.0 - (1.0 - scan) * uScanlines * mix(1.0, 0.45, invertMask);
 
     // Animated film grain.
     float grainSeed = hash12(gl_FragCoord.xy + vec2(fract(uTime * 13.7) * 511.0, fract(uTime * 7.3) * 389.0));
-    float grain = (grainSeed - 0.5) * uGrain * mix(1.0, 0.72, invertMask);
+    float grain = (grainSeed - 0.5) * uGrain * mix(1.0, 0.65, invertMask);
     disp += vec3(grain);
 
     // Razor-thin bright lens rim for the iris transition.
@@ -255,12 +329,12 @@ export interface PostFxPipeline {
   dispose(): void;
 }
 
-function createHdrTarget(pxWidth: number, pxHeight: number): THREE.WebGLRenderTarget {
+function createHdrTarget(pxWidth: number, pxHeight: number, depthBuffer = true): THREE.WebGLRenderTarget {
   const rt = new THREE.WebGLRenderTarget(pxWidth, pxHeight, {
     type: THREE.HalfFloatType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
-    depthBuffer: true,
+    depthBuffer,
     stencilBuffer: false,
   });
   rt.texture.colorSpace = THREE.LinearSRGBColorSpace;
@@ -276,16 +350,68 @@ export function createPostFxPipeline(
   const pxW = Math.max(1, Math.floor(width * dpr));
   const pxH = Math.max(1, Math.floor(height * dpr));
 
-  const rtSceneA = createHdrTarget(pxW, pxH);
-  const rtSceneB = createHdrTarget(pxW, pxH);
+  const rtSceneA = createHdrTarget(pxW, pxH, true);
+  const rtSceneB = createHdrTarget(pxW, pxH, true);
 
-  const bloomPass = new UnrealBloomPass(new THREE.Vector2(pxW, pxH), 0.65, 0.48, 0.68);
+  // Auto-exposure luminance chain (no CPU readPixels stalls).
+  const rtLum0 = createHdrTarget(64, 36, false);
+  const rtLum1 = createHdrTarget(16, 9, false);
+  const rtLum2 = createHdrTarget(4, 2, false);
+  const rtLum3 = createHdrTarget(1, 1, false);
+  let rtAdaptPrev = createHdrTarget(1, 1, false);
+  let rtAdaptNext = createHdrTarget(1, 1, false);
+  let isFirstFrame = true;
+
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(pxW, pxH), 0.65, 0.45, 0.68);
   bloomPass.renderToScreen = false;
+
+  const lumExtractMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      tSrc: { value: rtSceneA.texture },
+      uTexelStep: { value: new THREE.Vector2(1 / 256, 1 / 144) },
+    },
+    vertexShader: FULLSCREEN_VERTEX_SHADER,
+    fragmentShader: LUM_EXTRACT_FRAGMENT_SHADER,
+    toneMapped: false,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const lumDownsampleMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      tSrc: { value: rtLum0.texture },
+      uTexelStep: { value: new THREE.Vector2(1 / 64, 1 / 36) },
+    },
+    vertexShader: FULLSCREEN_VERTEX_SHADER,
+    fragmentShader: LUM_DOWNSAMPLE_FRAGMENT_SHADER,
+    toneMapped: false,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const lumAdaptMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      tPrev: { value: rtAdaptPrev.texture },
+      tLum: { value: rtLum3.texture },
+      uDt: { value: 1 / 60 },
+      uFirstFrame: { value: 1.0 },
+      uKey: { value: AUTO_EXPOSURE_KEY },
+      uMinExp: { value: AUTO_EXPOSURE_MIN },
+      uMaxExp: { value: AUTO_EXPOSURE_MAX },
+      uAdaptSec: { value: AUTO_EXPOSURE_ADAPT_SEC },
+    },
+    vertexShader: FULLSCREEN_VERTEX_SHADER,
+    fragmentShader: LUM_ADAPT_FRAGMENT_SHADER,
+    toneMapped: false,
+    depthTest: false,
+    depthWrite: false,
+  });
 
   const finalMaterial = new THREE.ShaderMaterial({
     uniforms: {
       tSceneA: { value: rtSceneA.texture },
       tSceneB: { value: rtSceneB.texture },
+      tAutoExposure: { value: rtAdaptPrev.texture },
       uResolution: { value: new THREE.Vector2(pxW, pxH) },
       uTime: { value: 0 },
       uTransitionKind: { value: 0 },
@@ -293,11 +419,11 @@ export function createPostFxPipeline(
       uIrisCenter: { value: new THREE.Vector2(0.58, 0.46) },
       uExposure: { value: 1.0 },
       uChroma: { value: 0.001 },
-      uGrain: { value: 0.022 },
+      uGrain: { value: 0.018 },
       uVignette: { value: 0.34 },
-      uScanlines: { value: 0.028 },
+      uScanlines: { value: 0.012 },
     },
-    vertexShader: FINAL_VERTEX_SHADER,
+    vertexShader: FULLSCREEN_VERTEX_SHADER,
     fragmentShader: FINAL_FRAGMENT_SHADER,
     toneMapped: false,
     depthTest: false,
@@ -313,6 +439,55 @@ export function createPostFxPipeline(
     rtSceneB.setSize(rw, rh);
     bloomPass.setSize(rw, rh);
     (finalMaterial.uniforms.uResolution.value as THREE.Vector2).set(rw, rh);
+  };
+
+  const updateAutoExposure = (
+    renderer: THREE.WebGLRenderer,
+    sourceTarget: THREE.WebGLRenderTarget,
+    dtSec: number,
+  ) => {
+    // Extract 64x36 linear luminance map from the active HDR buffer.
+    lumExtractMaterial.uniforms.tSrc.value = sourceTarget.texture;
+    (lumExtractMaterial.uniforms.uTexelStep.value as THREE.Vector2).set(
+      1 / (64 * 4),
+      1 / (36 * 4),
+    );
+    fsQuad.material = lumExtractMaterial;
+    renderer.setRenderTarget(rtLum0);
+    fsQuad.render(renderer);
+
+    // Downsample 64x36 -> 16x9.
+    fsQuad.material = lumDownsampleMaterial;
+    lumDownsampleMaterial.uniforms.tSrc.value = rtLum0.texture;
+    (lumDownsampleMaterial.uniforms.uTexelStep.value as THREE.Vector2).set(1 / 64, 1 / 36);
+    renderer.setRenderTarget(rtLum1);
+    fsQuad.render(renderer);
+
+    // Downsample 16x9 -> 4x2.
+    lumDownsampleMaterial.uniforms.tSrc.value = rtLum1.texture;
+    (lumDownsampleMaterial.uniforms.uTexelStep.value as THREE.Vector2).set(1 / 16, 1 / 9);
+    renderer.setRenderTarget(rtLum2);
+    fsQuad.render(renderer);
+
+    // Downsample 4x2 -> 1x1.
+    lumDownsampleMaterial.uniforms.tSrc.value = rtLum2.texture;
+    (lumDownsampleMaterial.uniforms.uTexelStep.value as THREE.Vector2).set(1 / 4, 1 / 2);
+    renderer.setRenderTarget(rtLum3);
+    fsQuad.render(renderer);
+
+    // Adapt over ~0.5 s clamped to [0.35, 1.15].
+    lumAdaptMaterial.uniforms.tPrev.value = rtAdaptPrev.texture;
+    lumAdaptMaterial.uniforms.tLum.value = rtLum3.texture;
+    lumAdaptMaterial.uniforms.uDt.value = dtSec;
+    lumAdaptMaterial.uniforms.uFirstFrame.value = isFirstFrame ? 1.0 : 0.0;
+    fsQuad.material = lumAdaptMaterial;
+    renderer.setRenderTarget(rtAdaptNext);
+    fsQuad.render(renderer);
+
+    const swap = rtAdaptPrev;
+    rtAdaptPrev = rtAdaptNext;
+    rtAdaptNext = swap;
+    isFirstFrame = false;
   };
 
   const render = (
@@ -339,14 +514,12 @@ export function createPostFxPipeline(
       renderer.render(sceneB, cameraB);
 
       if (params.transitionKind === "iris") {
-        // Iris shows only A before cut (0.56) and only B after cut, so bloom just the visible one.
         if (params.transitionProgress < 0.56) {
           bloomPass.render(renderer, rtSceneA, rtSceneA, dtSec, false);
         } else {
           bloomPass.render(renderer, rtSceneB, rtSceneB, dtSec, false);
         }
       } else {
-        // Glitch and cross-zoom blend both scenes together, so both get HDR bloom.
         bloomPass.render(renderer, rtSceneA, rtSceneA, dtSec, false);
         bloomPass.render(renderer, rtSceneB, rtSceneB, dtSec, false);
       }
@@ -354,17 +527,25 @@ export function createPostFxPipeline(
       bloomPass.render(renderer, rtSceneA, rtSceneA, dtSec, false);
     }
 
-    // 2. Final composite + ACES + optical post-FX pass to screen.
+    // 2. Gentle GPU auto-exposure measured on the currently dominant bloomed HDR target.
+    const measureTarget =
+      transitioning && params.transitionProgress >= 0.56 ? rtSceneB : rtSceneA;
+    updateAutoExposure(renderer, measureTarget, dtSec);
+
+    // 3. Final composite + ACES + optical post-FX pass to screen.
     const u = finalMaterial.uniforms;
     u.tSceneA.value = rtSceneA.texture;
     u.tSceneB.value = transitioning ? rtSceneB.texture : rtSceneA.texture;
+    u.tAutoExposure.value = rtAdaptPrev.texture;
     u.uTime.value = params.timeSec;
-    u.uTransitionKind.value = transitioning && params.transitionKind ? TRANSITION_CODE[params.transitionKind] : 0;
+    u.uTransitionKind.value =
+      transitioning && params.transitionKind ? TRANSITION_CODE[params.transitionKind] : 0;
     u.uTransitionProgress.value = params.transitionProgress;
     (u.uIrisCenter.value as THREE.Vector2).set(params.irisCenterX, params.irisCenterY);
     u.uExposure.value = params.exposure;
     u.uChroma.value = params.chroma;
 
+    fsQuad.material = finalMaterial;
     renderer.setRenderTarget(null);
     renderer.clear(true, false, false);
     fsQuad.render(renderer);
@@ -375,7 +556,16 @@ export function createPostFxPipeline(
   const dispose = () => {
     rtSceneA.dispose();
     rtSceneB.dispose();
+    rtLum0.dispose();
+    rtLum1.dispose();
+    rtLum2.dispose();
+    rtLum3.dispose();
+    rtAdaptPrev.dispose();
+    rtAdaptNext.dispose();
     bloomPass.dispose();
+    lumExtractMaterial.dispose();
+    lumDownsampleMaterial.dispose();
+    lumAdaptMaterial.dispose();
     finalMaterial.dispose();
     fsQuad.dispose();
   };
