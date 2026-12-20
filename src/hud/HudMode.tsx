@@ -10,6 +10,7 @@ import { Maximize2, Minimize2 } from "lucide-react";
 import HudHero from "./hero/HudHero";
 import type { HeroCallout, HeroPalette, HeroSceneId, HeroStats, HeroTransitionKind } from "./hero/types";
 import type { HudEvent, HudSignals } from "./data/types";
+import { useHudData } from "./data/useHudData";
 import type { AgentActivity } from "../lib/agentActivity";
 import type { SessionRecord, TeamSnapshot, UsageSnapshot } from "../types/ipc";
 import { useT } from "../i18n";
@@ -54,7 +55,6 @@ const DEFAULT_PALETTE: HeroPalette = {
   ink: "#e6e9ef",
 };
 
-const EMPTY_EVENTS: readonly HudEvent[] = [];
 const BOOT_MS = 1200;
 const BANNER_MS = 1800;
 const PANEL_THROTTLE_MS = 250;
@@ -106,7 +106,17 @@ function useThrottledPanelData(signals: HudSignals | null, log: readonly HudEven
   return snap;
 }
 
-export default function HudMode({ closing, sessions, activeSessionId, onExit, data }: HudModeProps) {
+export default function HudMode({
+  closing,
+  sessions,
+  activeSessionId,
+  activity,
+  workingSinceRef,
+  team,
+  usageSnapshot,
+  onExit,
+  data,
+}: HudModeProps) {
   const t = useT();
   const mode = useHeroMode();
   const [focus, setFocus] = useState(false);
@@ -121,11 +131,11 @@ export default function HudMode({ closing, sessions, activeSessionId, onExit, da
   const statsRef = useRef<HeroStats | null>(null);
   const calloutsRef = useRef<CalloutLayerHandle | null>(null);
 
-  // T5 (velox #7) replaces these placeholders with:
-  // const hookData = useHudData({ sessions, activeSessionId, activity, workingSinceRef, team, usageSnapshot }, !data);
-  const signals: HudSignals | null = data?.signals ?? null;
-  const events: readonly HudEvent[] = data?.events ?? EMPTY_EVENTS;
-  const log: readonly HudEvent[] = data?.log ?? EMPTY_EVENTS;
+  const hookData = useHudData(
+    { sessions, activeSessionId, activity, workingSinceRef, team, usageSnapshot },
+    !data,
+  );
+  const { signals, events, log } = data ?? hookData;
 
   const panelData = useThrottledPanelData(signals, log);
   const panelSessions = panelData.signals?.sessions ?? [];
