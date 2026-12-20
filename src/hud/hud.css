@@ -1,0 +1,599 @@
+/*
+ * HUD show-off mode. Every rule is scoped under [data-hud-mode] (set on <main> only while the
+ * mode is on) and this file is imported only by the lazy HudMode chunk, so with the mode off
+ * none of it is loaded or applies. Motion uses transform, opacity and clip-path only.
+ */
+
+/* ---- Layout grid (shared by the HUD shell and the real terminal) ------------------------ */
+main[data-hud-mode] {
+  --hud-gap: 8px;
+  --hud-top: 30px;
+  --hud-tick: 24px;
+  --hud-right: clamp(300px, 25%, 400px);
+  --hud-term-h: 42%;
+  --hud-term-frac: 0.64;
+  --hud-term-head: 24px;
+  --hud-center-w: calc(100% - var(--hud-right) - var(--hud-gap) * 3);
+  --hud-term-w: calc(var(--hud-center-w) * var(--hud-term-frac));
+  --hud-hair: rgba(255, 255, 255, 0.1);
+  --hud-hair-strong: rgba(255, 255, 255, 0.16);
+  --hud-dim: rgba(230, 233, 239, 0.46);
+  --hud-faint: rgba(230, 233, 239, 0.28);
+  --hud-glass: rgba(7, 8, 12, 0.72);
+  --hud-warn: #ffb347;
+  --hud-bad: #ff5370;
+  --hud-good: #7cf7a4;
+  --hud-font: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+  background: #050507 !important;
+}
+
+main[data-hud-mode]:has(.hud-root[data-hud-focus]) {
+  --hud-term-h: 68%;
+  --hud-term-frac: 0.74;
+}
+
+/* The real terminal, moved into the slot with CSS only (never re-parented). */
+main[data-hud-mode] [data-velox-split] {
+  position: absolute;
+  left: calc(var(--hud-gap) + 1px);
+  bottom: calc(var(--hud-tick) + var(--hud-gap) + 1px);
+  width: calc(var(--hud-term-w) - 2px);
+  height: calc(var(--hud-term-h) - var(--hud-term-head) - 2px);
+  z-index: 12;
+  border-radius: 0;
+}
+
+main[data-hud-mode] [data-velox-split] [style*="--velox-term-bg"] {
+  --velox-term-bg: rgba(6, 7, 11, 0.86) !important;
+}
+
+/* ---- Root ---------------------------------------------------------------------------- */
+main[data-hud-mode] .hud-root {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  color: var(--hud-ink, #e6e9ef);
+  font-family: var(--hud-font);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  background:
+    radial-gradient(120% 80% at 35% 30%, color-mix(in srgb, var(--hud-accent) 7%, transparent), transparent 60%),
+    #050507;
+  transition: opacity 400ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+main[data-hud-mode] .hud-root[data-hud-out] {
+  opacity: 0;
+}
+
+main[data-hud-mode][data-hud-closing] [data-velox-split] {
+  opacity: 0;
+  transition: opacity 400ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+main[data-hud-mode] .hud-root button {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+main[data-hud-mode] .hud-label {
+  color: var(--hud-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Regions ------------------------------------------------------------------------- */
+main[data-hud-mode] .hud-top {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--hud-top);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 calc(var(--hud-gap) + 2px);
+  border-bottom: 1px solid var(--hud-hair);
+  background: linear-gradient(180deg, rgba(10, 10, 16, 0.92), rgba(6, 6, 10, 0.7));
+  z-index: 3;
+}
+
+main[data-hud-mode] .hud-top::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 22%;
+  height: 1px;
+  background: var(--hud-accent);
+  box-shadow: 0 0 10px var(--hud-accent);
+}
+
+main[data-hud-mode] .hud-brand {
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  color: var(--hud-ink, #fff);
+}
+
+main[data-hud-mode] .hud-top-fill {
+  flex: 1;
+}
+
+main[data-hud-mode] .hud-hero-slot {
+  position: absolute;
+  left: var(--hud-gap);
+  top: calc(var(--hud-top) + var(--hud-gap));
+  width: var(--hud-center-w);
+  bottom: calc(var(--hud-tick) + var(--hud-term-h) + var(--hud-gap) * 2);
+  overflow: hidden;
+  border: 1px solid var(--hud-hair);
+  background: #050507;
+}
+
+main[data-hud-mode] .hud-hero {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+main[data-hud-mode] .hud-hero-title {
+  position: absolute;
+  left: 14px;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: none;
+}
+
+main[data-hud-mode] .hud-hero-title-main {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  color: var(--hud-ink, #fff);
+  text-shadow: 0 0 14px color-mix(in srgb, var(--hud-accent) 60%, transparent);
+}
+
+main[data-hud-mode] .hud-hero-title-sub {
+  font-size: 9px;
+  color: var(--hud-faint);
+}
+
+main[data-hud-mode] .hud-right {
+  position: absolute;
+  right: var(--hud-gap);
+  top: calc(var(--hud-top) + var(--hud-gap));
+  bottom: calc(var(--hud-tick) + var(--hud-gap));
+  width: var(--hud-right);
+  display: flex;
+  flex-direction: column;
+  gap: var(--hud-gap);
+  min-height: 0;
+}
+
+main[data-hud-mode] .hud-term-frame {
+  position: absolute;
+  left: var(--hud-gap);
+  bottom: calc(var(--hud-tick) + var(--hud-gap));
+  width: var(--hud-term-w);
+  height: var(--hud-term-h);
+  border: 1px solid color-mix(in srgb, var(--hud-accent) 38%, var(--hud-hair));
+  background: rgba(6, 7, 11, 0.6);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 0 28px -12px var(--hud-accent);
+}
+
+main[data-hud-mode] .hud-term-head {
+  height: var(--hud-term-head);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--hud-hair);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--hud-accent) 14%, transparent), transparent 70%);
+}
+
+main[data-hud-mode] .hud-term-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--hud-ink, #fff);
+}
+
+main[data-hud-mode] .hud-panel.hud-log {
+  position: absolute;
+  right: calc(var(--hud-right) + var(--hud-gap) * 2);
+  bottom: calc(var(--hud-tick) + var(--hud-gap));
+  width: calc(var(--hud-center-w) - var(--hud-term-w) - var(--hud-gap));
+  height: var(--hud-term-h);
+}
+
+main[data-hud-mode] .hud-ticker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--hud-tick);
+  border-top: 1px solid var(--hud-hair);
+  background: rgba(6, 6, 10, 0.9);
+  overflow: hidden;
+}
+
+/* ---- Panels -------------------------------------------------------------------------- */
+main[data-hud-mode] .hud-panel {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--hud-hair);
+  background: var(--hud-glass);
+  padding: 7px 9px 8px;
+  overflow: hidden;
+}
+
+main[data-hud-mode] .hud-right > .hud-panel {
+  flex: 1 1 0;
+}
+
+main[data-hud-mode] .hud-panel::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  width: 18px;
+  height: 1px;
+  background: var(--hud-accent);
+  box-shadow: 0 0 8px var(--hud-accent);
+}
+
+main[data-hud-mode] .hud-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--hud-dim);
+}
+
+main[data-hud-mode] .hud-panel-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--hud-hair);
+}
+
+/* ---- Small controls ------------------------------------------------------------------ */
+main[data-hud-mode] .hud-icon-btn,
+main[data-hud-mode] .hud-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--hud-hair-strong);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--hud-dim);
+  cursor: pointer;
+  font-size: 9px;
+  transition:
+    color 120ms,
+    border-color 120ms,
+    background-color 120ms;
+}
+
+main[data-hud-mode] .hud-icon-btn:hover,
+main[data-hud-mode] .hud-chip-btn:hover,
+main[data-hud-mode] .hud-chip-btn[aria-pressed="true"] {
+  color: var(--hud-accent);
+  border-color: color-mix(in srgb, var(--hud-accent) 60%, transparent);
+  background: color-mix(in srgb, var(--hud-accent) 10%, transparent);
+}
+
+main[data-hud-mode] .hud-icon-btn svg,
+main[data-hud-mode] .hud-chip-btn svg {
+  width: 10px;
+  height: 10px;
+}
+
+main[data-hud-mode] .hud-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hud-bad);
+  box-shadow: 0 0 8px var(--hud-bad);
+  animation: hud-blink 1.4s steps(2, jump-none) infinite;
+}
+
+/* ---- Corner brackets ----------------------------------------------------------------- */
+main[data-hud-mode] .hud-brackets {
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+}
+
+main[data-hud-mode] .hud-brackets i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-color: var(--hud-accent);
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 0 3px var(--hud-accent));
+}
+
+main[data-hud-mode] .hud-brackets i:nth-child(1) {
+  left: 0;
+  top: 0;
+  border-left-width: 1px;
+  border-top-width: 1px;
+}
+
+main[data-hud-mode] .hud-brackets i:nth-child(2) {
+  right: 0;
+  top: 0;
+  border-right-width: 1px;
+  border-top-width: 1px;
+}
+
+main[data-hud-mode] .hud-brackets i:nth-child(3) {
+  left: 0;
+  bottom: 0;
+  border-left-width: 1px;
+  border-bottom-width: 1px;
+}
+
+main[data-hud-mode] .hud-brackets i:nth-child(4) {
+  right: 0;
+  bottom: 0;
+  border-right-width: 1px;
+  border-bottom-width: 1px;
+}
+
+/* ---- Callouts ------------------------------------------------------------------------ */
+main[data-hud-mode] .hud-callouts {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+main[data-hud-mode] .hud-callout {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  will-change: transform, opacity;
+  --tone: var(--hud-accent);
+}
+
+main[data-hud-mode] .hud-callout[data-tone="accent"] {
+  --tone: var(--hud-accent-3);
+}
+
+main[data-hud-mode] .hud-callout[data-tone="warn"] {
+  --tone: var(--hud-warn);
+}
+
+main[data-hud-mode] .hud-callout-dot {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--tone);
+  border-radius: 50%;
+  box-shadow: 0 0 6px var(--tone);
+}
+
+main[data-hud-mode] .hud-callout-leader {
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 34px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--tone), color-mix(in srgb, var(--tone) 30%, transparent));
+  transform-origin: 0 0;
+  transform: rotate(-32deg);
+}
+
+main[data-hud-mode] .hud-callout-card {
+  position: absolute;
+  left: 32px;
+  top: -34px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px;
+  border-left: 2px solid var(--tone);
+  background: rgba(5, 6, 9, 0.78);
+  white-space: nowrap;
+}
+
+main[data-hud-mode] .hud-callout-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--tone);
+}
+
+main[data-hud-mode] .hud-callout-sub {
+  font-size: 8.5px;
+  color: var(--hud-dim);
+}
+
+/* ---- Turn complete banner, iris flash ------------------------------------------------ */
+main[data-hud-mode] .hud-banner {
+  position: absolute;
+  left: 50%;
+  top: 18%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 26px;
+  border-top: 1px solid var(--hud-accent);
+  border-bottom: 1px solid var(--hud-accent);
+  background: linear-gradient(90deg, transparent, rgba(5, 6, 9, 0.85) 20%, rgba(5, 6, 9, 0.85) 80%, transparent);
+  pointer-events: none;
+  animation: hud-banner 1800ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+main[data-hud-mode] .hud-banner-main {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.4em;
+  color: var(--hud-accent);
+  text-shadow: 0 0 18px var(--hud-accent);
+}
+
+main[data-hud-mode] .hud-banner-sub {
+  font-size: 9px;
+  color: var(--hud-dim);
+}
+
+main[data-hud-mode] .hud-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 40% 35%, color-mix(in srgb, var(--hud-accent) 35%, transparent), transparent 70%);
+  animation: hud-flash 320ms ease-out both;
+  z-index: 4;
+}
+
+/* ---- Boot sequence (~1.2 s) ---------------------------------------------------------- */
+main[data-hud-mode] .hud-reveal {
+  animation: hud-reveal 520ms cubic-bezier(0.7, 0, 0.2, 1) both;
+  animation-delay: calc(140ms + var(--i, 0) * 90ms);
+}
+
+main[data-hud-mode] .hud-boot {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  animation: hud-fade-out 260ms ease-out 1000ms both;
+}
+
+main[data-hud-mode] .hud-boot-scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--hud-accent);
+  box-shadow:
+    0 0 18px 4px var(--hud-accent),
+    0 -40px 60px rgba(255, 255, 255, 0.06);
+  animation: hud-scan 900ms cubic-bezier(0.6, 0, 0.3, 1) both;
+}
+
+main[data-hud-mode] .hud-boot-text {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.6em;
+  color: var(--hud-accent);
+  text-shadow: 0 0 20px var(--hud-accent);
+  transform: translate(-50%, -50%);
+  animation: hud-online 1000ms ease-out both;
+}
+
+main[data-hud-mode] .hud-root:not([data-hud-booting]) .hud-boot {
+  display: none;
+}
+
+@keyframes hud-reveal {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes hud-scan {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(100vh);
+  }
+}
+
+@keyframes hud-online {
+  0%,
+  35% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scaleX(1.6);
+  }
+  55% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scaleX(1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scaleX(1);
+  }
+}
+
+@keyframes hud-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes hud-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes hud-banner {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 0) scaleX(0.2);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(-50%, 0) scaleX(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, 0) scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -8px) scaleX(1);
+  }
+}
+
+@keyframes hud-flash {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  main[data-hud-mode] .hud-reveal,
+  main[data-hud-mode] .hud-boot-scan,
+  main[data-hud-mode] .hud-boot-text {
+    animation-duration: 1ms;
+    animation-delay: 0ms;
+  }
+}

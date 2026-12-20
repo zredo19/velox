@@ -324,6 +324,7 @@ export const SplitView = memo(function SplitView({
   return (
     <div
       ref={areaRef}
+      data-velox-split=""
       className={count === 0 ? "hidden" : "relative z-10 h-full w-full grid"}
       style={areaStyle}
     >
