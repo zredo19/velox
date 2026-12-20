@@ -28,18 +28,18 @@ export const LOOM_INPUT_LABELS: readonly string[] = [
 ];
 
 export const LOOM_OUTPUT_SLOTS = 12;
-export const LOOM_LEFT_X = -3.45;
-export const LOOM_RIGHT_X = 3.45;
-export const LOOM_WAIST_Y = -0.18;
-export const LOOM_LEFT_TOP = 1.05;
-export const LOOM_LEFT_BOTTOM = -1.25;
-export const LOOM_RIGHT_TOP = 1.32;
-export const LOOM_RIGHT_BOTTOM = -1.18;
+export const LOOM_LEFT_X = -3.15;
+export const LOOM_RIGHT_X = 3.15;
+export const LOOM_WAIST_Y = -0.14;
+export const LOOM_LEFT_TOP = 1.02;
+export const LOOM_LEFT_BOTTOM = -1.24;
+export const LOOM_RIGHT_TOP = 1.24;
+export const LOOM_RIGHT_BOTTOM = -1.16;
 
 export const QUALITY_CURVE_COUNT: Record<QualityTier, number> = {
-  0: 900,
-  1: 1800,
-  2: 3200,
+  0: 800,
+  1: 1300,
+  2: 2400,
   3: 6000,
 };
 
@@ -135,9 +135,9 @@ export function buildLoomCurvesGeometry(quality: QualityTier): THREE.BufferGeome
     const yStart = getLeftRowY(inputIdx) + (isHero ? 0 : (rng() - 0.5) * 0.08);
     const yEnd = getRightRowY(outputIdx) + (isHero ? 0 : (rng() - 0.5) * 0.1);
 
-    const zBase = isHero ? layerNorm * 0.2 : (rng() - 0.5) * 0.95 + layerNorm * 0.28;
+    const zBase = isHero ? layerNorm * 0.28 : (rng() - 0.5) * 1.35 + layerNorm * 0.34;
     const zStart = zBase;
-    const zEnd = -zBase * 0.35 + (rng() - 0.5) * 0.32;
+    const zEnd = -zBase * 0.4 + (rng() - 0.5) * 0.42;
     const zWaist = (rng() - 0.5) * (isHero ? 0.025 : 0.06);
     const yWaist = LOOM_WAIST_Y + (rng() - 0.5) * (isHero ? 0.014 : 0.045);
 
@@ -308,8 +308,8 @@ export function buildDustGeometry(quality: QualityTier): THREE.BufferGeometry {
   const rng = mulberry32(441122);
   for (let i = 0; i < count; i++) {
     const planeRoll = rng();
-    const plane = planeRoll < 0.55 ? 0.15 : planeRoll < 0.85 ? 0.55 : 0.95;
-    const z = plane < 0.3 ? -12 + rng() * 5 : plane < 0.7 ? -6.5 + rng() * 4.5 : -2 + rng() * 3.8;
+    const plane = planeRoll < 0.5 ? 0.15 : planeRoll < 0.8 ? 0.55 : 0.95;
+    const z = plane < 0.3 ? -10 + rng() * 4.5 : plane < 0.7 ? -5.0 + rng() * 3.8 : -1.0 + rng() * 4.6;
 
     positions[i * 3] = (rng() - 0.5) * 18;
     positions[i * 3 + 1] = (rng() - 0.5) * 8.5;

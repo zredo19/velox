@@ -60,10 +60,9 @@ function drawTrackedText(
 
 export function createTextSprites(
   initialDpr: number,
-  maxAnisotropy = 4,
+  _maxAnisotropy = 4,
 ): ManagedTextSprites {
   let dpr = Math.max(1.0, Math.min(2, initialDpr));
-  const anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
   const entries = new Map<THREE.Sprite, SpriteEntry>();
 
   const renderEntry = (entry: SpriteEntry) => {
@@ -148,10 +147,9 @@ export function createTextSprites(
     const canvas = new OffscreenCanvas(16, 16);
     const texture = new THREE.CanvasTexture(canvas as unknown as HTMLCanvasElement);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = true;
-    texture.anisotropy = anisotropy;
+    texture.generateMipmaps = false;
 
     const material = new THREE.SpriteMaterial({
       map: texture,

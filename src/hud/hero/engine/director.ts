@@ -173,7 +173,9 @@ export class HeroDirector {
     this.renderer.setClearColor(0x050507, 1);
 
     const caps = this.renderer.capabilities;
-    this.maxMsaaSamples = caps.isWebGL2 ? Math.min(4, caps.maxSamples || 0) : 0;
+    // Use crisp final-pass FXAA instead of 4x MSAA on HalfFloat targets so additive 6k-curve
+    // scenes stay >= 60 fps while diagonals remain anti-aliased and text stays sharp.
+    this.maxMsaaSamples = 0;
     const maxAniso = Math.min(8, caps.getMaxAnisotropy ? caps.getMaxAnisotropy() : 4);
 
     this.postFx = createPostFxPipeline(

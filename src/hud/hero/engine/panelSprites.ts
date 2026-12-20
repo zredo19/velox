@@ -66,11 +66,11 @@ export function createPanelSprites(
   maxAnisotropy = 4,
 ): ManagedPanelSprites {
   let dpr = Math.max(1, Math.min(2, initialDpr));
-  const anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
+  const anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
   const entries = new Set<PanelEntry>();
 
   const renderPanel = (entry: PanelEntry, nowMs: number) => {
-    const { spec, canvas, texture, mesh } = entry;
+    const { spec, canvas, mesh } = entry;
     const rows = spec.rows.slice(0, 8);
     const hasMeter = typeof spec.meter === "number" && Number.isFinite(spec.meter);
     const hasSpark = Array.isArray(spec.spark) && spec.spark.length >= 2;
@@ -94,6 +94,18 @@ export function createPanelSprites(
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;
+      // Replace the WebGL2 CanvasTexture when dimensions change so immutable mipmapped storage never stays stale.
+      const prevTex = entry.texture;
+      const freshTex = new THREE.CanvasTexture(canvas as unknown as HTMLCanvasElement);
+      freshTex.colorSpace = THREE.SRGBColorSpace;
+      freshTex.minFilter = THREE.LinearMipmapLinearFilter;
+      freshTex.magFilter = THREE.LinearFilter;
+      freshTex.generateMipmaps = true;
+      freshTex.anisotropy = anisotropy;
+      entry.texture = freshTex;
+      mesh.material.map = freshTex;
+      mesh.material.needsUpdate = true;
+      prevTex.dispose();
     }
 
     const ctx = canvas.getContext("2d");
@@ -289,7 +301,7 @@ export function createPanelSprites(
       ctx.fillRect(lx - 2, ly - 2, 4, 4);
     }
 
-    texture.needsUpdate = true;
+    entry.texture.needsUpdate = true;
     const worldH = worldW * (baseH / baseW);
     mesh.scale.set(worldW, worldH, 1);
 

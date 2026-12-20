@@ -162,8 +162,57 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
     return mix(lo, hi, step(vec3(0.0031308), clamped));
   }
 
-  vec3 sampleWithChroma(sampler2D tex, vec2 uv, vec2 dir, float amt) {
+  vec3 sampleFxaa(sampler2D tex, vec2 uv, vec2 res) {
+    vec2 inv = 1.0 / max(res, vec2(1.0));
+    vec3 rgbM = texture2D(tex, uv).rgb;
+    vec3 rgbNW = texture2D(tex, clamp(uv + vec2(-1.0, -1.0) * inv, 0.0, 1.0)).rgb;
+    vec3 rgbNE = texture2D(tex, clamp(uv + vec2( 1.0, -1.0) * inv, 0.0, 1.0)).rgb;
+    vec3 rgbSW = texture2D(tex, clamp(uv + vec2(-1.0,  1.0) * inv, 0.0, 1.0)).rgb;
+    vec3 rgbSE = texture2D(tex, clamp(uv + vec2( 1.0,  1.0) * inv, 0.0, 1.0)).rgb;
+    vec3 lumaW = vec3(0.299, 0.587, 0.114);
+    float lM = dot(rgbM, lumaW);
+    float lNW = dot(rgbNW, lumaW);
+    float lNE = dot(rgbNE, lumaW);
+    float lSW = dot(rgbSW, lumaW);
+    float lSE = dot(rgbSE, lumaW);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    float range = lMax - lMin;
+    vec3 outCol = rgbM;
+    // Skip low-contrast areas and ultra-crisp mid-tone glyphs gently.
+    if (range > 0.08) {
+      vec2 dir;
+      dir.x = -((lNW + lNE) - (lSW + lSE));
+      dir.y = ((lNW + lSW) - (lNE + lSE));
+      float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+      float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+      dir = clamp(dir * rcpDirMin, vec2(-4.0), vec2(4.0)) * inv;
+      vec3 rgbA = 0.5 * (
+        texture2D(tex, clamp(uv + dir * (1.0 / 3.0 - 0.5), 0.0, 1.0)).rgb +
+        texture2D(tex, clamp(uv + dir * (2.0 / 3.0 - 0.5), 0.0, 1.0)).rgb
+      );
+      vec3 rgbB = rgbA * 0.5 + 0.25 * (
+        texture2D(tex, clamp(uv + dir * -0.5, 0.0, 1.0)).rgb +
+        texture2D(tex, clamp(uv + dir *  0.5, 0.0, 1.0)).rgb
+      );
+      float lB = dot(rgbB, lumaW);
+      vec3 aa = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+      outCol = mix(rgbM, aa, 0.55);
+    }
+    return outCol;
+  }
+
+  vec3 sampleWithChromaFast(sampler2D tex, vec2 uv, vec2 dir, float amt) {
     vec3 res = texture2D(tex, clamp(uv, 0.0, 1.0)).rgb;
+    if (amt >= 0.00015) {
+      res.r = texture2D(tex, clamp(uv + dir * amt, 0.0, 1.0)).r;
+      res.b = texture2D(tex, clamp(uv - dir * amt, 0.0, 1.0)).b;
+    }
+    return res;
+  }
+
+  vec3 sampleWithChroma(sampler2D tex, vec2 uv, vec2 dir, float amt) {
+    vec3 res = sampleFxaa(tex, clamp(uv, 0.0, 1.0), uResolution);
     if (amt >= 0.00015) {
       vec2 uvR = clamp(uv + dir * amt, 0.0, 1.0);
       vec2 uvB = clamp(uv - dir * amt, 0.0, 1.0);
@@ -183,7 +232,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
       float w = 1.0 - f * 0.55;
       vec2 suv = center + rel - stepDir * f;
       vec2 dir = normalize(suv - center + vec2(1e-5));
-      acc += sampleWithChroma(tex, suv, dir, chromaAmt + f * blurAmt * 0.0035) * w;
+      acc += sampleWithChromaFast(tex, suv, dir, chromaAmt + f * blurAmt * 0.0035) * w;
       totalW += w;
     }
     return acc / totalW;

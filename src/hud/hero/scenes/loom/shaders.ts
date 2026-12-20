@@ -34,12 +34,12 @@ export const CURVE_VERTEX_SHADER = /* glsl */ `
     float inputU = (aInput + 0.5) / 18.0;
     vInputGlow = texture2D(tInputGlow, vec2(inputU, 0.5)).r;
 
-    // Subtle organic breathing away from the pinned waist.
+    // Subtle organic breathing away from the pinned waist (snappier Round 2 motion).
     float waistPinch = abs(aParam - 0.5) * 2.0;
-    float swayAmp = 0.022 * smoothstep(0.0, 0.6, waistPinch) * (0.6 + uEnergy * 0.55);
+    float swayAmp = 0.026 * smoothstep(0.0, 0.6, waistPinch) * (0.65 + uEnergy * 0.6);
     vec3 pos = position;
-    pos.y += sin(uTime * (0.58 + aSpeed * 0.22) + aPhase * 6.2831 + aParam * 4.5) * swayAmp;
-    pos.z += cos(uTime * 0.42 + aPhase * 4.7123 + aParam * 3.2) * swayAmp * 0.85;
+    pos.y += sin(uTime * (0.95 + aSpeed * 0.36) + aPhase * 6.2831 + aParam * 4.5) * swayAmp;
+    pos.z += cos(uTime * 0.72 + aPhase * 4.7123 + aParam * 3.2) * swayAmp * 0.9;
 
     vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
     vDepthFade = clamp(1.12 - (-mvPos.z - 5.4) * 0.1, 0.48, 1.0);
