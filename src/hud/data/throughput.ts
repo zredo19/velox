@@ -129,3 +129,86 @@ export function createThroughputMeter(options: ThroughputMeterOptions = {}): Thr
     },
   };
 }
+
+interface TokenBucketState {
+  current: number;
+  bucketStartMs: number;
+  /** Completed buckets (oldest first), length = HUD_HISTORY_BUCKETS - 1. */
+  completed: number[];
+}
+
+export interface TokensHistoryTracker {
+  /** Record the latest output tokens/min rate for `sessionId` at `nowMs`. */
+  record(sessionId: string, tokensOutPerMin: number, nowMs: number): void;
+  /** Advance buckets and return a 60-element oldest-first array per tracked session. */
+  sample(nowMs: number): Record<string, number[]>;
+  /** Drop closed sessions so state does not leak. */
+  prune(validIds: ReadonlySet<string>): void;
+  /** Clear all tracked history. */
+  clear(): void;
+}
+
+export function createTokensHistory(bucketMs = DEFAULT_BUCKET_MS): TokensHistoryTracker {
+  const completedCap = HUD_HISTORY_BUCKETS - 1;
+  const sessions = new Map<string, TokenBucketState>();
+
+  function getOrCreate(sessionId: string, nowMs: number): TokenBucketState {
+    let s = sessions.get(sessionId);
+    if (!s) {
+      s = {
+        current: 0,
+        bucketStartMs: nowMs,
+        completed: new Array<number>(completedCap).fill(0),
+      };
+      sessions.set(sessionId, s);
+    }
+    return s;
+  }
+
+  function advanceBuckets(s: TokenBucketState, nowMs: number): void {
+    const elapsed = nowMs - s.bucketStartMs;
+    if (elapsed < bucketMs) return;
+    const steps = Math.floor(elapsed / bucketMs);
+    if (steps >= HUD_HISTORY_BUCKETS) {
+      s.completed.fill(0);
+    } else {
+      s.completed.push(s.current);
+      for (let i = 1; i < steps; i += 1) {
+        s.completed.push(0);
+      }
+      if (s.completed.length > completedCap) {
+        s.completed.splice(0, s.completed.length - completedCap);
+      }
+    }
+    s.current = 0;
+    s.bucketStartMs += steps * bucketMs;
+  }
+
+  return {
+    record(sessionId, tokensOutPerMin, nowMs) {
+      if (!Number.isFinite(tokensOutPerMin)) return;
+      const s = getOrCreate(sessionId, nowMs);
+      advanceBuckets(s, nowMs);
+      s.current = Math.max(0, tokensOutPerMin);
+    },
+
+    sample(nowMs) {
+      const out: Record<string, number[]> = {};
+      for (const [id, s] of sessions) {
+        advanceBuckets(s, nowMs);
+        out[id] = [...s.completed, s.current];
+      }
+      return out;
+    },
+
+    prune(validIds) {
+      for (const id of sessions.keys()) {
+        if (!validIds.has(id)) sessions.delete(id);
+      }
+    },
+
+    clear() {
+      sessions.clear();
+    },
+  };
+}

@@ -15,7 +15,11 @@ import {
   mapAgentKind,
   resolveSessionState,
 } from "../src/hud/data/signals.ts";
-import { createThroughputMeter, normalizeBucketBytes } from "../src/hud/data/throughput.ts";
+import {
+  createThroughputMeter,
+  createTokensHistory,
+  normalizeBucketBytes,
+} from "../src/hud/data/throughput.ts";
 import { HUD_HISTORY_BUCKETS, type HudEvent, type HudSignals } from "../src/hud/data/types.ts";
 import type {
   HudMetrics,
@@ -217,24 +221,46 @@ test("buildHudSignals orders leaders, then their vassals, then standalone stably
       {
         sessionId: "lead",
         model: "claude-opus-5-5",
-        lastUsage: null,
+        lastUsage: {
+          inputTokens: 100,
+          outputTokens: 500,
+          cacheReadInputTokens: 900,
+          cacheCreationInputTokens: 0,
+        },
         contextTokens: 100_000,
         tokensOutPerMin: 240,
         lastTool: "Bash",
         lastToolAt: "2026-12-20T10:05:00.000Z",
         costTodayUsd: 1.25,
         cpuPct: 25,
+        recentTools: [{ name: "Edit", target: "signals.ts", at: 1000 }],
+        cacheHitPct: 0.9,
+        turnMs: [10_000, 20_000],
+        filesTouched: ["signals.ts"],
+        branch: "feat/hud-mode",
+        toolCallsPerMin: 2.5,
       },
       {
         sessionId: "v-a",
         model: null,
-        lastUsage: null,
+        lastUsage: {
+          inputTokens: 500,
+          outputTokens: 100,
+          cacheReadInputTokens: 500,
+          cacheCreationInputTokens: 0,
+        },
         contextTokens: null,
         tokensOutPerMin: 60,
         lastTool: "Edit",
         lastToolAt: null,
         costTodayUsd: 0.5,
         cpuPct: 12.5,
+        recentTools: [],
+        cacheHitPct: 0.5,
+        turnMs: [30_000],
+        filesTouched: [],
+        branch: null,
+        toolCallsPerMin: 0.5,
       },
     ],
   };
@@ -254,6 +280,7 @@ test("buildHudSignals orders leaders, then their vassals, then standalone stably
     metrics,
     taskTitles: { lead: "Wire T5 data" },
     turnsToday: 7,
+    tokensHistory: { lead: [120, 240] },
   };
 
   const first = buildHudSignals({ ...base, sessions: [solo, vassalB, leader, vassalA] });
@@ -282,6 +309,14 @@ test("buildHudSignals orders leaders, then their vassals, then standalone stably
   assert.equal(leadOut.history[HUD_HISTORY_BUCKETS - 3], 0.2);
   assert.equal(leadOut.history[HUD_HISTORY_BUCKETS - 2], 0.8);
   assert.equal(leadOut.history[HUD_HISTORY_BUCKETS - 1], 1);
+  assert.deepEqual(leadOut.recentTools, [{ name: "Edit", target: "signals.ts", at: 1000 }]);
+  assert.equal(leadOut.cacheHitPct, 0.9);
+  assert.deepEqual(leadOut.turnMs, [10_000, 20_000]);
+  assert.deepEqual(leadOut.filesTouched, ["signals.ts"]);
+  assert.equal(leadOut.branch, "feat/hud-mode");
+  assert.equal(leadOut.tokensHistory?.length, HUD_HISTORY_BUCKETS);
+  assert.equal(leadOut.tokensHistory?.[HUD_HISTORY_BUCKETS - 2], 120);
+  assert.equal(leadOut.tokensHistory?.[HUD_HISTORY_BUCKETS - 1], 240);
 
   assert.equal(vaOut.leaderId, "lead");
   assert.equal(vaOut.lastAction, "Edit"); // falls back to metrics.lastTool
@@ -298,6 +333,9 @@ test("buildHudSignals orders leaders, then their vassals, then standalone stably
   assert.equal(first.totals.quotaPct, 0.78);
   assert.equal(first.totals.costUsd, 1.75);
   assert.equal(first.totals.turnsToday, 7);
+  assert.equal(first.totals.p50TurnMs, 20_000); // median of [10k, 20k, 30k]
+  assert.equal(first.totals.cacheHitPct, 0.7); // (900 + 500) / (1000 + 1000)
+  assert.equal(first.totals.toolCallsPerMin, 3);
   assert.deepEqual(first.music, { playing: true, palette: ["#112233", "#aabbcc"] });
   assert.deepEqual(first.links, [
     {
@@ -337,6 +375,12 @@ test("buildHudSignals reports costUsd as null when no session has a known price"
           lastToolAt: null,
           costTodayUsd: null,
           cpuPct: null,
+          recentTools: [],
+          cacheHitPct: null,
+          turnMs: [],
+          filesTouched: [],
+          branch: null,
+          toolCallsPerMin: null,
         },
       ],
     },
@@ -344,6 +388,79 @@ test("buildHudSignals reports costUsd as null when no session has a known price"
   assert.equal(s.totals.costUsd, null);
   assert.equal(s.totals.quotaPct, null);
   assert.equal(s.totals.cpuPct, null);
+  assert.equal(s.totals.p50TurnMs, null);
+  assert.equal(s.totals.cacheHitPct, null);
+  assert.equal(s.totals.toolCallsPerMin, 0);
+});
+
+test("createTokensHistory keeps 60 oldest-first buckets and prunes closed sessions", () => {
+  const tracker = createTokensHistory(2000);
+  tracker.record("s1", 120, 0);
+  tracker.record("s1", 240, 1000);
+  const first = tracker.sample(1500);
+  assert.equal(first.s1.length, HUD_HISTORY_BUCKETS);
+  assert.equal(first.s1[HUD_HISTORY_BUCKETS - 1], 240);
+
+  const second = tracker.sample(4500);
+  assert.equal(second.s1[HUD_HISTORY_BUCKETS - 3], 240);
+  assert.equal(second.s1[HUD_HISTORY_BUCKETS - 2], 0);
+  assert.equal(second.s1[HUD_HISTORY_BUCKETS - 1], 0);
+
+  tracker.prune(new Set());
+  assert.deepEqual(tracker.sample(5000), {});
+});
+
+test("buildHudSignals falls back to session worktree branch and averages even p50TurnMs", () => {
+  const s = buildHudSignals({
+    now: 1000,
+    sessions: [
+      makeSession({
+        id: "wt",
+        worktree: {
+          repoRoot: "D:\\Workspace\\velox",
+          path: "D:\\Workspace\\velox-wt\\hud",
+          branch: "feat/wt",
+          baseBranch: "main",
+        },
+      }),
+    ],
+    activeSessionId: null,
+    activity: {},
+    workingSince: {},
+    team: null,
+    graph: null,
+    usage: null,
+    telemetry: null,
+    mcp: null,
+    music: { playing: false, palette: null },
+    throughput: {},
+    metrics: {
+      cpuPct: null,
+      sessions: [
+        {
+          sessionId: "wt",
+          model: null,
+          lastUsage: null,
+          contextTokens: null,
+          tokensOutPerMin: null,
+          lastTool: null,
+          lastToolAt: null,
+          costTodayUsd: null,
+          cpuPct: null,
+          recentTools: [],
+          cacheHitPct: 0.4,
+          turnMs: [10_000, 30_000],
+          filesTouched: [],
+          branch: null,
+          toolCallsPerMin: 1.5,
+        },
+      ],
+    },
+  });
+  assert.equal(s.sessions[0].branch, "feat/wt");
+  assert.equal(s.totals.p50TurnMs, 20_000);
+  assert.equal(s.totals.cacheHitPct, 0.4);
+  assert.equal(s.totals.toolCallsPerMin, 1.5);
 });
 
 test("throughput meter smooths bytesPerSec with EMA and keeps a 60-bucket 0..1 history", () => {
@@ -520,7 +637,7 @@ test("startMetricsPoller skips empty session lists and stops cleanly", async () 
     },
     fetchMetrics: async (sessionIds) => {
       calls += 1;
-      return { sessions: sessionIds.map((sessionId) => ({ sessionId, model: null, lastUsage: null, contextTokens: null, tokensOutPerMin: null, lastTool: null, lastToolAt: null, costTodayUsd: null, cpuPct: null })), cpuPct: null };
+      return { sessions: sessionIds.map((sessionId) => ({ sessionId, model: null, lastUsage: null, contextTokens: null, tokensOutPerMin: null, lastTool: null, lastToolAt: null, costTodayUsd: null, cpuPct: null, recentTools: [], cacheHitPct: null, turnMs: [], filesTouched: [], branch: null, toolCallsPerMin: null })), cpuPct: null };
     },
     intervalMs: 60_000,
   });
@@ -535,7 +652,7 @@ test("startMetricsPoller skips empty session lists and stops cleanly", async () 
     },
     fetchMetrics: async (sessionIds) => {
       calls += 1;
-      return { sessions: sessionIds.map((sessionId) => ({ sessionId, model: "claude-opus-5-5", lastUsage: null, contextTokens: null, tokensOutPerMin: null, lastTool: null, lastToolAt: null, costTodayUsd: null, cpuPct: null })), cpuPct: 12 };
+      return { sessions: sessionIds.map((sessionId) => ({ sessionId, model: "claude-opus-5-5", lastUsage: null, contextTokens: null, tokensOutPerMin: null, lastTool: null, lastToolAt: null, costTodayUsd: null, cpuPct: null, recentTools: [], cacheHitPct: null, turnMs: [], filesTouched: [], branch: null, toolCallsPerMin: null })), cpuPct: 12 };
     },
     intervalMs: 60_000,
   });

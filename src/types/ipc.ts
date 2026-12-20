@@ -675,6 +675,14 @@ export interface HudUsage {
   cacheCreationInputTokens: number;
 }
 
+export interface HudToolCallMetric {
+  name: string;
+  /** Short sanitized target (file basename, command head, pattern); never full content. */
+  target: string;
+  /** Epoch ms. */
+  at: number;
+}
+
 export interface HudSessionMetrics {
   sessionId: string;
   model: string | null;
@@ -689,6 +697,18 @@ export interface HudSessionMetrics {
   costTodayUsd: number | null;
   /** Share of the whole machine used by the session's process tree, 0..100. */
   cpuPct: number | null;
+  /** Last 24 non-sidechain tool_use calls, oldest first. */
+  recentTools: HudToolCallMetric[];
+  /** cache_read / (input + cache_read + cache_creation) of the last assistant entry, 0..1. */
+  cacheHitPct: number | null;
+  /** Last 12 turn durations in ms, oldest first. */
+  turnMs: number[];
+  /** Recent unique files touched (basename), max 40. */
+  filesTouched: string[];
+  /** Latest gitBranch seen in the transcript tail, if any. */
+  branch: string | null;
+  /** Non-sidechain tool_use calls per minute over the 5-minute tail window. */
+  toolCallsPerMin: number | null;
 }
 
 export interface HudMetrics {

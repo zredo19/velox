@@ -27,7 +27,7 @@ import {
 } from "./events.ts";
 import { startMetricsPoller } from "./metrics.ts";
 import { buildHudSignals } from "./signals.ts";
-import { createThroughputMeter } from "./throughput.ts";
+import { createThroughputMeter, createTokensHistory } from "./throughput.ts";
 import type { HudEvent, HudSignals } from "./types.ts";
 
 export const HUD_SIGNALS_INTERVAL_MS = 250;
@@ -96,6 +96,7 @@ export function useHudData(input: HudDataInput, enabled: boolean): HudDataResult
   const graphRef = useRef<SessionGraphSnapshot | null>(null);
   const metricsRef = useRef<HudMetrics | null>(null);
   const meterRef = useRef(createThroughputMeter());
+  const tokensHistoryRef = useRef(createTokensHistory());
   const prevSignalsRef = useRef<HudSignals | null>(null);
   const pendingEventsRef = useRef<HudEvent[]>([]);
   const logRef = useRef<HudEvent[]>([]);
@@ -123,6 +124,7 @@ export function useHudData(input: HudDataInput, enabled: boolean): HudDataResult
       seenMessageIdsRef.current.clear();
       seenSpawnIdsRef.current.clear();
       meterRef.current.clear();
+      tokensHistoryRef.current.clear();
       setState({ signals: null, events: EMPTY_EVENTS, log: EMPTY_EVENTS });
       return;
     }
@@ -231,6 +233,16 @@ export function useHudData(input: HudDataInput, enabled: boolean): HudDataResult
       meterRef.current.prune(validIds);
       const throughput = meterRef.current.sample(now);
 
+      tokensHistoryRef.current.prune(validIds);
+      if (metricsRef.current) {
+        for (const m of metricsRef.current.sessions) {
+          if (m.tokensOutPerMin !== null && validIds.has(m.sessionId)) {
+            tokensHistoryRef.current.record(m.sessionId, m.tokensOutPerMin, now);
+          }
+        }
+      }
+      const tokensHistory = tokensHistoryRef.current.sample(now);
+
       const draft = buildHudSignals({
         now,
         sessions: cur.sessions,
@@ -250,6 +262,7 @@ export function useHudData(input: HudDataInput, enabled: boolean): HudDataResult
         metrics: metricsRef.current,
         taskTitles: readTaskTitles(cur.sessions),
         turnsToday: turnsTodayRef.current.count,
+        tokensHistory,
       });
 
       const derived = deriveSessionEvents(prevSignalsRef.current, draft);

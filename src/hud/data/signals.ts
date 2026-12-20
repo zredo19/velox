@@ -24,6 +24,7 @@ import {
   type HudSession,
   type HudSessionState,
   type HudSignals,
+  type HudToolCall,
   type HudTotals,
 } from "./types.ts";
 
@@ -48,6 +49,7 @@ export interface BuildHudSignalsInput {
   metrics: HudMetrics | null;
   taskTitles?: Readonly<Record<string, string | null>>;
   turnsToday?: number;
+  tokensHistory?: Readonly<Record<string, readonly number[]>>;
 }
 
 const KNOWN_AGENT_KINDS: ReadonlySet<string> = new Set([
@@ -145,6 +147,10 @@ export function orderHudSessions(
   return { ordered, leaderOf };
 }
 
+const MAX_RECENT_TOOLS = 24;
+const MAX_TURN_DURATIONS = 12;
+const MAX_FILES_TOUCHED = 40;
+
 function normalizeHistory(raw: readonly number[] | undefined): number[] {
   const out = new Array<number>(HUD_HISTORY_BUCKETS).fill(0);
   if (!raw || raw.length === 0) return out;
@@ -156,6 +162,27 @@ function normalizeHistory(raw: readonly number[] | undefined): number[] {
     out[dstStart + i] = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
   }
   return out;
+}
+
+function normalizeTokensHistory(raw: readonly number[] | undefined): number[] {
+  const out = new Array<number>(HUD_HISTORY_BUCKETS).fill(0);
+  if (!raw || raw.length === 0) return out;
+  const take = Math.min(raw.length, HUD_HISTORY_BUCKETS);
+  const srcStart = raw.length - take;
+  const dstStart = HUD_HISTORY_BUCKETS - take;
+  for (let i = 0; i < take; i += 1) {
+    const v = raw[srcStart + i];
+    out[dstStart + i] = Number.isFinite(v) ? Math.max(0, v) : 0;
+  }
+  return out;
+}
+
+function medianMs(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 function highestQuotaPct(usage: UsageSnapshot | null): number | null {
@@ -209,6 +236,12 @@ export function buildHudSignals(input: BuildHudSignalsInput): HudSignals {
   let totalTokensOutPerMin = 0;
   let totalBytesPerSec = 0;
   let fallbackMemoryMb = 0;
+  let totalToolCallsPerMin = 0;
+  const allTurnMs: number[] = [];
+  let cacheReadSum = 0;
+  let cacheDenomSum = 0;
+  let cacheHitSum = 0;
+  let cacheHitCount = 0;
 
   const sessions: HudSession[] = ordered.map((rec) => {
     const state = resolveSessionState(rec.status, input.activity[rec.id]);
@@ -254,6 +287,40 @@ export function buildHudSignals(input: BuildHudSignalsInput): HudSignals {
     const lastAction = summaryById.get(rec.id) ?? sm?.lastTool ?? null;
     const taskTitle = input.taskTitles?.[rec.id] ?? null;
 
+    const recentTools: HudToolCall[] = (sm?.recentTools ?? [])
+      .slice(-MAX_RECENT_TOOLS)
+      .map((t) => ({ name: t.name, target: t.target, at: t.at }));
+    const cacheHitPct =
+      sm?.cacheHitPct !== null && sm?.cacheHitPct !== undefined && Number.isFinite(sm.cacheHitPct)
+        ? Math.max(0, Math.min(1, sm.cacheHitPct))
+        : null;
+    if (sm?.lastUsage) {
+      const u = sm.lastUsage;
+      const denom = u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens;
+      if (denom > 0) {
+        cacheReadSum += u.cacheReadInputTokens;
+        cacheDenomSum += denom;
+      }
+    }
+    if (cacheHitPct !== null) {
+      cacheHitSum += cacheHitPct;
+      cacheHitCount += 1;
+    }
+    const turnMs = (sm?.turnMs ?? [])
+      .filter((ms) => Number.isFinite(ms) && ms >= 0)
+      .slice(-MAX_TURN_DURATIONS);
+    for (const ms of turnMs) allTurnMs.push(ms);
+    const filesTouched = (sm?.filesTouched ?? []).slice(-MAX_FILES_TOUCHED);
+    const branch = sm?.branch ?? rec.worktree?.branch ?? null;
+    const tokensHistory = normalizeTokensHistory(input.tokensHistory?.[rec.id]);
+    if (
+      sm?.toolCallsPerMin !== null &&
+      sm?.toolCallsPerMin !== undefined &&
+      Number.isFinite(sm.toolCallsPerMin)
+    ) {
+      totalToolCallsPerMin += Math.max(0, sm.toolCallsPerMin);
+    }
+
     return {
       id: rec.id,
       title: rec.title,
@@ -271,6 +338,12 @@ export function buildHudSignals(input: BuildHudSignalsInput): HudSignals {
       contextPct,
       tokensOutPerMin,
       history: normalizeHistory(sample?.history),
+      recentTools,
+      cacheHitPct,
+      turnMs,
+      filesTouched,
+      branch,
+      tokensHistory,
     };
   });
 
@@ -297,6 +370,14 @@ export function buildHudSignals(input: BuildHudSignalsInput): HudSignals {
     quotaPct: highestQuotaPct(input.usage),
     costUsd: hasCost ? costSum : null,
     turnsToday: Math.max(0, Math.floor(input.turnsToday ?? 0)),
+    p50TurnMs: medianMs(allTurnMs),
+    cacheHitPct:
+      cacheDenomSum > 0
+        ? Math.max(0, Math.min(1, cacheReadSum / cacheDenomSum))
+        : cacheHitCount > 0
+          ? cacheHitSum / cacheHitCount
+          : null,
+    toolCallsPerMin: totalToolCallsPerMin,
   };
 
   return {
