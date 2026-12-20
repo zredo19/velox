@@ -26,7 +26,7 @@ const PALETTE: HeroPalette = {
   ink: "#efe2d8",
 };
 
-const TIER_SCALE: readonly number[] = [0.15, 0.35, 0.65, 1.0];
+const TIER_SCALE: readonly number[] = [0.12, 0.28, 0.50, 0.85];
 
 const MAX_DUST = 20_000;
 const MAX_NODES = 64;
@@ -112,7 +112,7 @@ const DUST_VERT = /* glsl */ `
     float isHeroOrb = step(0.965, seed);
     float focalPx = baseSize * (7.5 / viewDist);
     float bokehPx = baseSize * (isHeroOrb > 0.5 ? (16.0 + coc * 32.0) : (6.5 + coc * 13.0)) * (1.0 / max(viewDist * 0.65, 1.0));
-    gl_PointSize = clamp(mix(focalPx, bokehPx, coc) * uDpr, 1.0, isHeroOrb > 0.5 ? 24.0 : 10.5);
+    gl_PointSize = clamp(mix(focalPx, bokehPx, coc) * uDpr, 1.0, isHeroOrb > 0.5 ? 20.0 : 8.0);
 
     // Energy-conserving brightness drop keeps dark negative space rich and cinematic.
     float energyKeep = 1.0 / (1.0 + coc * coc * 11.5);
@@ -137,12 +137,16 @@ const DUST_FRAG = /* glsl */ `
     float d = length(uv);
     if (d > 0.5) discard;
 
-    // Sharp Gaussian when in focus; soft disk with bright rim when defocused (f/1.4 bokeh).
-    float sharp = exp(-d * d * 28.0);
-    float disc = smoothstep(0.50, 0.39, d);
-    float rim = exp(-pow((d - 0.37) * 14.0, 2.0)) * 0.62;
-    float bokehShape = disc * 0.52 + rim;
-    float shape = mix(sharp, bokehShape, smoothstep(0.08, 0.62, vCoc));
+    // Sharp Gaussian when in focus; skip bokeh rim math for sharp pinpoint motes.
+    float shape;
+    if (vCoc < 0.08) {
+      shape = exp(-d * d * 28.0);
+    } else {
+      float sharp = exp(-d * d * 28.0);
+      float disc = smoothstep(0.50, 0.39, d);
+      float rim = exp(-pow((d - 0.37) * 14.0, 2.0)) * 0.62;
+      shape = mix(sharp, disc * 0.52 + rim, smoothstep(0.08, 0.62, vCoc));
+    }
 
     vec3 deepCopper = vec3(0.74, 0.34, 0.16);
     vec3 peach      = vec3(1.00, 0.68, 0.48);
@@ -219,6 +223,7 @@ const NODE_FRAG = /* glsl */ `
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
+    if (r > 1.0) discard;
 
     // Inner glowing bokeh core + crisp bright aperture rim.
     float coreR = vActive > 0.5 ? 0.24 : 0.34;
@@ -619,7 +624,7 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
   function applyQuality(q: QualityTier): void {
     const scale = TIER_SCALE[q] ?? 1;
     if (dust) {
-      dust.geometry.setDrawRange(0, Math.max(2000, Math.round(MAX_DUST * scale)));
+      dust.geometry.setDrawRange(0, Math.max(1500, Math.round(MAX_DUST * scale)));
     }
   }
 

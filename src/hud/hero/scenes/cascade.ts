@@ -25,13 +25,13 @@ const PALETTE: HeroPalette = {
   ink: "#e8e4ee",
 };
 
-const TIER_SCALE: readonly number[] = [0.15, 0.35, 0.65, 1.0];
+const TIER_SCALE: readonly number[] = [0.15, 0.30, 0.52, 0.88];
 
 const MAX_EMITTERS = 7;
 const MIN_EMITTERS = 4;
 const CARD_COUNT = 8;
 const MAX_STRANDS = 3_600;
-const STRAND_SEGS = 10; // 36k silky line segments at tier 3
+const STRAND_SEGS = 8; // 28.8k silky line segments at tier 3
 const MAX_JUMPS = 8;
 const JUMP_SEGS = 16;
 const MAX_SPARKLES = 3_200;
@@ -172,6 +172,7 @@ const STRAND_VERT = /* glsl */ `
 
   uniform float uTime;
   uniform float uEnergy;
+  uniform float uDensityComp;
   uniform vec3 uEmitterPos[${MAX_EMITTERS}];
   uniform vec3 uEmitterColor[${MAX_EMITTERS}];
   uniform float uEmitterActive[${MAX_EMITTERS}];
@@ -240,7 +241,7 @@ const STRAND_VERT = /* glsl */ `
     vec3 irid = mix(col, vec3(1.05, 0.98, 0.96), exp(-s * 14.0) * 0.28 + boost * 0.32);
 
     float endsFade = smoothstep(0.0, 0.04, s) * smoothstep(1.0, 0.94, s);
-    float alpha = (0.030 + boost * 0.055) * max(emActive, 0.35) * shimmer * (0.48 + 0.52 * endsFade) * (0.76 + uEnergy * 0.28);
+    float alpha = (0.030 + boost * 0.055) * max(emActive, 0.35) * shimmer * uDensityComp * (0.48 + 0.52 * endsFade) * (0.76 + uEnergy * 0.28);
     float nozzle = exp(-s * s * 85.0) * 0.072 * max(emActive, 0.35);
 
     vColor = irid * (0.82 + boost * 0.38 + nozzle * 1.1);
@@ -412,12 +413,18 @@ const TERRAIN_FRAG = /* glsl */ `
   uniform vec2 uRipplePos[${MAX_RIPPLES}];
   uniform float uRippleAge[${MAX_RIPPLES}];
   uniform vec3 uRippleColor[${MAX_RIPPLES}];
+  uniform float uHasRipples;
 
   varying float vHeight;
   varying vec2 vWorldXZ;
   varying vec2 vUv;
 
   void main() {
+    // Edge fade early-out skips hotspot/ripple ALU across invisible terrain skirt.
+    float edgeFade = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x) *
+                     smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.82, vUv.y);
+    if (edgeFade <= 0.002) discard;
+
     // Contour elevation lines drawn cleanly with fract(height * k).
     float c1 = abs(fract(vHeight * 12.5) - 0.5);
     float majorLine = smoothstep(0.075, 0.015, c1);
@@ -428,10 +435,6 @@ const TERRAIN_FRAG = /* glsl */ `
     float gx = abs(fract(vUv.x * 24.0) - 0.5);
     float gz = abs(fract(vUv.y * 12.0) - 0.5);
     float grid = (smoothstep(0.04, 0.008, gx) + smoothstep(0.04, 0.008, gz)) * 0.08;
-
-    // Edge fade so terrain dissolves elegantly into void.
-    float edgeFade = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x) *
-                     smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.82, vUv.y);
 
     vec3 lowCol = vec3(0.28, 0.24, 0.36);
     vec3 highCol = vec3(0.95, 0.88, 0.78);
@@ -452,14 +455,16 @@ const TERRAIN_FRAG = /* glsl */ `
       col += mix(uSpotColor[i], vec3(1.0, 0.94, 0.88), 0.28) * (spot + ring);
     }
 
-    // Turn-complete expanding terrain ripples.
-    for (int i = 0; i < ${MAX_RIPPLES}; i++) {
-      float age = uRippleAge[i];
-      if (age >= 0.0 && age < 1.0) {
-        float d = length(vWorldXZ - uRipplePos[i]);
-        float front = age * 4.8;
-        float band = exp(-pow((d - front) * 4.2, 2.0)) * (1.0 - age);
-        col += uRippleColor[i] * band * 0.72;
+    // Turn-complete expanding terrain ripples (skipped when inactive).
+    if (uHasRipples > 0.5) {
+      for (int i = 0; i < ${MAX_RIPPLES}; i++) {
+        float age = uRippleAge[i];
+        if (age >= 0.0 && age < 1.0) {
+          float d = length(vWorldXZ - uRipplePos[i]);
+          float front = age * 4.8;
+          float band = exp(-pow((d - front) * 4.2, 2.0)) * (1.0 - age);
+          col += uRippleColor[i] * band * 0.72;
+        }
       }
     }
 
@@ -619,6 +624,7 @@ function buildStrandSystem(): {
     uniforms: {
       uTime: { value: 0 },
       uEnergy: { value: 0.4 },
+      uDensityComp: { value: 1 },
       uEmitterPos: { value: Array.from({ length: MAX_EMITTERS }, () => new THREE.Vector3()) },
       uEmitterColor: { value: EMITTER_COLORS.map((c) => c.clone()) },
       uEmitterActive: { value: new Float32Array(MAX_EMITTERS) },
@@ -733,7 +739,7 @@ function buildTerrain(dpr: number): {
   heightTex.wrapT = THREE.ClampToEdgeWrapping;
   heightTex.needsUpdate = true;
 
-  const geometry = new THREE.PlaneGeometry(TERRAIN_W, TERRAIN_D, 96, 40);
+  const geometry = new THREE.PlaneGeometry(TERRAIN_W, TERRAIN_D, 72, 30);
   const material = new THREE.ShaderMaterial({
     vertexShader: TERRAIN_VERT,
     fragmentShader: TERRAIN_FRAG,
@@ -750,6 +756,7 @@ function buildTerrain(dpr: number): {
       uRipplePos: { value: Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector2()) },
       uRippleAge: { value: new Float32Array(MAX_RIPPLES).fill(-1) },
       uRippleColor: { value: Array.from({ length: MAX_RIPPLES }, () => new THREE.Color("#ffe27a")) },
+      uHasRipples: { value: 0 },
     },
   });
 
@@ -854,6 +861,7 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
     if (strands) {
       const count = Math.max(200, Math.round(MAX_STRANDS * scale));
       strands.geometry.setDrawRange(0, count * STRAND_SEGS * 2);
+      strands.material.uniforms.uDensityComp.value = Math.min(1.38, Math.max(1.0, Math.pow(scale, -0.32)));
     }
     if (terrain) {
       terrain.sparkGeo.setDrawRange(0, Math.max(400, Math.round(MAX_SPARKLES * scale)));
@@ -1424,18 +1432,24 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
           jVert += 2;
         }
       }
-      jumps.geometry.setDrawRange(0, jVert);
-      jumps.geometry.attributes.position.needsUpdate = true;
-      jumps.geometry.attributes.aColor.needsUpdate = true;
+      jumps.object.visible = jVert > 0;
+      if (jVert > 0) {
+        jumps.geometry.setDrawRange(0, jVert);
+        jumps.geometry.attributes.position.needsUpdate = true;
+        jumps.geometry.attributes.aColor.needsUpdate = true;
+      }
 
       // Update terrain ripples + uniform clocks.
+      let hasRipples = 0;
       const rAges = terrain.material.uniforms.uRippleAge.value as Float32Array;
       for (let i = 0; i < MAX_RIPPLES; i++) {
         if (rAges[i] >= 0) {
           rAges[i] += dt * 0.65;
           if (rAges[i] >= 1) rAges[i] = -1;
+          else hasRipples = 1;
         }
       }
+      terrain.material.uniforms.uHasRipples.value = hasRipples;
       terrain.material.uniforms.uTime.value = t;
       terrain.sparkMat.uniforms.uTime.value = t;
       strands.material.uniforms.uTime.value = t;

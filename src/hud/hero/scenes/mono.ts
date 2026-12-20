@@ -26,10 +26,10 @@ const PALETTE: HeroPalette = {
   ink: "#e6e6e6",
 };
 
-const TIER_SCALE: readonly number[] = [0.15, 0.35, 0.65, 1.0];
+const TIER_SCALE: readonly number[] = [0.10, 0.24, 0.42, 0.72];
 
 const MAX_RIBBONS = 8;
-const RIBBON_SEGMENTS = 128;
+const RIBBON_SEGMENTS = 96;
 const MAX_FIELD_POINTS = 92_000;
 const MAX_WISP_LINES = 8_000;
 const MAX_SHOCKWAVES = 4;
@@ -116,11 +116,11 @@ const SHARED_SPINE_GLSL = /* glsl */ `
 
   float fbm(vec2 p) {
     float v = 0.0;
-    float a = 0.5;
+    float a = 0.55;
     mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
       v += a * vnoise(p);
-      p = rot * p * 2.03 + vec2(1.7, 9.2);
+      p = rot * p * 2.05 + vec2(1.7, 9.2);
       a *= 0.5;
     }
     return v;
@@ -158,6 +158,7 @@ const BACK_FIELD_FRAG = /* glsl */ `
   uniform float uLensStrength;
   uniform vec2 uWavePos[${MAX_SHOCKWAVES}];
   uniform float uWaveAge[${MAX_SHOCKWAVES}];
+  uniform float uHasWave;
 
   varying vec2 vWorld;
 
@@ -186,10 +187,28 @@ const BACK_FIELD_FRAG = /* glsl */ `
     float sideW = dx < 0.0 ? w * 0.98 : w * 0.48;
     float distNorm = abs(dx) / max(sideW, 0.2);
 
-    // Sweeping diagonal turbulence along the flowing mass.
+    // Early-out skips expensive fBM noise across ~65% of the pure-black void frame
+    // even when a local shockwave ring is active outside the diagonal mass.
+    float wave = 0.0;
+    if (uHasWave > 0.5) {
+      for (int i = 0; i < ${MAX_SHOCKWAVES}; i++) {
+        float age = uWaveAge[i];
+        if (age >= 0.0 && age < 1.0) {
+          float dist = length(p - uWavePos[i]);
+          float rFront = age * 4.4;
+          float band = exp(-pow((dist - rFront) * 4.8, 2.0)) * (1.0 - age);
+          wave = max(wave, band);
+        }
+      }
+    }
+    if (distNorm > 1.22 && inLens < 0.002 && lensRing < 0.002 && wave < 0.005) {
+      discard;
+    }
+
+    // Sweeping diagonal turbulence along the flowing mass (3-octave fBM + single vnoise detail).
     vec2 flowUv = vec2(dx * 1.45 - yNorm * 1.15, yNorm * 1.95 - uTime * (0.28 + uEnergy * 0.26));
     float n1 = fbm(flowUv * 1.35);
-    float n2 = fbm(flowUv * 3.1 + vec2(4.2, -uTime * 0.45));
+    float n2 = vnoise(flowUv * 3.4 + vec2(4.2, -uTime * 0.45));
     float strata = sin((dx * 11.0 + n1 * 5.2 - yNorm * 2.2) * 1.35) * 0.5 + 0.5;
 
     // Carve a darker trough behind the ribbon lane so striated silver bands read razor-sharp.
@@ -198,18 +217,9 @@ const BACK_FIELD_FRAG = /* glsl */ `
     float edgeFizz = smoothstep(1.20, 0.46, distNorm) * smoothstep(0.46, 0.94, n2);
     float lum = mass * (0.03 + 0.19 * n1 + 0.14 * strata * (1.0 - distNorm * 0.65)) + edgeFizz * 0.22;
 
-    // Local shockwaves ripple brightness through the dithered field.
-    float wave = 0.0;
-    for (int i = 0; i < ${MAX_SHOCKWAVES}; i++) {
-      float age = uWaveAge[i];
-      if (age >= 0.0 && age < 1.0) {
-        float dist = length(p - uWavePos[i]);
-        float rFront = age * 4.4;
-        float band = exp(-pow((dist - rFront) * 4.8, 2.0)) * (1.0 - age);
-        wave = max(wave, band);
-      }
+    if (wave > 0.001) {
+      lum += wave * (0.38 + 0.25 * n2);
     }
-    lum += wave * (0.38 + 0.25 * n2);
     lum *= 0.68 + uEnergy * 0.34;
 
     // Ordered 4x4 Bayer dithering quantized onto crisp square halftone cells.
@@ -225,10 +235,6 @@ const BACK_FIELD_FRAG = /* glsl */ `
     // Sparkling granular left flank breakup matching mono_field.jpg.
     float leftScatter = smoothstep(-0.18, -0.75, dx) * smoothstep(1.18, 0.52, distNorm);
     value += step(threshold, leftScatter * n2 * 0.85 - 0.16) * leftScatter * 0.62;
-
-    // Faint crisp calibrated margin hairline on the right side.
-    float guideTick = exp(-pow(abs(p.x - (cx + sideW * 1.16)) * 180.0, 2.0)) * 0.14;
-    value += guideTick;
 
     // Pure monochrome output (deep #050505 black outside mass; crisp inverted white inside lens!).
     value = clamp(value, 0.0, 0.94);
@@ -594,7 +600,7 @@ const WISP_FRAG = /* glsl */ `
   varying float vInLens;
 
   void main() {
-    float alpha = sin(vEnd * 3.14159265) * (0.018 + 0.032 * fract(vSeed * 9.3)) * (0.65 + uEnergy * 0.35);
+    float alpha = sin(vEnd * 3.14159265) * (0.024 + 0.042 * fract(vSeed * 9.3)) * (0.65 + uEnergy * 0.35);
     float mono = mix(0.86, 0.12, vInLens);
     gl_FragColor = vec4(vec3(mono), alpha);
   }
@@ -620,6 +626,7 @@ function buildBackgroundField(dpr: number): {
       uLensStrength: { value: 0 },
       uWavePos: { value: Array.from({ length: MAX_SHOCKWAVES }, () => new THREE.Vector2()) },
       uWaveAge: { value: new Float32Array(MAX_SHOCKWAVES).fill(-1) },
+      uHasWave: { value: 0 },
     },
   });
   const object = new THREE.Mesh(geometry, material);
@@ -1043,10 +1050,12 @@ export const createMonoScene: HeroSceneFactory = (): HeroScene => {
       energyPunch *= Math.exp(-dt * 2.2);
 
       // Update local shockwaves.
+      let hasWave = 0;
       for (let i = 0; i < MAX_SHOCKWAVES; i++) {
         if (waveAges[i] >= 0) {
           waveAges[i] += dt * 0.72;
           if (waveAges[i] >= 1) waveAges[i] = -1;
+          else hasWave = 1;
         }
       }
 
@@ -1081,11 +1090,13 @@ export const createMonoScene: HeroSceneFactory = (): HeroScene => {
         lensCenter.set(spineXJs(focusY, t) + Math.cos(t * 0.7) * 0.25, focusY * 2.1);
       }
 
-      // Push shared uniforms.
+      // Push shared uniforms & draw only active ribbon slots.
+      ribbons.geometry.setDrawRange(0, activeRibbonCount * RIBBON_SEGMENTS * 6);
       backField.material.uniforms.uTime.value = t;
       backField.material.uniforms.uEnergy.value = smoothEnergy;
       backField.material.uniforms.uLensRadius.value = lensRadius;
       backField.material.uniforms.uLensStrength.value = lensStrength;
+      backField.material.uniforms.uHasWave.value = hasWave;
 
       fieldPoints.material.uniforms.uTime.value = t;
       fieldPoints.material.uniforms.uEnergy.value = smoothEnergy;

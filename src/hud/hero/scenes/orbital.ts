@@ -25,7 +25,7 @@ const PALETTE: HeroPalette = {
   ink: "#f4dcef",
 };
 
-const TIER_SCALE: readonly number[] = [0.15, 0.35, 0.65, 1.0];
+const TIER_SCALE: readonly number[] = [0.10, 0.22, 0.34, 0.72];
 
 // Tier 3 total = 112k woven torus streaks + 14k converging hairlines + 24k dust/motes = 150k.
 const MAX_TORUS_STREAKS = 112_000;
@@ -74,14 +74,13 @@ const SHARED_CURL_GLSL = /* glsl */ `
     float cv = cos(v);
     float sv = sin(v);
 
-    // Divergence-free-inspired layered trigonometric curl displacement.
+    // Divergence-free-inspired layered trigonometric curl displacement (2 harmonics for speed).
     float p1 = u * 3.0 + v * 2.0 + time * 0.55 + seed * 6.28318;
     float p2 = u * 5.0 - v * 3.0 - time * 0.41 + seed * 11.17;
-    float p3 = u * 7.0 + v * 4.0 + time * 0.29 - seed * 4.73;
 
-    float dR = (sin(p1) * 0.52 + cos(p2 * 1.13) * 0.31 + sin(p3) * 0.17) * curlAmp;
-    float dY = (cos(p1 * 0.91 + 1.2) * 0.48 + sin(p2 + 0.7) * 0.34 + cos(p3 * 1.07) * 0.18) * curlAmp * 0.72;
-    float dT = (sin(p2 * 0.87 - 0.5) * 0.55 + cos(p3 * 0.94 + 2.1) * 0.45) * curlAmp * 0.22;
+    float dR = (sin(p1) * 0.62 + cos(p2 * 1.13) * 0.38) * curlAmp;
+    float dY = (cos(p1 * 0.91 + 1.2) * 0.58 + sin(p2 + 0.7) * 0.42) * curlAmp * 0.72;
+    float dT = sin(p2 * 0.87 - 0.5) * curlAmp * 0.22;
 
     float rad = ${TORUS_MAJOR_R.toFixed(3)} + rx * cv + dR;
     // Slight oval throat breathing and double-lobe energy swell.
@@ -105,6 +104,7 @@ const TORUS_STREAK_VERT = /* glsl */ `
   uniform float uWaveAngles[${MAX_SHOCKWAVES}];
   uniform float uWaveAges[${MAX_SHOCKWAVES}];
   uniform float uWavePower[${MAX_SHOCKWAVES}];
+  uniform float uHasWave;
 
   varying float vEnd;
   varying float vLayer;
@@ -163,27 +163,28 @@ const TORUS_STREAK_VERT = /* glsl */ `
 
     vec3 p = torusPos(uNow, vNow, layerRx, layerRy, seed, uTime, curlAmp);
 
-    // Shockwave ring pulses sweeping around the torus azimuth on turn-complete.
+    // Shockwave ring pulses sweeping around the torus azimuth on turn-complete (skipped when idle).
     float waveHit = 0.0;
     float wavePush = 0.0;
-    float uMod = mod(uNow, 6.2831853);
-    for (int i = 0; i < ${MAX_SHOCKWAVES}; i++) {
-      float age = uWaveAges[i];
-      if (age >= 0.0 && age < 1.0) {
-        float front = mod(uWaveAngles[i] + age * 6.2831853 * 1.15, 6.2831853);
-        float d = abs(uMod - front);
-        d = min(d, 6.2831853 - d);
-        float width = 0.28 + age * 0.55;
-        float band = exp(- (d * d) / max(width * width * 0.35, 0.004));
-        float env = (1.0 - age) * (1.0 - age * 0.35) * uWavePower[i];
-        waveHit = max(waveHit, band * env);
-        wavePush += band * env * 0.24;
+    if (uHasWave > 0.5) {
+      float uMod = mod(uNow, 6.2831853);
+      for (int i = 0; i < ${MAX_SHOCKWAVES}; i++) {
+        float age = uWaveAges[i];
+        if (age >= 0.0 && age < 1.0) {
+          float front = mod(uWaveAngles[i] + age * 6.2831853 * 1.15, 6.2831853);
+          float d = abs(uMod - front);
+          d = min(d, 6.2831853 - d);
+          float width = 0.28 + age * 0.55;
+          float band = exp(- (d * d) / max(width * width * 0.35, 0.004));
+          float env = (1.0 - age) * (1.0 - age * 0.35) * uWavePower[i];
+          waveHit = max(waveHit, band * env);
+          wavePush += band * env * 0.24;
+        }
       }
-    }
-
-    if (wavePush > 0.001) {
-      vec3 horiz = normalize(vec3(p.x, 0.0, p.z) + vec3(1e-5, 0.0, 0.0));
-      p += horiz * wavePush + vec3(0.0, p.y * wavePush * 0.45, 0.0);
+      if (wavePush > 0.001) {
+        vec3 horiz = normalize(vec3(p.x, 0.0, p.z) + vec3(1e-5, 0.0, 0.0));
+        p += horiz * wavePush + vec3(0.0, p.y * wavePush * 0.45, 0.0);
+      }
     }
 
     float rHoriz = length(p.xz);
@@ -214,6 +215,7 @@ const TORUS_STREAK_VERT = /* glsl */ `
 const TORUS_STREAK_FRAG = /* glsl */ `
   uniform float uEnergy;
   uniform float uDesat;
+  uniform float uDensityComp;
 
   varying float vEnd;
   varying float vLayer;
@@ -255,7 +257,7 @@ const TORUS_STREAK_FRAG = /* glsl */ `
     float grad = 0.08 + 0.92 * pow(vEnd, 1.55);
     float baseAlpha = vLayer > 0.5 && vLayer < 1.5 ? 0.024 : (vLayer >= 1.5 ? 0.011 : 0.019);
     float brightness = 0.66 + uEnergy * 0.38 + vThroatGlow * 0.34 + vWaveHit * 0.72;
-    float alpha = clamp(baseAlpha * grad * vAlphaScale * (0.76 + uEnergy * 0.30 + vWaveHit * 0.75), 0.0, 0.58);
+    float alpha = clamp(baseAlpha * grad * vAlphaScale * uDensityComp * (0.76 + uEnergy * 0.30 + vWaveHit * 0.75), 0.0, 0.62);
 
     gl_FragColor = vec4(col * brightness, alpha);
   }
@@ -444,6 +446,7 @@ const INNER_RING_FRAG = /* glsl */ `
     // Centered radial coordinate across annulus plane (-1..1).
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
+    if (r > 0.88) discard;
     float ang = atan(p.y, p.x);
 
     // Main blazing throat ring at rNorm = 0.62 (corresponds to INNER_RING_R).
@@ -659,6 +662,8 @@ function buildTorusStreaks(): {
       uWaveAngles: { value: waveAngles },
       uWaveAges: { value: waveAges },
       uWavePower: { value: wavePower },
+      uHasWave: { value: 0 },
+      uDensityComp: { value: 1 },
     },
   });
 
@@ -969,16 +974,18 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
   function applyQuality(q: QualityTier): void {
     quality = q;
     const scale = TIER_SCALE[q] ?? 1;
+    const densityComp = Math.min(1.58, Math.max(1.0, Math.pow(scale, -0.38)));
     if (streaks) {
       const count = Math.max(1000, Math.round(MAX_TORUS_STREAKS * scale));
       streaks.geometry.setDrawRange(0, count * 2);
+      streaks.material.uniforms.uDensityComp.value = densityComp;
     }
     if (hairlines) {
       const count = Math.max(400, Math.round(MAX_CORE_HAIRLINES * scale));
       hairlines.geometry.setDrawRange(0, count * 2);
     }
     if (dust) {
-      const count = Math.max(400, Math.round(MAX_DUST_POINTS * 0.45 * scale));
+      const count = Math.max(400, Math.round(MAX_DUST_POINTS * 0.42 * scale));
       dust.geometry.setDrawRange(0, count);
     }
   }
@@ -1165,15 +1172,18 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
       amberPulse *= Math.exp(-dt * 1.2);
 
       // Update shockwave rings.
+      let hasWave = 0;
       const waveAges = streaks.material.uniforms.uWaveAges.value as Float32Array;
       for (let i = 0; i < MAX_SHOCKWAVES; i++) {
         if (waveAges[i] >= 0) {
           waveAges[i] += dt * 0.62;
           if (waveAges[i] >= 1) waveAges[i] = -1;
+          else hasWave = 1;
         }
       }
 
-      // Update racing comet ribbons.
+      // Update racing comet ribbons (skip draw call completely when idle).
+      let hasComets = false;
       const cometAges = comets.material.uniforms.uCometAge.value as Float32Array;
       const cometHeads = comets.material.uniforms.uCometHead.value as Float32Array;
       for (let i = 0; i < MAX_COMETS; i++) {
@@ -1181,13 +1191,16 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
           cometAges[i] += dt * 0.58;
           cometHeads[i] += dt * (2.6 + smoothFlow * 1.15);
           if (cometAges[i] >= 1) cometAges[i] = -1;
+          else hasComets = true;
         }
       }
+      comets.object.visible = hasComets;
 
       // Subtle living cadence when active sessions exist without discrete events yet.
       if (t - lastAutoCometAt > 6.5 && signals.counts.working > 0) {
         lastAutoCometAt = t;
         triggerComet(0, (t * 0.9) % (Math.PI * 2));
+        comets.object.visible = true;
       }
 
       // Push uniforms without allocating.
@@ -1198,6 +1211,7 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
       su.uBlockedRatio.value = smoothBlocked;
       su.uDesat.value = smoothDesat;
       su.uAmberPulse.value = amberPulse;
+      su.uHasWave.value = hasWave;
 
       const hu = hairlines.material.uniforms;
       hu.uTime.value = t;
