@@ -48,6 +48,21 @@ port.onmessage = ({ data }) => {
       case "next":
         director?.next();
         break;
+      case "orbit":
+        director?.orbit(data.dx, data.dy);
+        break;
+      case "pan":
+        director?.pan(data.dx, data.dy);
+        break;
+      case "zoom":
+        director?.zoom(data.deltaY);
+        break;
+      case "interact":
+        director?.setInteracting(data.active);
+        break;
+      case "resetCamera":
+        director?.resetCamera();
+        break;
       case "dispose":
         director?.dispose();
         director = null;

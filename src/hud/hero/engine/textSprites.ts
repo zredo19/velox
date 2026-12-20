@@ -1,6 +1,6 @@
 /**
  * OffscreenCanvas 2D -> CanvasTexture text sprite helper for the hero worker.
- * Loads JetBrains Mono Variable inside the worker so labels stay crisp and HUD-styled.
+ * Loads JetBrains Mono Variable inside the worker so labels stay razor-sharp at device DPR (cap 2).
  */
 import * as THREE from "three";
 import jetbrainsMonoUrl from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
@@ -58,9 +58,12 @@ function drawTrackedText(
   }
 }
 
-export function createTextSprites(initialDpr: number): ManagedTextSprites {
-  let dpr = Math.max(0.75, Math.min(2, initialDpr));
-  let fontLoaded = false;
+export function createTextSprites(
+  initialDpr: number,
+  maxAnisotropy = 4,
+): ManagedTextSprites {
+  let dpr = Math.max(1.0, Math.min(2, initialDpr));
+  const anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
   const entries = new Map<THREE.Sprite, SpriteEntry>();
 
   const renderEntry = (entry: SpriteEntry) => {
@@ -68,14 +71,15 @@ export function createTextSprites(initialDpr: number): ManagedTextSprites {
     const isHud = options.hud !== false;
     const label = isHud ? text.toUpperCase() : text;
     const weight = options.weight ?? 500;
-    const color = options.color ?? "#e9dccf";
+    const color = options.color ?? "#e6dbd0";
     const worldSize = options.size ?? 0.12;
     const hasBg = Boolean(options.background);
 
-    const fontPx = Math.max(36, Math.round(34 * Math.max(1, Math.min(2, dpr))));
+    // High-density rasterization so labels stay crisp at 1600x900 and 2560x1440 (cap DPR 2).
+    const fontPx = Math.max(44, Math.round(44 * Math.max(1, Math.min(2, dpr))));
     const trackingPx = isHud ? fontPx * TRACKING_EM : 0;
-    const padX = hasBg ? Math.round(fontPx * 0.55) : Math.round(fontPx * 0.18);
-    const padY = hasBg ? Math.round(fontPx * 0.34) : Math.round(fontPx * 0.22);
+    const padX = hasBg ? Math.round(fontPx * 0.55) : Math.round(fontPx * 0.2);
+    const padY = hasBg ? Math.round(fontPx * 0.34) : Math.round(fontPx * 0.24);
 
     const fontSpec = `${weight} ${fontPx}px "${FONT_FAMILY}", ui-monospace, monospace`;
     const measureCtx = canvas.getContext("2d");
@@ -98,7 +102,7 @@ export function createTextSprites(initialDpr: number): ManagedTextSprites {
     if (options.background) {
       ctx.fillStyle = options.background;
       ctx.fillRect(0, 0, width, height);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
       ctx.lineWidth = Math.max(1, Math.round(fontPx * 0.04));
       ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
     }
@@ -131,14 +135,12 @@ export function createTextSprites(initialDpr: number): ManagedTextSprites {
         });
         const loaded = await face.load();
         scope.fonts.add(loaded);
-        fontLoaded = true;
         for (const entry of entries.values()) {
           renderEntry(entry);
         }
       }
     } catch {
       // Fallback to monospace if font fetch or FontFace is unavailable.
-      fontLoaded = false;
     }
   })();
 
@@ -146,9 +148,10 @@ export function createTextSprites(initialDpr: number): ManagedTextSprites {
     const canvas = new OffscreenCanvas(16, 16);
     const texture = new THREE.CanvasTexture(canvas as unknown as HTMLCanvasElement);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = false;
+    texture.generateMipmaps = true;
+    texture.anisotropy = anisotropy;
 
     const material = new THREE.SpriteMaterial({
       map: texture,
@@ -161,7 +164,6 @@ export function createTextSprites(initialDpr: number): ManagedTextSprites {
     const entry: SpriteEntry = { sprite, canvas, texture, text, options: { ...options } };
     entries.set(sprite, entry);
     renderEntry(entry);
-    void fontLoaded;
     return sprite;
   };
 
@@ -182,7 +184,7 @@ export function createTextSprites(initialDpr: number): ManagedTextSprites {
 
   const setDpr = (nextDpr: number) => {
     const clamped = Math.max(1.0, Math.min(2, nextDpr));
-    if (Math.abs(clamped - dpr) < 0.35) return;
+    if (Math.abs(clamped - dpr) < 0.25) return;
     dpr = clamped;
     for (const entry of entries.values()) {
       renderEntry(entry);

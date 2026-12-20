@@ -1,7 +1,7 @@
 /**
- * React host for the HUD hero WebGL2 worker.
+ * React host for the HUD hero WebGL2 worker (Round 2: DPR cap 2 + full mouse orbit/pan/zoom).
  * Owns one imperatively created OffscreenCanvas (safe under React StrictMode remounts),
- * throttles signals to <= 10 Hz, debounces resize by 80 ms, and forwards events/mode/pin.
+ * throttles signals to <= 10 Hz, debounces resize by 80 ms, and forwards events/mode/pin/pointer.
  */
 import { useEffect, useRef } from "react";
 import type { HudEvent, HudSignals } from "../data/types";
@@ -10,7 +10,7 @@ import type { HudHeroProps } from "./types";
 
 const RESIZE_DEBOUNCE_MS = 80;
 const SIGNALS_INTERVAL_MS = 100;
-const MAX_DPR = 1.5;
+const MAX_DPR = 2.0;
 
 function getEffectiveDpr(): number {
   return Math.min(Math.max(window.devicePixelRatio || 1, 0.75), MAX_DPR);
@@ -55,6 +55,8 @@ export default function HudHero({
     canvas.style.width = "100%";
     canvas.style.height = "100%";
     canvas.style.display = "block";
+    canvas.style.cursor = "grab";
+    canvas.style.touchAction = "none";
     container.appendChild(canvas);
 
     let offscreen: OffscreenCanvas;
@@ -120,6 +122,71 @@ export default function HudHero({
     );
     post({ type: "mode", mode: modeRef.current });
 
+    // Pointer interaction: left-drag orbits, right-drag / shift-drag pans, wheel zooms, dblclick resets.
+    let activePointerId: number | null = null;
+    let dragMode: "orbit" | "pan" = "orbit";
+    let lastX = 0;
+    let lastY = 0;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.button !== 2 && e.button !== 1) return;
+      activePointerId = e.pointerId;
+      dragMode = e.button === 2 || e.button === 1 || e.shiftKey ? "pan" : "orbit";
+      lastX = e.clientX;
+      lastY = e.clientY;
+      canvas.style.cursor = "grabbing";
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture fails on synthetic events.
+      }
+      post({ type: "interact", active: true });
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (activePointerId !== e.pointerId) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (dx === 0 && dy === 0) return;
+      const effectiveMode = e.shiftKey ? "pan" : dragMode;
+      post(effectiveMode === "pan" ? { type: "pan", dx, dy } : { type: "orbit", dx, dy });
+    };
+
+    const endDrag = (e: PointerEvent) => {
+      if (activePointerId !== e.pointerId) return;
+      activePointerId = null;
+      canvas.style.cursor = "grab";
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // Already released.
+      }
+      post({ type: "interact", active: false });
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      post({ type: "zoom", deltaY: e.deltaY });
+    };
+
+    const onDoubleClick = () => {
+      post({ type: "resetCamera" });
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("dblclick", onDoubleClick);
+    canvas.addEventListener("contextmenu", onContextMenu);
+
     let resizeTimer: number | null = null;
     const resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
@@ -135,6 +202,14 @@ export default function HudHero({
     resizeObserver.observe(container);
 
     return () => {
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", endDrag);
+      canvas.removeEventListener("pointercancel", endDrag);
+      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("dblclick", onDoubleClick);
+      canvas.removeEventListener("contextmenu", onContextMenu);
+
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       if (signalsTimerRef.current !== null) {
         window.clearTimeout(signalsTimerRef.current);
@@ -157,7 +232,6 @@ export default function HudHero({
     };
   }, []);
 
-  // Forward signals throttled to <= 10 Hz with a trailing send for the latest snapshot.
   useEffect(() => {
     if (!signals) return;
     const worker = workerRef.current;
@@ -191,20 +265,17 @@ export default function HudHero({
     }
   }, [signals]);
 
-  // Forward each new events batch once and forget it.
   useEffect(() => {
     if (events.length === 0 || events === lastEventsRef.current) return;
     lastEventsRef.current = events;
     workerRef.current?.postMessage({ type: "events", events: events.slice() } satisfies HeroRequest);
   }, [events]);
 
-  // Forward mode changes.
   useEffect(() => {
     modeRef.current = mode;
     workerRef.current?.postMessage({ type: "mode", mode } satisfies HeroRequest);
   }, [mode]);
 
-  // Forward pinned scene changes.
   useEffect(() => {
     if (pinnedRef.current === pinned) return;
     pinnedRef.current = pinned;

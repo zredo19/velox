@@ -1,6 +1,8 @@
 /**
- * Hero director: owns WebGL2 renderer, post-FX pipeline, lazy scene lifecycle,
- * rotation scheduling, transitions, event punches, callout projection, and adaptive quality.
+ * Hero director (Round 2): owns WebGL2 renderer, MSAA HD post-FX pipeline, lazy scene lifecycle,
+ * 9-12s rotation scheduling, <=600ms transitions, event punches, callout projection,
+ * adaptive quality (DPR cap 2 at Q3/Q2), in-world 3D panels (ctx.panels), mouse orbit/pan/zoom
+ * around scene.focus() with 6s idle ease-back, and ~3s camera shot impulses.
  */
 import * as THREE from "three";
 import type { HudEvent, HudSignals } from "../../data/types";
@@ -14,6 +16,24 @@ import {
   type HeroTransitionKind,
   type QualityTier,
 } from "../types";
+import {
+  applyOrbitDrag,
+  applyPanDrag,
+  applyWheelZoom,
+  createOrbitState,
+  createShotState,
+  DEFAULT_MAX_ZOOM,
+  DEFAULT_MIN_ZOOM,
+  MAX_PITCH_RAD,
+  resetOrbit,
+  stepOrbitState,
+  stepShotImpulse,
+  triggerNextShot,
+  type OrbitState,
+  type ShotImpulse,
+  type ShotState,
+} from "./camera";
+import { createPanelSprites, type ManagedPanelSprites } from "./panelSprites";
 import { createPostFxPipeline, type PostFxPipeline } from "./postFx";
 import {
   createQualityState,
@@ -51,6 +71,12 @@ const STATS_INTERVAL_MS = 500;
 const PUNCH_DURATION_MS = 250;
 const BLIP_DURATION_MS = 140;
 
+interface SavedCamera {
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  fov: number;
+}
+
 interface MountedScene {
   id: HeroSceneId;
   scene: HeroScene;
@@ -58,6 +84,7 @@ interface MountedScene {
   camera: THREE.PerspectiveCamera;
   baseFov: number;
   startMs: number;
+  saved: SavedCamera;
 }
 
 interface ActiveTransition {
@@ -83,6 +110,8 @@ export class HeroDirector {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly postFx: PostFxPipeline;
   private readonly textSprites: ManagedTextSprites;
+  private readonly panelSprites: ManagedPanelSprites;
+  private readonly maxMsaaSamples: number;
 
   private width: number;
   private height: number;
@@ -98,6 +127,10 @@ export class HeroDirector {
   private loadingScene = false;
   private nextRotateAtMs = 0;
 
+  private orbitState: OrbitState = createOrbitState();
+  private shotState: ShotState = createShotState(performance.now());
+  private isInteracting = false;
+
   private rafId = 0;
   private disposed = false;
   private lastTickMs = 0;
@@ -110,6 +143,13 @@ export class HeroDirector {
   private blipStartMs = -10_000;
 
   private readonly projVec = new THREE.Vector3();
+  private readonly focusTarget = new THREE.Vector3();
+  private readonly offsetVec = new THREE.Vector3();
+  private readonly panVec = new THREE.Vector3();
+  private readonly rightVec = new THREE.Vector3();
+  private readonly upVec = new THREE.Vector3();
+  private readonly forwardVec = new THREE.Vector3();
+  private readonly worldUp = new THREE.Vector3(0, 1, 0);
   private readonly irisFallbackCenter = { x: 0.58, y: 0.44 };
 
   constructor(init: HeroDirectorInit) {
@@ -132,8 +172,21 @@ export class HeroDirector {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.setClearColor(0x050507, 1);
 
-    this.postFx = createPostFxPipeline(this.width, this.height, this.qualityState.dpr);
-    this.textSprites = createTextSprites(this.qualityState.dpr);
+    const caps = this.renderer.capabilities;
+    this.maxMsaaSamples = caps.isWebGL2 ? Math.min(4, caps.maxSamples || 0) : 0;
+    const maxAniso = Math.min(8, caps.getMaxAnisotropy ? caps.getMaxAnisotropy() : 4);
+
+    this.postFx = createPostFxPipeline(
+      this.width,
+      this.height,
+      this.qualityState.dpr,
+      this.qualityState.quality >= 2 ? this.maxMsaaSamples : 0,
+    );
+    this.textSprites = createTextSprites(this.qualityState.dpr, maxAniso);
+    this.panelSprites = createPanelSprites(this.qualityState.dpr, maxAniso);
+    void this.textSprites.ready.then(() => {
+      if (!this.disposed) this.panelSprites.refreshFont();
+    });
 
     const initialId = this.pinned ?? pickNextScene(null, HERO_SCENE_IDS);
     void this.bootInitialScene(initialId);
@@ -141,10 +194,9 @@ export class HeroDirector {
 
   private async bootInitialScene(id: HeroSceneId): Promise<void> {
     const gen = ++this.loadGen;
-    // Give JetBrains Mono a brief head start so frame 1 labels render cleanly without stalling.
     await Promise.race([
       this.textSprites.ready,
-      new Promise<void>((resolve) => setTimeout(resolve, 400)),
+      new Promise<void>((resolve) => setTimeout(resolve, 450)),
     ]);
     if (this.disposed || gen !== this.loadGen) return;
 
@@ -158,6 +210,7 @@ export class HeroDirector {
     mounted.startMs = now;
     this.active = mounted;
     this.nextRotateAtMs = now + pickRotationIntervalMs();
+    this.shotState = createShotState(now);
     this.post({
       type: "scene",
       id: mounted.id,
@@ -186,6 +239,7 @@ export class HeroDirector {
         dpr: this.qualityState.dpr,
         quality: this.qualityState.quality,
         text: this.textSprites,
+        panels: this.panelSprites,
       });
 
       camera.aspect = this.width / this.height;
@@ -198,6 +252,11 @@ export class HeroDirector {
         camera,
         baseFov: camera.fov,
         startMs: performance.now(),
+        saved: {
+          position: camera.position.clone(),
+          quaternion: camera.quaternion.clone(),
+          fov: camera.fov,
+        },
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -210,9 +269,120 @@ export class HeroDirector {
     try {
       mounted.scene.dispose();
     } catch {
-      // Scene disposal errors must not crash the worker teardown.
+      // Scene disposal errors must not crash worker teardown.
     }
     mounted.threeScene.clear();
+  }
+
+  private getActiveFocus(): { target: THREE.Vector3; radius: number; minZoom: number; maxZoom: number } {
+    if (this.active?.scene.focus) {
+      const f = this.active.scene.focus();
+      return {
+        target: f.target,
+        radius: Math.max(0.5, f.radius),
+        minZoom: f.minZoom ?? DEFAULT_MIN_ZOOM,
+        maxZoom: f.maxZoom ?? DEFAULT_MAX_ZOOM,
+      };
+    }
+    this.focusTarget.set(0, 0, 0);
+    const radius = this.active ? Math.max(0.5, this.active.camera.position.length()) : 6;
+    return {
+      target: this.focusTarget,
+      radius,
+      minZoom: DEFAULT_MIN_ZOOM,
+      maxZoom: DEFAULT_MAX_ZOOM,
+    };
+  }
+
+  private applyCameraRig(
+    mounted: MountedScene,
+    shot: ShotImpulse,
+    fovBoostFrac: number,
+  ): void {
+    const cam = mounted.camera;
+    mounted.saved.position.copy(cam.position);
+    mounted.saved.quaternion.copy(cam.quaternion);
+    mounted.saved.fov = cam.fov;
+
+    const shotAtten = 1 - Math.min(1, this.orbitState.userWeight * 1.25);
+    const yaw = this.orbitState.yaw + shot.yaw * shotAtten;
+    const pitch = this.orbitState.pitch + shot.pitch * shotAtten;
+    const panX = this.orbitState.panX + shot.panX * shotAtten;
+    const panY = this.orbitState.panY + shot.panY * shotAtten;
+    const zoom = this.orbitState.zoom * (1 + (shot.zoomMul - 1) * shotAtten);
+    const fovDelta = shot.fovOffset * shotAtten;
+
+    const hasRigOffset =
+      Math.abs(yaw) > 1e-4 ||
+      Math.abs(pitch) > 1e-4 ||
+      Math.abs(panX) > 1e-4 ||
+      Math.abs(panY) > 1e-4 ||
+      Math.abs(zoom - 1) > 1e-4;
+
+    if (hasRigOffset) {
+      const focus = mounted.scene.focus ? mounted.scene.focus() : null;
+      if (focus) {
+        this.focusTarget.copy(focus.target);
+      } else {
+        this.focusTarget.set(0, 0, 0);
+      }
+
+      this.offsetVec.copy(cam.position).sub(this.focusTarget);
+      let dist = this.offsetVec.length();
+      if (dist < 1e-4) {
+        dist = focus ? Math.max(0.5, focus.radius) : 6;
+        this.offsetVec.set(0, 0, dist);
+      }
+
+      const basePitch = Math.asin(Math.max(-0.999, Math.min(0.999, this.offsetVec.y / dist)));
+      const baseYaw = Math.atan2(this.offsetVec.x, this.offsetVec.z);
+
+      const finalYaw = baseYaw + yaw;
+      const finalPitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, basePitch + pitch));
+      const finalDist = Math.max(0.4, dist * zoom);
+
+      const cosP = Math.cos(finalPitch);
+      this.offsetVec.set(
+        finalDist * cosP * Math.sin(finalYaw),
+        finalDist * Math.sin(finalPitch),
+        finalDist * cosP * Math.cos(finalYaw),
+      );
+
+      // Derive camera-aligned right & up axes for screen-space panning.
+      this.forwardVec.copy(this.offsetVec).negate().normalize();
+      this.rightVec.crossVectors(this.forwardVec, this.worldUp);
+      if (this.rightVec.lengthSq() < 1e-4) {
+        this.rightVec.set(1, 0, 0);
+      } else {
+        this.rightVec.normalize();
+      }
+      this.upVec.crossVectors(this.rightVec, this.forwardVec).normalize();
+
+      this.panVec
+        .copy(this.focusTarget)
+        .addScaledVector(this.rightVec, panX)
+        .addScaledVector(this.upVec, panY);
+
+      cam.position.copy(this.panVec).add(this.offsetVec);
+      cam.lookAt(this.panVec);
+    }
+
+    const baseFov = mounted.saved.fov;
+    const targetFov = Math.max(20, Math.min(90, baseFov * (1 + fovBoostFrac) + fovDelta));
+    if (Math.abs(cam.fov - targetFov) > 1e-4) {
+      cam.fov = targetFov;
+      cam.updateProjectionMatrix();
+    }
+  }
+
+  private restoreCameraRig(mounted: MountedScene): void {
+    const cam = mounted.camera;
+    cam.position.copy(mounted.saved.position);
+    cam.quaternion.copy(mounted.saved.quaternion);
+    if (Math.abs(cam.fov - mounted.saved.fov) > 1e-4) {
+      cam.fov = mounted.saved.fov;
+      cam.updateProjectionMatrix();
+    }
   }
 
   private startLoop(): void {
@@ -251,7 +421,7 @@ export class HeroDirector {
 
     if (!this.active) return;
 
-    // Auto-rotation check.
+    // Auto-rotation check (9-12 s cadence when unpinned).
     if (
       this.pinned === null &&
       this.transition === null &&
@@ -262,8 +432,7 @@ export class HeroDirector {
       void this.beginTransition(nextId);
     }
 
-    // Update adaptive quality only in live mode (30 fps cap in slow mode would falsely step down).
-    // Allow up to 500 ms so genuinely struggling GPUs (2-7 fps) still step down while tab sleeps are ignored.
+    // Adaptive quality in live mode; allow up to 500 ms so struggling GPUs (2-7 fps) still step down.
     if (this.mode === "live" && rawDtMs > 0 && rawDtMs < 500) {
       const res = stepQualityState(this.qualityState, rawDtMs, Math.min(250, rawDtMs));
       this.qualityState = res.state;
@@ -275,9 +444,19 @@ export class HeroDirector {
       }
     }
 
-    // Compute global punch & blip envelopes.
+    // Flush throttled 3D panel texture uploads (<= 4 Hz per panel).
+    this.panelSprites.flush(nowMs);
+
+    // Step user orbit and ~3 s camera shot impulses.
+    this.orbitState = stepOrbitState(this.orbitState, dtSec, nowMs, this.isInteracting);
+    if (this.transition === null && !this.isInteracting && nowMs >= this.shotState.nextAtMs) {
+      this.shotState = triggerNextShot(this.shotState, nowMs);
+    }
+    const shotImpulse = stepShotImpulse(this.shotState, nowMs);
+
+    // Global punch & blip envelopes.
     let exposure = 1.0;
-    let chroma = 0.0009;
+    let chroma = 0.00045;
     let fovBoost = 0;
 
     const punchAge = nowMs - this.punchStartMs;
@@ -285,20 +464,20 @@ export class HeroDirector {
       const p = punchAge / PUNCH_DURATION_MS;
       const env = Math.pow(1 - p, 2.2) * (p < 0.08 ? p / 0.08 : 1);
       exposure += env * 0.52;
-      chroma += env * 0.0095;
+      chroma += env * 0.0085;
       fovBoost = env * 0.017;
     }
 
     const blipAge = nowMs - this.blipStartMs;
     if (blipAge >= 0 && blipAge < BLIP_DURATION_MS) {
       const b = 1 - blipAge / BLIP_DURATION_MS;
-      chroma += b * b * 0.0045;
+      chroma += b * b * 0.004;
     }
 
-    // Update active scene (and incoming scene if transitioning).
+    // Update scenes, then apply non-destructive camera rig (orbit + shot + punch).
     const activeT = Math.max(0, (nowMs - this.active.startMs) / 1000);
     this.active.scene.update(activeT, dtSec, this.signals);
-    this.applyFovKick(this.active, fovBoost);
+    this.applyCameraRig(this.active, shotImpulse, fovBoost);
 
     let transitionKind: HeroTransitionKind | null = null;
     let transitionProgress = 0;
@@ -316,7 +495,7 @@ export class HeroDirector {
 
       const incT = Math.max(0, (nowMs - incoming.startMs) / 1000);
       incoming.scene.update(incT, dtSec, this.signals);
-      this.applyFovKick(incoming, fovBoost);
+      this.applyCameraRig(incoming, shotImpulse, fovBoost);
     }
 
     this.postFx.render(
@@ -337,13 +516,15 @@ export class HeroDirector {
       },
     );
 
-    // Finish transition cleanly after the final frame at progress >= 1.
     if (this.transition && transitionProgress >= 1) {
       const prev = this.active;
       const next = this.transition.incoming;
-      this.restoreFov(prev);
+      this.restoreCameraRig(prev);
+      this.restoreCameraRig(next);
       this.active = next;
       this.transition = null;
+      this.orbitState = createOrbitState();
+      this.shotState = createShotState(nowMs);
       this.disposeMounted(prev);
       this.nextRotateAtMs = nowMs + pickRotationIntervalMs();
       this.post({
@@ -353,8 +534,12 @@ export class HeroDirector {
         palette: next.scene.palette,
       });
       this.postCallouts(nowMs);
-    } else if (nowMs - this.lastCalloutMs >= CALLOUT_INTERVAL_MS) {
-      this.postCallouts(nowMs);
+    } else {
+      if (nowMs - this.lastCalloutMs >= CALLOUT_INTERVAL_MS) {
+        this.postCallouts(nowMs);
+      }
+      this.restoreCameraRig(this.active);
+      if (incoming) this.restoreCameraRig(incoming);
     }
 
     // Stats reporting every 500 ms.
@@ -380,21 +565,6 @@ export class HeroDirector {
     }
   };
 
-  private applyFovKick(mounted: MountedScene, boostFrac: number): void {
-    const targetFov = mounted.baseFov * (1 + boostFrac);
-    if (Math.abs(mounted.camera.fov - targetFov) > 1e-4) {
-      mounted.camera.fov = targetFov;
-      mounted.camera.updateProjectionMatrix();
-    }
-  }
-
-  private restoreFov(mounted: MountedScene): void {
-    if (Math.abs(mounted.camera.fov - mounted.baseFov) > 1e-4) {
-      mounted.camera.fov = mounted.baseFov;
-      mounted.camera.updateProjectionMatrix();
-    }
-  }
-
   private pickIrisCenterUv(): { x: number; y: number } {
     if (this.active?.scene.anchors) {
       const anchors = this.active.scene.anchors();
@@ -410,7 +580,6 @@ export class HeroDirector {
         }
       }
     }
-    // Off-center fallback avoiding dead center.
     const angle = Math.random() * Math.PI * 2;
     const radius = 0.14 + Math.random() * 0.12;
     return {
@@ -422,7 +591,6 @@ export class HeroDirector {
   private async beginTransition(targetId: HeroSceneId): Promise<void> {
     if (this.disposed) return;
     if (this.transition) {
-      // Finish the in-flight transition cleanly or cancel its incoming scene.
       const prevIncoming = this.transition.incoming;
       this.transition = null;
       this.disposeMounted(prevIncoming);
@@ -443,6 +611,7 @@ export class HeroDirector {
       incoming.startMs = performance.now();
       this.active = incoming;
       this.nextRotateAtMs = incoming.startMs + pickRotationIntervalMs();
+      this.shotState = createShotState(incoming.startMs);
       this.post({
         type: "scene",
         id: incoming.id,
@@ -516,9 +685,11 @@ export class HeroDirector {
     this.renderer.setSize(this.width, this.height, false);
     this.postFx.resize(this.width, this.height, dpr);
     this.textSprites.setDpr(dpr);
+    this.panelSprites.setDpr(dpr);
   }
 
   private applyQuality(quality: QualityTier): void {
+    this.postFx.setMsaa(quality >= 2 ? this.maxMsaaSamples : 0);
     this.active?.scene.setQuality?.(quality);
     this.transition?.incoming.scene.setQuality?.(quality);
   }
@@ -536,6 +707,7 @@ export class HeroDirector {
     this.renderer.setSize(this.width, this.height, false);
     this.postFx.resize(this.width, this.height, this.qualityState.dpr);
     this.textSprites.setDpr(this.qualityState.dpr);
+    this.panelSprites.setDpr(this.qualityState.dpr);
 
     if (this.active) {
       this.active.camera.aspect = aspect;
@@ -602,6 +774,58 @@ export class HeroDirector {
     void this.beginTransition(targetId);
   }
 
+  orbit(dx: number, dy: number): void {
+    if (this.disposed) return;
+    this.orbitState = applyOrbitDrag(this.orbitState, dx, dy, this.height, performance.now());
+  }
+
+  pan(dx: number, dy: number): void {
+    if (this.disposed) return;
+    const focus = this.getActiveFocus();
+    this.orbitState = applyPanDrag(
+      this.orbitState,
+      dx,
+      dy,
+      this.height,
+      focus.radius,
+      performance.now(),
+    );
+  }
+
+  zoom(deltaY: number): void {
+    if (this.disposed) return;
+    const focus = this.getActiveFocus();
+    this.orbitState = applyWheelZoom(
+      this.orbitState,
+      deltaY,
+      focus.minZoom,
+      focus.maxZoom,
+      performance.now(),
+    );
+  }
+
+  setInteracting(active: boolean): void {
+    if (this.disposed) return;
+    this.isInteracting = active;
+    if (active) {
+      this.orbitState = {
+        ...this.orbitState,
+        lastInteractMs: performance.now(),
+        hasInteracted: true,
+      };
+    } else {
+      this.orbitState = {
+        ...this.orbitState,
+        lastInteractMs: performance.now(),
+      };
+    }
+  }
+
+  resetCamera(): void {
+    if (this.disposed) return;
+    this.orbitState = resetOrbit(this.orbitState, performance.now());
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -616,6 +840,7 @@ export class HeroDirector {
       this.active = null;
     }
     this.postFx.dispose();
+    this.panelSprites.disposeAll();
     this.textSprites.disposeAll();
     this.renderer.dispose();
   }

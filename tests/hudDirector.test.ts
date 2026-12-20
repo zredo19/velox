@@ -21,18 +21,18 @@ function seededRng(seed: number): () => number {
   };
 }
 
-test("pickRotationIntervalMs stays within 14s to 20s", () => {
-  assert.equal(ROTATION_MIN_MS, 14_000);
-  assert.equal(ROTATION_MAX_MS, 20_000);
-  assert.equal(pickRotationIntervalMs(() => 0), 14_000);
+test("pickRotationIntervalMs stays within 9s to 12s (round 2 pace)", () => {
+  assert.equal(ROTATION_MIN_MS, 9_000);
+  assert.equal(ROTATION_MAX_MS, 12_000);
+  assert.equal(pickRotationIntervalMs(() => 0), 9_000);
   const nearMax = pickRotationIntervalMs(() => 0.999999);
-  assert.ok(nearMax >= 19_999 && nearMax <= 20_000);
-  assert.equal(pickRotationIntervalMs(() => 0.5), 17_000);
+  assert.ok(nearMax >= 11_999 && nearMax <= 12_000);
+  assert.equal(pickRotationIntervalMs(() => 0.5), 10_500);
 
   const rng = seededRng(42);
   for (let i = 0; i < 200; i++) {
     const ms = pickRotationIntervalMs(rng);
-    assert.ok(ms >= 14_000 && ms <= 20_000, `interval out of bounds: ${ms}`);
+    assert.ok(ms >= 9_000 && ms <= 12_000, `interval out of bounds: ${ms}`);
   }
 });
 
@@ -70,15 +70,18 @@ test("pickTransition avoids back-to-back repeats and favors iris around half the
   const irisRatio = irisCount / total;
   assert.ok(irisRatio >= 0.42 && irisRatio <= 0.54, `iris ratio ${irisRatio} expected around ~0.5`);
 
-  // Verify exact transition durations.
-  assert.equal(getTransitionDurationMs("iris"), 1100);
-  assert.equal(getTransitionDurationMs("glitch"), 350);
-  assert.equal(getTransitionDurationMs("zoom"), 700);
+  // Verify round 2 snappy transition durations (all <= 600 ms).
+  assert.ok(getTransitionDurationMs("iris") <= 600);
+  assert.ok(getTransitionDurationMs("glitch") <= 600);
+  assert.ok(getTransitionDurationMs("zoom") <= 600);
+  assert.equal(getTransitionDurationMs("iris"), 600);
+  assert.equal(getTransitionDurationMs("glitch"), 280);
+  assert.equal(getTransitionDurationMs("zoom"), 460);
 });
 
-test("stepQualityState steps down DPR first, then quality tier, after 2s over 1.25x budget", () => {
+test("stepQualityState steps down DPR from 2.0 first, then quality tier, after 2s over 1.25x budget", () => {
   const cfg = DEFAULT_ADAPTIVE_CONFIG;
-  let state = createQualityState(1.5, 3);
+  let state = createQualityState(2.0, 3);
   const slowFrameMs = cfg.budgetMs * 1.4; // > 1.25x 60fps budget
 
   const stepDown = (expectedDpr: number, expectedQuality: number) => {
@@ -97,6 +100,8 @@ test("stepQualityState steps down DPR first, then quality tier, after 2s over 1.
     assert.equal(state.quality, expectedQuality);
   };
 
+  stepDown(1.75, 3);
+  stepDown(1.5, 3);
   stepDown(1.25, 3);
   stepDown(1.0, 3);
   stepDown(0.75, 3);

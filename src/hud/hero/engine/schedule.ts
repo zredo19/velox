@@ -4,16 +4,16 @@
  */
 import type { HeroSceneId, HeroTransitionKind, QualityTier } from "../types.ts";
 
-export const ROTATION_MIN_MS = 14_000;
-export const ROTATION_MAX_MS = 20_000;
+export const ROTATION_MIN_MS = 9_000;
+export const ROTATION_MAX_MS = 12_000;
 
 export const TRANSITION_DURATIONS_MS: Record<HeroTransitionKind, number> = {
-  iris: 1100,
-  glitch: 350,
-  zoom: 700,
+  iris: 600,
+  glitch: 280,
+  zoom: 460,
 };
 
-export const DPR_STEPS: readonly number[] = [0.75, 1.0, 1.25, 1.5];
+export const DPR_STEPS: readonly number[] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 export interface AdaptiveConfig {
   budgetMs: number;

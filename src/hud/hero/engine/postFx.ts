@@ -1,9 +1,10 @@
 /**
- * Post-processing pipeline for the hero engine:
- * HDR HalfFloat scene targets -> half-res UnrealBloomPass -> 15 Hz GPU auto-exposure
- * (16x8 -> 4x2 -> 1x1 with ~0.5 s adaptation clamped to [0.35, 1.15]) -> single final shader pass
- * carrying transitions (iris inversion, glitch cut, cross-zoom), ACES tone mapping, subtle
- * chromatic aberration, animated film grain, vignette, faint scanlines, and event punch exposure.
+ * Post-processing pipeline for the hero engine (Round 2 HD upgrade):
+ * Multisampled (up to 4x MSAA) HDR HalfFloat scene targets -> half-res UnrealBloomPass tuned so
+ * bloom halos bright cores without smearing text/panels -> 15 Hz GPU auto-exposure (16x8 -> 4x2 -> 1x1,
+ * ~0.5 s adaptation clamped to [0.35, 1.15]) -> final pass carrying transitions (<= 600 ms iris
+ * inversion, glitch cut, cross-zoom), ACES tone mapping, ultra-subtle chroma/grain/scanlines,
+ * vignette, and event punch exposure.
  */
 import * as THREE from "three";
 import { FullScreenQuad } from "three/examples/jsm/postprocessing/Pass.js";
@@ -162,18 +163,19 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
   }
 
   vec3 sampleWithChroma(sampler2D tex, vec2 uv, vec2 dir, float amt) {
-    vec2 uvR = clamp(uv + dir * amt, 0.0, 1.0);
-    vec2 uvG = clamp(uv, 0.0, 1.0);
-    vec2 uvB = clamp(uv - dir * amt, 0.0, 1.0);
-    float r = texture2D(tex, uvR).r;
-    float g = texture2D(tex, uvG).g;
-    float b = texture2D(tex, uvB).b;
-    return vec3(r, g, b);
+    vec3 res = texture2D(tex, clamp(uv, 0.0, 1.0)).rgb;
+    if (amt >= 0.00015) {
+      vec2 uvR = clamp(uv + dir * amt, 0.0, 1.0);
+      vec2 uvB = clamp(uv - dir * amt, 0.0, 1.0);
+      res.r = texture2D(tex, uvR).r;
+      res.b = texture2D(tex, uvB).b;
+    }
+    return res;
   }
 
   vec3 sampleZoomBlur(sampler2D tex, vec2 uv, vec2 center, float scale, float blurAmt, float chromaAmt) {
     vec2 rel = (uv - center) / max(scale, 0.05);
-    vec2 stepDir = rel * blurAmt * 0.095;
+    vec2 stepDir = rel * blurAmt * 0.09;
     vec3 acc = vec3(0.0);
     float totalW = 0.0;
     for (int i = 0; i < 10; i++) {
@@ -181,7 +183,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
       float w = 1.0 - f * 0.55;
       vec2 suv = center + rel - stepDir * f;
       vec2 dir = normalize(suv - center + vec2(1e-5));
-      acc += sampleWithChroma(tex, suv, dir, chromaAmt + f * blurAmt * 0.004) * w;
+      acc += sampleWithChroma(tex, suv, dir, chromaAmt + f * blurAmt * 0.0035) * w;
       totalW += w;
     }
     return acc / totalW;
@@ -203,7 +205,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
     float aspect = uResolution.x / max(uResolution.y, 1.0);
     vec2 radDir = normalize(centered + vec2(1e-5));
     float edgeDist = length(centered * vec2(aspect, 1.0));
-    float baseChroma = uChroma * (0.35 + edgeDist * 1.15);
+    float baseChroma = uChroma * (0.28 + edgeDist * 1.15);
     float autoExp = clamp(texture2D(tAutoExposure, vec2(0.5)).r, 0.35, 1.15);
 
     vec3 disp = vec3(0.0);
@@ -222,12 +224,12 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
       if (p < IRIS_CUT) {
         float dist = length((uv - uIrisCenter) * vec2(aspect, 1.0));
         float r = p < IRIS_EXPAND_END ? easeInOutCubic(p / IRIS_EXPAND_END) * maxR : maxR;
-        float pxWidth = 1.6 / max(uResolution.y, 1.0);
+        float pxWidth = 1.35 / max(uResolution.y, 1.0);
         float inside = 1.0 - smoothstep(r - pxWidth, r + pxWidth, dist);
 
         float mag = 1.0 + 0.065 * inside;
         vec2 sampleUv = uIrisCenter + (uv - uIrisCenter) / mag;
-        vec3 hdrA = sampleWithChroma(tSceneA, sampleUv, radDir, baseChroma + inside * 0.0005);
+        vec3 hdrA = sampleWithChroma(tSceneA, sampleUv, radDir, baseChroma + inside * 0.00035);
         vec3 normA = toDisplay(hdrA, autoExp);
         vec3 invA = invertCrisp(normA);
         disp = mix(normA, invA, inside);
@@ -235,15 +237,15 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
 
         if (p < IRIS_EXPAND_END) {
           float ringDist = abs(dist - r);
-          float thinRing = exp(-pow(ringDist / max(pxWidth * 1.15, 0.0012), 2.0));
-          float softHalo = exp(-pow(ringDist / max(pxWidth * 6.5, 0.006), 2.0)) * 0.28;
+          float thinRing = exp(-pow(ringDist / max(pxWidth * 1.1, 0.001), 2.0));
+          float softHalo = exp(-pow(ringDist / max(pxWidth * 5.8, 0.0055), 2.0)) * 0.25;
           rimGlow = thinRing + softHalo;
         }
       } else {
         float k = easeOutCubic((p - IRIS_CUT) / (1.0 - IRIS_CUT));
         float zoom = mix(1.06, 1.0, k);
         vec2 uvB = vec2(0.5) + (uv - vec2(0.5)) / zoom;
-        vec3 hdrB = sampleWithChroma(tSceneB, uvB, radDir, baseChroma + (1.0 - k) * 0.003);
+        vec3 hdrB = sampleWithChroma(tSceneB, uvB, radDir, baseChroma + (1.0 - k) * 0.0022);
         vec3 normB = toDisplay(hdrB, autoExp);
         vec3 invB = invertCrisp(normB);
         disp = mix(invB, normB, k);
@@ -252,8 +254,8 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
     } else if (uTransitionKind == 2) {
       float p = clamp(uTransitionProgress, 0.0, 1.0);
       float env = sin(p * PI);
-      float tick = floor(uTime * 36.0 + p * 18.0);
-      float bandY = floor(uv.y * 28.0);
+      float tick = floor(uTime * 42.0 + p * 20.0);
+      float bandY = floor(uv.y * 30.0);
       float bandNoise = hash12(vec2(bandY, tick));
       float tear = step(0.68 - env * 0.34, bandNoise) * (hash12(vec2(bandY + 9.1, tick)) - 0.5) * 0.14 * env;
 
@@ -266,7 +268,7 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
       float peekSwap = step(0.76, hash12(vec2(bandY * 1.3, tick + 4.2))) * step(0.28, p) * step(p, 0.72);
       float showB = abs(useB - peekSwap);
 
-      float split = baseChroma + env * 0.016 + abs(tear) * 0.12;
+      float split = baseChroma + env * 0.014 + abs(tear) * 0.1;
       vec2 hDir = vec2(1.0, 0.0);
       vec3 hdrA = sampleWithChroma(tSceneA, guv, hDir, split);
       vec3 hdrB = sampleWithChroma(tSceneB, guv, hDir, split);
@@ -287,14 +289,14 @@ const FINAL_FRAGMENT_SHADER = /* glsl */ `
       disp = toDisplay(hdr, autoExp);
     }
 
-    float vig = 1.0 - smoothstep(0.45, 1.08, length(centered * vec2(1.08, 0.98))) * uVignette;
+    float vig = 1.0 - smoothstep(0.48, 1.12, length(centered * vec2(1.06, 0.96))) * uVignette;
     disp *= mix(vig, mix(1.0, vig, 0.28), invertMask);
 
     float scan = sin(gl_FragCoord.y * PI) * 0.5 + 0.5;
     disp *= 1.0 - (1.0 - scan) * uScanlines * mix(1.0, 0.45, invertMask);
 
     float grainSeed = hash12(gl_FragCoord.xy + vec2(fract(uTime * 13.7) * 511.0, fract(uTime * 7.3) * 389.0));
-    float grain = (grainSeed - 0.5) * uGrain * mix(1.0, 0.65, invertMask);
+    float grain = (grainSeed - 0.5) * uGrain * mix(1.0, 0.6, invertMask);
     disp += vec3(grain);
 
     disp += vec3(1.0, 0.98, 0.94) * rimGlow;
@@ -307,6 +309,7 @@ export interface PostFxPipeline {
   readonly rtSceneA: THREE.WebGLRenderTarget;
   readonly rtSceneB: THREE.WebGLRenderTarget;
   resize(width: number, height: number, dpr: number): void;
+  setMsaa(samples: number): void;
   render(
     renderer: THREE.WebGLRenderer,
     sceneA: THREE.Scene,
@@ -319,13 +322,19 @@ export interface PostFxPipeline {
   dispose(): void;
 }
 
-function createHdrTarget(pxWidth: number, pxHeight: number, depthBuffer = true): THREE.WebGLRenderTarget {
+function createHdrTarget(
+  pxWidth: number,
+  pxHeight: number,
+  depthBuffer = true,
+  samples = 0,
+): THREE.WebGLRenderTarget {
   const rt = new THREE.WebGLRenderTarget(pxWidth, pxHeight, {
     type: THREE.HalfFloatType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer,
     stencilBuffer: false,
+    samples,
   });
   rt.texture.colorSpace = THREE.LinearSRGBColorSpace;
   rt.texture.generateMipmaps = false;
@@ -336,26 +345,31 @@ export function createPostFxPipeline(
   width: number,
   height: number,
   dpr: number,
+  maxSamples = 0,
 ): PostFxPipeline {
-  const pxW = Math.max(1, Math.floor(width * dpr));
-  const pxH = Math.max(1, Math.floor(height * dpr));
-  const bloomW = Math.max(1, Math.round(pxW * 0.5));
-  const bloomH = Math.max(1, Math.round(pxH * 0.5));
+  let pxW = Math.max(1, Math.floor(width * dpr));
+  let pxH = Math.max(1, Math.floor(height * dpr));
+  const hwSamplesCap = Math.max(0, Math.min(4, maxSamples));
+  let activeSamples = hwSamplesCap;
 
-  const rtSceneA = createHdrTarget(pxW, pxH, true);
-  const rtSceneB = createHdrTarget(pxW, pxH, true);
+  let rtSceneA = createHdrTarget(pxW, pxH, true, activeSamples);
+  let rtSceneB = createHdrTarget(pxW, pxH, true, activeSamples);
 
-  // Compact 15 Hz auto-exposure luminance chain (no CPU readPixels stalls).
-  const rtLum0 = createHdrTarget(16, 8, false);
-  const rtLum1 = createHdrTarget(4, 2, false);
-  const rtLum2 = createHdrTarget(1, 1, false);
-  let rtAdaptPrev = createHdrTarget(1, 1, false);
-  let rtAdaptNext = createHdrTarget(1, 1, false);
+  const rtLum0 = createHdrTarget(16, 8, false, 0);
+  const rtLum1 = createHdrTarget(4, 2, false, 0);
+  const rtLum2 = createHdrTarget(1, 1, false, 0);
+  let rtAdaptPrev = createHdrTarget(1, 1, false, 0);
+  let rtAdaptNext = createHdrTarget(1, 1, false, 0);
   let isFirstFrame = true;
   let aeAccumSec = 0;
 
-  // Half-resolution bloom cuts blur fill-rate by ~4x while keeping a smooth wide halo.
-  const bloomPass = new UnrealBloomPass(new THREE.Vector2(bloomW, bloomH), 0.62, 0.52, 0.68);
+  // Higher threshold & restrained strength keep bright cores glowing while keeping text/panels razor-sharp.
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(Math.max(1, Math.round(pxW * 0.5)), Math.max(1, Math.round(pxH * 0.5))),
+    0.48,
+    0.48,
+    0.78,
+  );
   bloomPass.renderToScreen = false;
 
   const lumExtractMaterial = new THREE.ShaderMaterial({
@@ -411,10 +425,10 @@ export function createPostFxPipeline(
       uTransitionProgress: { value: 0 },
       uIrisCenter: { value: new THREE.Vector2(0.58, 0.46) },
       uExposure: { value: 1.0 },
-      uChroma: { value: 0.001 },
-      uGrain: { value: 0.018 },
-      uVignette: { value: 0.34 },
-      uScanlines: { value: 0.012 },
+      uChroma: { value: 0.00045 },
+      uGrain: { value: 0.012 },
+      uVignette: { value: 0.3 },
+      uScanlines: { value: 0.008 },
     },
     vertexShader: FULLSCREEN_VERTEX_SHADER,
     fragmentShader: FINAL_FRAGMENT_SHADER,
@@ -425,13 +439,29 @@ export function createPostFxPipeline(
 
   const fsQuad = new FullScreenQuad(finalMaterial);
 
+  const rebuildSceneTargets = (samples: number) => {
+    const oldA = rtSceneA;
+    const oldB = rtSceneB;
+    activeSamples = samples;
+    rtSceneA = createHdrTarget(pxW, pxH, true, activeSamples);
+    rtSceneB = createHdrTarget(pxW, pxH, true, activeSamples);
+    oldA.dispose();
+    oldB.dispose();
+  };
+
+  const setMsaa = (samples: number) => {
+    const clamped = Math.max(0, Math.min(hwSamplesCap, samples));
+    if (clamped === activeSamples) return;
+    rebuildSceneTargets(clamped);
+  };
+
   const resize = (nextW: number, nextH: number, nextDpr: number) => {
-    const rw = Math.max(1, Math.floor(nextW * nextDpr));
-    const rh = Math.max(1, Math.floor(nextH * nextDpr));
-    rtSceneA.setSize(rw, rh);
-    rtSceneB.setSize(rw, rh);
-    bloomPass.setSize(Math.max(1, Math.round(rw * 0.5)), Math.max(1, Math.round(rh * 0.5)));
-    (finalMaterial.uniforms.uResolution.value as THREE.Vector2).set(rw, rh);
+    pxW = Math.max(1, Math.floor(nextW * nextDpr));
+    pxH = Math.max(1, Math.floor(nextH * nextDpr));
+    rtSceneA.setSize(pxW, pxH);
+    rtSceneB.setSize(pxW, pxH);
+    bloomPass.setSize(Math.max(1, Math.round(pxW * 0.5)), Math.max(1, Math.round(pxH * 0.5)));
+    (finalMaterial.uniforms.uResolution.value as THREE.Vector2).set(pxW, pxH);
   };
 
   const updateAutoExposure = (
@@ -553,5 +583,16 @@ export function createPostFxPipeline(
     fsQuad.dispose();
   };
 
-  return { rtSceneA, rtSceneB, resize, render, dispose };
+  return {
+    get rtSceneA() {
+      return rtSceneA;
+    },
+    get rtSceneB() {
+      return rtSceneB;
+    },
+    resize,
+    setMsaa,
+    render,
+    dispose,
+  };
 }
