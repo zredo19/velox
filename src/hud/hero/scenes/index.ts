@@ -10,4 +10,8 @@ export const SCENE_LOADERS: Record<HeroSceneId, () => Promise<HeroSceneFactory>>
   orbital: () => import("./orbital").then((m) => m.createOrbitalScene),
   mono: () => import("./mono").then((m) => m.createMonoScene),
   cascade: () => import("./cascade").then((m) => m.createCascadeScene),
+  torus: () => import("./torus").then((m) => m.createTorusScene),
+  pipeline: () => import("./pipeline").then((m) => m.createPipelineScene),
+  city: () => import("./city").then((m) => m.createCityScene),
+  sphere: () => import("./sphere").then((m) => m.createSphereScene),
 };

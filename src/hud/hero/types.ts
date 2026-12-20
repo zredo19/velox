@@ -8,9 +8,13 @@
 import type * as THREE from "three";
 import type { HudEvent, HudSignals } from "../data/types";
 
-export type HeroSceneId = "loom" | "constellation" | "orbital" | "mono" | "cascade";
+export type HeroSceneId =
+  | "loom" | "constellation" | "orbital" | "mono" | "cascade"
+  | "torus" | "pipeline" | "city" | "sphere";
 
-export const HERO_SCENE_IDS: readonly HeroSceneId[] = ["loom", "constellation", "orbital", "mono", "cascade"];
+export const HERO_SCENE_IDS: readonly HeroSceneId[] = [
+  "loom", "constellation", "orbital", "mono", "cascade", "torus", "pipeline", "city", "sphere",
+];
 
 /** 0 = low (integrated GPU, struggling), 3 = ultra. The engine steps it from the frame-time EMA. */
 export type QualityTier = 0 | 1 | 2 | 3;
@@ -54,6 +58,43 @@ export interface HeroContext {
   dpr: number;
   quality: QualityTier;
   text: TextSprites;
+  /** Round 2 (owner velox #4): in-world 3D data panels. Optional until the engine provides it. */
+  panels?: PanelSprites;
+}
+
+/** Round 2: a floating in-world HUD panel (glass card with title + rows), like the refs' 3D panels. */
+export interface PanelSpec {
+  title: string;
+  /** label/value rows, max ~8 */
+  rows: Array<[string, string]>;
+  /** optional 0..1 meter shown under the title */
+  meter?: number;
+  /** optional sparkline values 0..1 */
+  spark?: number[];
+  accent?: string;
+  /** world-space width; height derives from rows */
+  width?: number;
+}
+
+export interface PanelHandle {
+  readonly object: THREE.Object3D;
+  /** Redraw contents (engine throttles texture uploads). */
+  update(spec: PanelSpec): void;
+  dispose(): void;
+}
+
+export interface PanelSprites {
+  make(spec: PanelSpec): PanelHandle;
+}
+
+/** Round 2: where the user's mouse orbit pivots and how far the camera sits by default. */
+export interface HeroFocus {
+  target: THREE.Vector3;
+  /** default camera distance to target at zoom 1 */
+  radius: number;
+  /** clamp for wheel zoom, multipliers of radius */
+  minZoom?: number;
+  maxZoom?: number;
 }
 
 /** A world-space point the HUD can attach a floating DOM callout card to. */
@@ -78,6 +119,8 @@ export interface HeroScene {
   /** At most ~6 anchors; polled by the engine at <= 20 Hz. */
   anchors?(): HeroAnchor[];
   setQuality?(quality: QualityTier): void;
+  /** Round 2: pivot for drag-orbit / wheel-zoom. The engine applies the user orbit on top of the scene camera. */
+  focus?(): HeroFocus;
   resize?(width: number, height: number): void;
   /** Free every geometry, material, texture and render target this scene created. */
   dispose(): void;

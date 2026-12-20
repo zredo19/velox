@@ -38,6 +38,26 @@ export interface HudSession {
   tokensOutPerMin: number | null;
   /** Activity level for the last 60 buckets (oldest first), each 0..1. */
   history: number[];
+  /* ---- Round 2 (owner velox #7); optional so producers can land incrementally ---- */
+  /** Last tool calls, oldest first, max 24. */
+  recentTools?: HudToolCall[];
+  /** cache_read / (input + cache_read + cache_creation) of the last turn, 0..1 */
+  cacheHitPct?: number | null;
+  /** Durations of the last completed turns, ms, oldest first, max 12. */
+  turnMs?: number[];
+  /** Files read/edited recently (repo-relative or basename), max 40. */
+  filesTouched?: string[];
+  branch?: string | null;
+  /** Output tokens per minute for the last 60 buckets, oldest first. */
+  tokensHistory?: number[];
+}
+
+export interface HudToolCall {
+  /** "Read", "Edit", "Bash", ... */
+  name: string;
+  /** short target: file basename, command head, pattern; never full content */
+  target: string;
+  at: number;
 }
 
 export interface HudLink {
@@ -69,6 +89,10 @@ export interface HudTotals {
   costUsd: number | null;
   /** Agent turns completed today. */
   turnsToday: number;
+  /* ---- Round 2 (owner velox #7) ---- */
+  p50TurnMs?: number | null;
+  cacheHitPct?: number | null;
+  toolCallsPerMin?: number;
 }
 
 export interface HudSignals {
