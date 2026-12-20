@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod domain;
+pub mod hud;
 pub mod mcp;
 pub mod mobile; // Lane L
 pub mod pty;
@@ -125,6 +126,7 @@ pub fn run() {
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::notify::notify_attention,
+            commands::hud::get_hud_metrics,
             commands::sessions::list_sessions,
             commands::sessions::create_session,
             commands::sessions::wake_session,

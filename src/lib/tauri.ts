@@ -15,6 +15,7 @@ import type {
   AgentPreset,
   CreateSessionRequest,
   DetectedMcpServer,
+  HudMetrics,
   LocalMessageEvent,
   McpGatewaySnapshot,
   PtyOutputEvent,
@@ -665,6 +666,20 @@ function createDevMockApi() {
       return stdioServers.map((s) => ({ ...s }));
     },
     getTelemetry: async () => getTelemetry(),
+    getHudMetrics: async (sessionIds: string[]): Promise<HudMetrics> => ({
+      sessions: sessionIds.map((sessionId) => ({
+        sessionId,
+        model: null,
+        lastUsage: null,
+        contextTokens: null,
+        tokensOutPerMin: null,
+        lastTool: null,
+        lastToolAt: null,
+        costTodayUsd: null,
+        cpuPct: null,
+      })),
+      cpuPct: null,
+    }),
     getConfig: async () => ({ ...config }),
     updateConfig: async (next: VeloxConfig) => {
       config = { ...next };
@@ -1102,6 +1117,8 @@ const tauriApi = {
 
   // Telemetry & config
   getTelemetry: () => invoke<SystemTelemetry>("get_telemetry"),
+  getHudMetrics: (sessionIds: string[]) =>
+    invoke<HudMetrics>("get_hud_metrics", { sessionIds }),
   getConfig: () => invoke<VeloxConfig>("get_config"),
   updateConfig: (config: VeloxConfig) =>
     invoke<VeloxConfig>("update_config", { config }),

@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod graph;
+pub mod hud;
 pub mod mcp;
 pub mod notify;
 pub mod paste;

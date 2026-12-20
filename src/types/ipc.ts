@@ -663,3 +663,36 @@ export interface GitPrResult {
   url: string;
   stdout: string;
 }
+
+// ---------------------------------------------------------------------------
+// HUD show-off mode metrics. Mirrors src-tauri/src/hud/mod.rs.
+// ---------------------------------------------------------------------------
+
+export interface HudUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadInputTokens: number;
+  cacheCreationInputTokens: number;
+}
+
+export interface HudSessionMetrics {
+  sessionId: string;
+  model: string | null;
+  lastUsage: HudUsage | null;
+  /** input + cache_read + cache_creation of the newest assistant entry. */
+  contextTokens: number | null;
+  tokensOutPerMin: number | null;
+  lastTool: string | null;
+  /** RFC 3339. */
+  lastToolAt: string | null;
+  /** API-equivalent USD for today's turns; null when no price is known for the model. */
+  costTodayUsd: number | null;
+  /** Share of the whole machine used by the session's process tree, 0..100. */
+  cpuPct: number | null;
+}
+
+export interface HudMetrics {
+  sessions: HudSessionMetrics[];
+  /** Sum over the sessions' process trees, 0..100. */
+  cpuPct: number | null;
+}
