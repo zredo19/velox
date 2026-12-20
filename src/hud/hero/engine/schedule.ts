@@ -31,7 +31,7 @@ export const DEFAULT_ADAPTIVE_CONFIG: AdaptiveConfig = {
   downHoldMs: 2000,
   upFactor: 0.6,
   upHoldMs: 5000,
-  emaAlpha: 0.12,
+  emaAlpha: 0.05,
   maxSampleMs: 250,
 };
 
@@ -184,8 +184,14 @@ export function stepQualityState(
   const downThreshold = config.budgetMs * config.downFactor;
   const upThreshold = config.budgetMs * config.upFactor;
 
-  let overBudgetMs = emaMs > downThreshold ? state.overBudgetMs + clampedDt : 0;
-  let underBudgetMs = emaMs < upThreshold ? state.underBudgetMs + clampedDt : 0;
+  let overBudgetMs =
+    emaMs > downThreshold
+      ? state.overBudgetMs + clampedDt
+      : Math.max(0, state.overBudgetMs - clampedDt * 5.0);
+  let underBudgetMs =
+    emaMs < upThreshold
+      ? state.underBudgetMs + clampedDt
+      : Math.max(0, state.underBudgetMs - clampedDt * 5.0);
   let dpr = state.dpr;
   let quality = state.quality;
   let dprChanged = false;

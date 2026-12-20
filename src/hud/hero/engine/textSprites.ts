@@ -181,8 +181,8 @@ export function createTextSprites(initialDpr: number): ManagedTextSprites {
   };
 
   const setDpr = (nextDpr: number) => {
-    const clamped = Math.max(0.75, Math.min(2, nextDpr));
-    if (Math.abs(clamped - dpr) < 0.05) return;
+    const clamped = Math.max(1.0, Math.min(2, nextDpr));
+    if (Math.abs(clamped - dpr) < 0.35) return;
     dpr = clamped;
     for (const entry of entries.values()) {
       renderEntry(entry);

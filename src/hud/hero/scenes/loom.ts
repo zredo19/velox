@@ -308,8 +308,8 @@ export const createLoomScene: HeroSceneFactory = (): HeroScene => {
       curvesObj = new THREE.LineSegments(curvesGeo, curvesMat);
       heroCtx.scene.add(curvesObj);
 
-      // 5. Compact glowing golden-white waist dot (sized tight so background stays velvet black).
-      waistGeo = new THREE.PlaneGeometry(0.64, 0.64);
+      // 5. Compact glowing golden-white waist dot (tighter fill-rate, crisp focal jewel).
+      waistGeo = new THREE.PlaneGeometry(0.56, 0.56);
       waistMat = new THREE.ShaderMaterial({
         uniforms: {
           uTime: { value: 0 },

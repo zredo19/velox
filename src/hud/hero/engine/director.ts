@@ -263,8 +263,9 @@ export class HeroDirector {
     }
 
     // Update adaptive quality only in live mode (30 fps cap in slow mode would falsely step down).
-    if (this.mode === "live" && rawDtMs > 0 && rawDtMs < 150) {
-      const res = stepQualityState(this.qualityState, rawDtMs, dtMs);
+    // Allow up to 500 ms so genuinely struggling GPUs (2-7 fps) still step down while tab sleeps are ignored.
+    if (this.mode === "live" && rawDtMs > 0 && rawDtMs < 500) {
+      const res = stepQualityState(this.qualityState, rawDtMs, Math.min(250, rawDtMs));
       this.qualityState = res.state;
       if (res.dprChanged) {
         this.applyDpr(this.qualityState.dpr);

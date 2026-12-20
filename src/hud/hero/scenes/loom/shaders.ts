@@ -75,8 +75,10 @@ export const CURVE_FRAGMENT_SHADER = /* glsl */ `
     float endFade = smoothstep(0.0, 0.05, u) * smoothstep(1.0, 0.95, u);
 
     // Color ramp: deep burnt copper across wings -> warm peach -> ivory ONLY right at the waist.
-    float waistHeat = exp(-pow(distWaist / 0.048, 2.0));
-    float warmHeat = exp(-pow(distWaist / 0.24, 2.0));
+    float w1 = distWaist * 20.833;
+    float w2 = distWaist * 4.167;
+    float waistHeat = exp(-w1 * w1);
+    float warmHeat = exp(-w2 * w2);
     vec3 baseCol = mix(uColorSecondary * 0.85, uColorPrimary, warmHeat * 0.72);
     baseCol = mix(baseCol, uColorAccent, waistHeat * 0.88);
 
@@ -85,7 +87,7 @@ export const CURVE_FRAGMENT_SHADER = /* glsl */ `
 
     // Strictly calibrated additive per-strand weight so 6,000 curves stay distinct on near-black.
     float isHero = smoothstep(0.75, 0.98, vWeight);
-    float silkBase = 0.0013 + pow(vWeight, 2.2) * 0.0082;
+    float silkBase = 0.0013 + (vWeight * vWeight) * 0.0082;
     float heroBoost = isHero * 0.14;
     float baseIntensity = (silkBase + heroBoost) * endFade * vDepthFade;
     baseIntensity *= 0.62 + vInputGlow * 0.68;
@@ -97,7 +99,8 @@ export const CURVE_FRAGMENT_SHADER = /* glsl */ `
     float travel = u * (1.5 + uPacketDensity * 1.2) - uTime * uPacketSpeed * (0.65 + vSpeed * 0.55) + vPhase * 5.0;
     float pFrac = fract(travel);
     float packetHead = smoothstep(0.89, 0.99, pFrac) * smoothstep(1.0, 0.99, pFrac);
-    float packetTail = pow(smoothstep(0.68, 0.985, pFrac), 3.0) * 0.35;
+    float tailBase = smoothstep(0.68, 0.985, pFrac);
+    float packetTail = tailBase * tailBase * tailBase * 0.35;
     float packetMask = (packetHead * 1.25 + packetTail) * (0.3 + uEnergy * 0.75) * (0.006 + isHero * 0.22) * endFade;
 
     // Subtle shimmering silk texture.
@@ -107,8 +110,10 @@ export const CURVE_FRAGMENT_SHADER = /* glsl */ `
     float sweep = 0.0;
     if (uSweepProgress >= -0.05 && uSweepProgress <= 1.25) {
       float sd = u - uSweepProgress;
-      float lead = exp(-pow(sd / 0.042, 2.0));
-      float wake = exp(-pow((sd + 0.05) / 0.095, 2.0)) * 0.42;
+      float s1 = sd * 23.81;
+      float s2 = (sd + 0.05) * 10.526;
+      float lead = exp(-s1 * s1);
+      float wake = exp(-s2 * s2) * 0.42;
       sweep = (lead + wake) * (0.008 + isHero * 0.36) * endFade;
     }
 

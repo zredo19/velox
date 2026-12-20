@@ -1,7 +1,7 @@
 /**
  * Procedural BufferGeometry builders for the Context Loom scene.
- * Matches loom.jpg's disciplined silhouette: compact vertical wings sweeping gracefully through
- * 6 converging layers into a tight golden-white waist, preserving generous near-black space.
+ * Uses indexed LineSegments + tier-scaled segment LOD to cut vertex invocations nearly in half
+ * while preserving the approved loom.jpg silhouette and 6,000 curves at Q3.
  */
 import * as THREE from "three";
 import type { QualityTier } from "../../types";
@@ -38,9 +38,16 @@ export const LOOM_RIGHT_BOTTOM = -1.18;
 
 export const QUALITY_CURVE_COUNT: Record<QualityTier, number> = {
   0: 900,
-  1: 2100,
-  2: 3900,
+  1: 1800,
+  2: 3200,
   3: 6000,
+};
+
+const QUALITY_HALF_SEGMENTS: Record<QualityTier, number> = {
+  0: 3,
+  1: 4,
+  2: 5,
+  3: 6,
 };
 
 export const QUALITY_DUST_COUNT: Record<QualityTier, number> = {
@@ -76,16 +83,16 @@ export function getRightRowY(index: number, count = LOOM_OUTPUT_SLOTS): number {
 }
 
 /**
- * Builds the 6-layer converging curve bundle as a single LineSegments BufferGeometry.
- * 24-72 crisp hero harp strands define the iconic bowtie contour from loom.jpg, while thousands
- * of ultra-faint silk strands build smooth copper density around them.
+ * Builds the 6-layer converging curve bundle as a single indexed LineSegments BufferGeometry.
+ * Sharing interior vertices cuts vertex shader invocations by ~46% versus unindexed segments.
  */
 export function buildLoomCurvesGeometry(quality: QualityTier): THREE.BufferGeometry {
   const curveCount = QUALITY_CURVE_COUNT[quality];
-  const halfSegments = 6;
-  const totalSegmentsPerCurve = halfSegments * 2;
-  const totalSegments = curveCount * totalSegmentsPerCurve;
-  const vertexCount = totalSegments * 2;
+  const halfSegments = QUALITY_HALF_SEGMENTS[quality];
+  const vertsPerCurve = halfSegments * 2 + 1;
+  const segsPerCurve = halfSegments * 2;
+  const vertexCount = curveCount * vertsPerCurve;
+  const indexCount = curveCount * segsPerCurve * 2;
 
   const positions = new Float32Array(vertexCount * 3);
   const params = new Float32Array(vertexCount);
@@ -93,17 +100,19 @@ export function buildLoomCurvesGeometry(quality: QualityTier): THREE.BufferGeome
   const speeds = new Float32Array(vertexCount);
   const inputs = new Float32Array(vertexCount);
   const weights = new Float32Array(vertexCount);
+  const indices = new Uint32Array(indexCount);
 
   const rng = mulberry32(90210);
   const inputCount = LOOM_INPUT_LABELS.length;
   const layerCount = 6;
-  const heroCount = Math.max(18, Math.min(36, Math.round(curveCount * 0.006)));
+  const heroCount = Math.max(24, Math.min(36, Math.round(curveCount * 0.008)));
 
   let vIdx = 0;
+  let iIdx = 0;
 
   for (let c = 0; c < curveCount; c++) {
     const isHero = c < heroCount;
-    const isMid = !isHero && c < Math.round(curveCount * 0.05);
+    const isMid = !isHero && c < Math.round(curveCount * 0.055);
 
     const inputIdx = isHero
       ? Math.floor((c / heroCount) * inputCount) % inputCount
@@ -118,22 +127,20 @@ export function buildLoomCurvesGeometry(quality: QualityTier): THREE.BufferGeome
     const weight = isHero
       ? 1.0
       : isMid
-        ? 0.42 + rng() * 0.2
-        : 0.05 + Math.pow(rng(), 2.4) * 0.22;
+        ? 0.44 + rng() * 0.2
+        : 0.055 + Math.pow(rng(), 2.4) * 0.22;
     const phase = rng();
     const speed = 0.5 + rng() * 0.85;
 
     const yStart = getLeftRowY(inputIdx) + (isHero ? 0 : (rng() - 0.5) * 0.08);
     const yEnd = getRightRowY(outputIdx) + (isHero ? 0 : (rng() - 0.5) * 0.1);
 
-    // 3D depth spreads cleanly across the wings and pinches tightly at the waist.
     const zBase = isHero ? layerNorm * 0.2 : (rng() - 0.5) * 0.95 + layerNorm * 0.28;
     const zStart = zBase;
     const zEnd = -zBase * 0.35 + (rng() - 0.5) * 0.32;
     const zWaist = (rng() - 0.5) * (isHero ? 0.025 : 0.06);
     const yWaist = LOOM_WAIST_Y + (rng() - 0.5) * (isHero ? 0.014 : 0.045);
 
-    // Swept bowtie contour matching loom.jpg: left fans gently down-in, right arches gracefully up-out.
     const leftArch = (yStart - LOOM_WAIST_Y) * 0.18 + (isHero ? 0.16 : 0.12 + (rng() - 0.5) * 0.14);
     const rightArch = (yEnd - LOOM_WAIST_Y) * 0.24 + (isHero ? 0.36 : 0.28 + (rng() - 0.5) * 0.18);
 
@@ -155,83 +162,46 @@ export function buildLoomCurvesGeometry(quality: QualityTier): THREE.BufferGeome
     const rx3 = LOOM_RIGHT_X;
     const ry3 = yEnd;
 
-    let prevX = lx0;
-    let prevY = ly0;
-    let prevZ = zStart;
-    let prevU = 0;
+    const curveStartVert = vIdx;
 
-    for (let s = 1; s <= halfSegments; s++) {
+    // Emit left half + shared waist vertex (s = 0..halfSegments).
+    for (let s = 0; s <= halfSegments; s++) {
       const t = s / halfSegments;
-      const x = cubicBezier(lx0, lx1, lx2, 0, t);
-      const y = cubicBezier(ly0, ly1, ly2, yWaist, t);
-      const z = cubicBezier(zStart, lz1, lz2, zWaist, t);
-      const u = t * 0.5;
-
-      const p0 = vIdx * 3;
-      positions[p0] = prevX;
-      positions[p0 + 1] = prevY;
-      positions[p0 + 2] = prevZ;
-      params[vIdx] = prevU;
+      const p = vIdx * 3;
+      positions[p] = cubicBezier(lx0, lx1, lx2, 0, t);
+      positions[p + 1] = cubicBezier(ly0, ly1, ly2, yWaist, t);
+      positions[p + 2] = cubicBezier(zStart, lz1, lz2, zWaist, t);
+      params[vIdx] = t * 0.5;
       phases[vIdx] = phase;
       speeds[vIdx] = speed;
       inputs[vIdx] = inputIdx;
       weights[vIdx] = weight;
       vIdx++;
-
-      const p1 = vIdx * 3;
-      positions[p1] = x;
-      positions[p1 + 1] = y;
-      positions[p1 + 2] = z;
-      params[vIdx] = u;
-      phases[vIdx] = phase;
-      speeds[vIdx] = speed;
-      inputs[vIdx] = inputIdx;
-      weights[vIdx] = weight;
-      vIdx++;
-
-      prevX = x;
-      prevY = y;
-      prevZ = z;
-      prevU = u;
     }
 
+    // Emit right half (s = 1..halfSegments, reusing waist vertex).
     for (let s = 1; s <= halfSegments; s++) {
       const t = s / halfSegments;
-      const x = cubicBezier(0, rx1, rx2, rx3, t);
-      const y = cubicBezier(yWaist, ry1, ry2, ry3, t);
-      const z = cubicBezier(zWaist, rz1, rz2, zEnd, t);
-      const u = 0.5 + t * 0.5;
-
-      const p0 = vIdx * 3;
-      positions[p0] = prevX;
-      positions[p0 + 1] = prevY;
-      positions[p0 + 2] = prevZ;
-      params[vIdx] = prevU;
+      const p = vIdx * 3;
+      positions[p] = cubicBezier(0, rx1, rx2, rx3, t);
+      positions[p + 1] = cubicBezier(yWaist, ry1, ry2, ry3, t);
+      positions[p + 2] = cubicBezier(zWaist, rz1, rz2, zEnd, t);
+      params[vIdx] = 0.5 + t * 0.5;
       phases[vIdx] = phase;
       speeds[vIdx] = speed;
       inputs[vIdx] = inputIdx;
       weights[vIdx] = weight;
       vIdx++;
+    }
 
-      const p1 = vIdx * 3;
-      positions[p1] = x;
-      positions[p1 + 1] = y;
-      positions[p1 + 2] = z;
-      params[vIdx] = u;
-      phases[vIdx] = phase;
-      speeds[vIdx] = speed;
-      inputs[vIdx] = inputIdx;
-      weights[vIdx] = weight;
-      vIdx++;
-
-      prevX = x;
-      prevY = y;
-      prevZ = z;
-      prevU = u;
+    for (let s = 0; s < segsPerCurve; s++) {
+      indices[iIdx++] = curveStartVert + s;
+      indices[iIdx++] = curveStartVert + s + 1;
     }
   }
 
   const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute("aParam", new THREE.BufferAttribute(params, 1));
   geometry.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
@@ -269,7 +239,6 @@ export function buildSpineGeometry(): {
     linePositions.push(halfSpan, y - tick, 0, halfSpan, y + tick, 0);
   }
 
-  // Subtle 6-layer guide ticks above/below the fan.
   const layerXs = [-2.6, -1.74, -0.88, 0.88, 1.74, 2.6];
   for (let i = 0; i < layerXs.length; i++) {
     const lx = layerXs[i];
@@ -279,7 +248,6 @@ export function buildSpineGeometry(): {
     nodePositions.push(lx, -2.25, -0.2, lx, 2.08, -0.2);
   }
 
-  // Tiny chevron feed connectors between left labels and curve origins.
   for (let i = 0; i < LOOM_INPUT_LABELS.length; i++) {
     const y = getLeftRowY(i);
     const x0 = LOOM_LEFT_X - 0.18;
@@ -289,7 +257,6 @@ export function buildSpineGeometry(): {
     linePositions.push(x1, y + 0.022, 0, x2, y, 0);
   }
 
-  // Crisp terminal pin dots on the right column.
   for (let i = 0; i < LOOM_OUTPUT_SLOTS; i++) {
     const y = getRightRowY(i);
     nodePositions.push(LOOM_RIGHT_X, y, 0);
