@@ -8,6 +8,7 @@ import type { HudSignals } from "../data/types";
 import type { HeroStats } from "../hero/types";
 import { subscribeFrame } from "../shell/frameLoop";
 import {
+  avgCacheHitPct,
   avgContextPct,
   formatClock,
   formatCostUsd,
@@ -68,6 +69,7 @@ export const TopStrip = memo(function TopStrip({
   const counts = signals?.counts;
   const totals = signals?.totals;
   const ctxPct = signals ? avgContextPct(signals.sessions) : null;
+  const cachePct = avgCacheHitPct(signals);
   const cleanScene = sceneTitle.replace(/^VELOX\s*\/\/\s*/i, "");
 
   return (
@@ -103,6 +105,7 @@ export const TopStrip = memo(function TopStrip({
         <div className="hud-top-cluster">
           <Metric label="TOK/M" value={totals?.tokensOutPerMin ?? null} format={formatTokensPerMin} />
           <Metric label="CTX" value={ctxPct} format={formatPct} tone={ctxPct !== null && ctxPct > 0.78 ? "warn" : "ink"} />
+          <Metric label="CCH" value={cachePct} format={formatPct} tone={cachePct !== null && cachePct >= 0.65 ? "accent" : "dim"} />
         </div>
 
         <span className="hud-top-sep" aria-hidden="true" />

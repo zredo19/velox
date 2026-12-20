@@ -8,6 +8,8 @@ import {
   type HudEvent,
   type HudLink,
   type HudSession,
+  type HudSignals,
+  type HudToolCall,
 } from "../data/types.ts";
 
 export interface HeatmapGrid {
@@ -51,6 +53,35 @@ export interface TickerItem {
   actor: string;
   text: string;
   at: number;
+}
+
+export interface ToolFeedRow {
+  id: string;
+  sessionId: string;
+  actor: string;
+  agent: HudAgentKind;
+  name: string;
+  target: string;
+  at: number;
+  isBlocked: boolean;
+}
+
+export interface AreaSeries {
+  primary: number[];
+  blocked: number[];
+  peakTokens: number;
+}
+
+export interface KpiDelta {
+  text: string;
+  tone: "up" | "down" | "flat";
+}
+
+export interface FileTickerItem {
+  id: string;
+  kind: "branch" | "file" | "model";
+  label: string;
+  actor: string;
 }
 
 export const DEFAULT_THROUGHPUT_SAMPLES = 48;
@@ -113,6 +144,44 @@ export function formatDuration(ms: number): string {
   return `${mins}:${ss}`;
 }
 
+export function formatMsCompact(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms >= 60_000) {
+    const mins = Math.floor(ms / 60_000);
+    const secs = Math.round((ms % 60_000) / 1000);
+    return `${mins}M${secs > 0 ? String(secs).padStart(2, "0") + "S" : ""}`;
+  }
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}S`;
+  return `${Math.round(ms)}MS`;
+}
+
+export function formatRate(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return "—";
+  if (value >= 100) return String(Math.round(value));
+  if (value >= 10) return value.toFixed(1);
+  return value.toFixed(1);
+}
+
+export function formatDelta(current: number | null, previous: number | null): KpiDelta {
+  if (
+    current === null ||
+    previous === null ||
+    !Number.isFinite(current) ||
+    !Number.isFinite(previous) ||
+    previous <= 0.0001
+  ) {
+    return { text: "0.0%", tone: "flat" };
+  }
+  const pct = ((current - previous) / Math.abs(previous)) * 100;
+  if (Math.abs(pct) < 0.2) return { text: "0.0%", tone: "flat" };
+  const sign = pct > 0 ? "+" : "";
+  const clamped = Math.max(-999, Math.min(999, pct));
+  return {
+    text: `${sign}${clamped.toFixed(1)}%`,
+    tone: pct > 0 ? "up" : "down",
+  };
+}
+
 export function formatClock(epochMs: number): string {
   const d = new Date(epochMs);
   const hh = String(d.getHours()).padStart(2, "0");
@@ -167,6 +236,61 @@ export function avgContextPct(sessions: readonly HudSession[]): number | null {
   return count === 0 ? null : sum / count;
 }
 
+export function avgCacheHitPct(signals: HudSignals | null): number | null {
+  if (!signals) return null;
+  if (signals.totals.cacheHitPct !== undefined && signals.totals.cacheHitPct !== null) {
+    return clamp01(signals.totals.cacheHitPct);
+  }
+  let sum = 0;
+  let count = 0;
+  for (const s of signals.sessions) {
+    if (s.cacheHitPct !== undefined && s.cacheHitPct !== null && Number.isFinite(s.cacheHitPct)) {
+      sum += clamp01(s.cacheHitPct);
+      count++;
+    }
+  }
+  return count === 0 ? null : sum / count;
+}
+
+export function medianMs(values: readonly number[]): number | null {
+  const valid = values.filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+  if (valid.length === 0) return null;
+  const mid = Math.floor(valid.length / 2);
+  if (valid.length % 2 === 1) return valid[mid];
+  return (valid[mid - 1] + valid[mid]) / 2;
+}
+
+export function resolveP50TurnMs(signals: HudSignals | null): number | null {
+  if (!signals) return null;
+  if (signals.totals.p50TurnMs !== undefined && signals.totals.p50TurnMs !== null) {
+    return signals.totals.p50TurnMs;
+  }
+  const all: number[] = [];
+  for (const s of signals.sessions) {
+    if (!s.turnMs) continue;
+    for (const ms of s.turnMs) all.push(ms);
+  }
+  return medianMs(all);
+}
+
+export function resolveToolCallsPerMin(signals: HudSignals | null): number | null {
+  if (!signals) return null;
+  if (signals.totals.toolCallsPerMin !== undefined && Number.isFinite(signals.totals.toolCallsPerMin)) {
+    return signals.totals.toolCallsPerMin;
+  }
+  const windowStart = signals.at - 60_000;
+  let count = 0;
+  let sawField = false;
+  for (const s of signals.sessions) {
+    if (!s.recentTools) continue;
+    sawField = true;
+    for (const tc of s.recentTools) {
+      if (tc.at >= windowStart) count++;
+    }
+  }
+  return sawField ? count : null;
+}
+
 export function buildSessionTitleMap(sessions: readonly HudSession[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const s of sessions) {
@@ -198,6 +322,145 @@ export function normalizeHeatmapGrid(
   }
 
   return { rows, cols: width, cells };
+}
+
+/**
+ * Aggregates per-session token histories (or activity histories when tokensHistory is absent)
+ * into a 0..1 primary area curve plus a concurrent blocked-share overlay curve.
+ */
+export function aggregateAreaSeries(
+  sessions: readonly HudSession[],
+  cols = HUD_HISTORY_BUCKETS,
+): AreaSeries {
+  const width = Math.max(2, Math.floor(cols));
+  const primary = new Array<number>(width).fill(0);
+  const blocked = new Array<number>(width).fill(0);
+  if (sessions.length === 0) return { primary, blocked, peakTokens: 0 };
+
+  const hasTokensHistory = sessions.some((s) => (s.tokensHistory?.length ?? 0) > 0);
+  for (const s of sessions) {
+    const src = hasTokensHistory ? (s.tokensHistory ?? []) : s.history;
+    const take = Math.min(width, src.length);
+    const srcStart = src.length - take;
+    const dstStart = width - take;
+    for (let i = 0; i < take; i++) {
+      const val = Number.isFinite(src[srcStart + i]) && src[srcStart + i] > 0 ? src[srcStart + i] : 0;
+      primary[dstStart + i] += val;
+      if (s.state === "blocked") {
+        blocked[dstStart + i] += val;
+      }
+    }
+  }
+
+  let peak = 0;
+  for (const v of primary) if (v > peak) peak = v;
+  if (peak <= 0) return { primary, blocked, peakTokens: 0 };
+  return {
+    primary: primary.map((v) => clamp01(v / peak)),
+    blocked: blocked.map((v) => clamp01(v / peak)),
+    peakTokens: peak,
+  };
+}
+
+/**
+ * Merges recent tool calls across sessions (newest first), falling back to parsed `lastAction`
+ * entries so the ToolCodePanel stays meaningful even before Round 2 transcript data arrives.
+ */
+export function collectRecentTools(
+  sessions: readonly HudSession[],
+  maxItems = 14,
+  nowMs = Date.now(),
+): ToolFeedRow[] {
+  const rows: ToolFeedRow[] = [];
+  for (const s of sessions) {
+    const list: readonly HudToolCall[] | undefined = s.recentTools;
+    if (!list || list.length === 0) continue;
+    for (let i = 0; i < list.length; i++) {
+      const tc = list[i];
+      rows.push({
+        id: `${s.id}-${tc.at}-${tc.name}-${i}`,
+        sessionId: s.id,
+        actor: s.title,
+        agent: s.agent,
+        name: tc.name,
+        target: tc.target,
+        at: tc.at,
+        isBlocked: s.state === "blocked",
+      });
+    }
+  }
+  if (rows.length > 0) {
+    rows.sort((a, b) => b.at - a.at);
+    return rows.slice(0, maxItems);
+  }
+
+  // Fallback: derive pseudo tool calls from `lastAction` ("Edit hub.rs" / "Bash: cargo test").
+  const fallback: ToolFeedRow[] = [];
+  for (let i = 0; i < sessions.length && fallback.length < maxItems; i++) {
+    const s = sessions[i];
+    if (!s.lastAction) continue;
+    const colon = s.lastAction.indexOf(":");
+    const space = s.lastAction.indexOf(" ");
+    const splitAt = colon > 0 ? colon : space;
+    const name = splitAt > 0 ? s.lastAction.slice(0, splitAt).trim() : "Action";
+    const target = splitAt > 0 ? s.lastAction.slice(splitAt + 1).trim() : s.lastAction;
+    fallback.push({
+      id: `fb-${s.id}`,
+      sessionId: s.id,
+      actor: s.title,
+      agent: s.agent,
+      name,
+      target,
+      at: nowMs - i * 1000,
+      isBlocked: s.state === "blocked",
+    });
+  }
+  return fallback;
+}
+
+/**
+ * Collects unique branches, models, and touched files for the secondary micro-ticker.
+ */
+export function collectFilesAndBranches(
+  sessions: readonly HudSession[],
+  maxFiles = 18,
+): FileTickerItem[] {
+  const items: FileTickerItem[] = [];
+  const seenBranches = new Set<string>();
+  const seenModels = new Set<string>();
+  const seenFiles = new Set<string>();
+
+  for (const s of sessions) {
+    if (s.branch && !seenBranches.has(s.branch)) {
+      seenBranches.add(s.branch);
+      items.push({ id: `br-${s.branch}`, kind: "branch", label: s.branch, actor: s.title });
+    }
+    if (s.model && !seenModels.has(s.model)) {
+      seenModels.add(s.model);
+      items.push({ id: `md-${s.model}`, kind: "model", label: s.model, actor: s.title });
+    }
+  }
+
+  let fileCount = 0;
+  for (const s of sessions) {
+    if (!s.filesTouched) continue;
+    for (const file of s.filesTouched) {
+      if (fileCount >= maxFiles) break;
+      const clean = file.trim();
+      if (!clean || seenFiles.has(clean)) continue;
+      seenFiles.add(clean);
+      fileCount++;
+      items.push({ id: `fl-${clean}`, kind: "file", label: clean, actor: s.title });
+    }
+    if (fileCount >= maxFiles) break;
+  }
+
+  return items;
+}
+
+export function formatToolCallSignature(row: ToolFeedRow): string {
+  const safeTarget = truncateText(row.target, 28);
+  return `${row.name}("${safeTarget}")`;
 }
 
 export function pushThroughputSample(
@@ -364,7 +627,7 @@ export function pushTickerQueue(
   return next.length > cap ? next.slice(next.length - cap) : next;
 }
 
-export function rollingStep(current: number, target: number, dtSec: number, rate = 9): number {
+export function rollingStep(current: number, target: number, dtSec: number, rate = 13): number {
   if (!Number.isFinite(target)) return current;
   if (!Number.isFinite(current)) return target;
   const k = 1 - Math.exp(-Math.max(0, dtSec) * rate);

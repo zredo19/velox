@@ -3,23 +3,33 @@ import assert from "node:assert/strict";
 import type { HudEvent, HudLink, HudSession } from "../src/hud/data/types.ts";
 import {
   agentShortTag,
+  aggregateAreaSeries,
+  avgCacheHitPct,
   avgContextPct,
   buildSessionTitleMap,
+  collectFilesAndBranches,
+  collectRecentTools,
   extractHandoffs,
   formatAge,
   formatBytesPerSec,
   formatCostUsd,
   formatCpuPct,
+  formatDelta,
   formatDuration,
   formatEventLine,
   formatMemoryMb,
+  formatMsCompact,
   formatPct,
   formatTokensPerMin,
+  formatToolCallSignature,
+  medianMs,
   normalizeHeatmapGrid,
   normalizeSeries,
   parseHexRgb,
   pushTickerQueue,
   pushThroughputSample,
+  resolveP50TurnMs,
+  resolveToolCallsPerMin,
   truncateText,
 } from "../src/hud/panels/format.ts";
 
@@ -213,5 +223,118 @@ describe("hud ticker queue, handoffs, and event formatting", () => {
     const blocked = formatEventLine({ kind: "blocked", sessionId: "v2", at: 11 }, titles);
     assert.equal(blocked.tag, "BLOCK");
     assert.equal(blocked.tone, "warn");
+  });
+});
+
+describe("hud round 2 helpers", () => {
+  it("formats compact durations and percentage deltas", () => {
+    assert.equal(formatMsCompact(null), "—");
+    assert.equal(formatMsCompact(420), "420MS");
+    assert.equal(formatMsCompact(2450), "2.5S");
+    assert.equal(formatMsCompact(72_000), "1M12S");
+    assert.equal(formatMsCompact(60_000), "1M");
+
+    assert.deepEqual(formatDelta(104, 100), { text: "+4.0%", tone: "up" });
+    assert.deepEqual(formatDelta(90, 100), { text: "-10.0%", tone: "down" });
+    assert.deepEqual(formatDelta(100, 100), { text: "0.0%", tone: "flat" });
+    assert.deepEqual(formatDelta(50, null), { text: "0.0%", tone: "flat" });
+  });
+
+  it("computes median turn duration, cache hit, and tool calls/min with fallbacks", () => {
+    assert.equal(medianMs([]), null);
+    assert.equal(medianMs([500, 100, 300]), 300);
+    assert.equal(medianMs([100, 200, 300, 400]), 250);
+
+    const signals = {
+      at: 100_000,
+      sessions: [
+        makeSession({
+          id: "a",
+          cacheHitPct: 0.8,
+          turnMs: [1000, 3000],
+          recentTools: [
+            { name: "Read", target: "a.ts", at: 90_000 },
+            { name: "Edit", target: "b.ts", at: 20_000 },
+          ],
+        }),
+        makeSession({
+          id: "b",
+          cacheHitPct: 0.6,
+          turnMs: [5000],
+          recentTools: [{ name: "Bash", target: "cargo test", at: 95_000 }],
+        }),
+      ],
+      links: [],
+      counts: { working: 2, blocked: 0, idle: 0, sleeping: 0, total: 2 },
+      totals: {
+        tokensOutPerMin: 1000,
+        bytesPerSec: 1000,
+        memoryMb: 512,
+        cpuPct: 40,
+        mcpInFlight: 1,
+        quotaPct: 0.5,
+        costUsd: 2.5,
+        turnsToday: 10,
+      },
+      music: { playing: false, palette: null },
+    };
+
+    const cache = avgCacheHitPct(signals);
+    assert.ok(cache !== null && Math.abs(cache - 0.7) < 1e-9);
+    assert.equal(resolveP50TurnMs(signals), 3000);
+    assert.equal(resolveToolCallsPerMin(signals), 2);
+  });
+
+  it("merges recentTools newest-first and falls back to lastAction", () => {
+    const withTools = collectRecentTools(
+      [
+        makeSession({
+          id: "a",
+          title: "v2",
+          recentTools: [{ name: "Read", target: "App.tsx", at: 10 }],
+        }),
+        makeSession({
+          id: "b",
+          title: "v8",
+          recentTools: [{ name: "Edit", target: "hud.css", at: 20 }],
+        }),
+      ],
+      5,
+    );
+    assert.equal(withTools.length, 2);
+    assert.equal(withTools[0].actor, "v8");
+    assert.equal(formatToolCallSignature(withTools[0]), 'Edit("hud.css")');
+
+    const fallback = collectRecentTools([makeSession({ id: "c", lastAction: "Bash: cargo test" })], 5, 5000);
+    assert.equal(fallback.length, 1);
+    assert.equal(fallback[0].name, "Bash");
+    assert.equal(fallback[0].target, "cargo test");
+  });
+
+  it("aggregates area series and deduplicates branches/models/files", () => {
+    const area = aggregateAreaSeries(
+      [
+        makeSession({ id: "a", state: "working", tokensHistory: [100, 300, 200] }),
+        makeSession({ id: "b", state: "blocked", tokensHistory: [0, 100, 0] }),
+      ],
+      4,
+    );
+    assert.equal(area.peakTokens, 400);
+    assert.deepEqual(area.primary, [0, 0.25, 1, 0.5]);
+    assert.deepEqual(area.blocked, [0, 0, 0.25, 0]);
+
+    const meta = collectFilesAndBranches(
+      [
+        makeSession({ id: "a", branch: "feat/hud-mode", model: "claude-opus-4-6", filesTouched: ["a.ts", "b.ts"] }),
+        makeSession({ id: "b", branch: "feat/hud-mode", model: "claude-opus-4-6", filesTouched: ["b.ts", "c.ts"] }),
+      ],
+      10,
+    );
+    assert.equal(meta.filter((x) => x.kind === "branch").length, 1);
+    assert.equal(meta.filter((x) => x.kind === "model").length, 1);
+    assert.deepEqual(
+      meta.filter((x) => x.kind === "file").map((x) => x.label),
+      ["a.ts", "b.ts", "c.ts"],
+    );
   });
 });

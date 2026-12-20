@@ -19,11 +19,14 @@ import { setFramePaused } from "./shell/frameLoop";
 import { useHeroMode } from "./shell/useHeroMode";
 import { Brackets } from "./panels/Primitives";
 import { TopStrip } from "./panels/TopStrip";
+import { LeftStatColumn } from "./panels/LeftStatColumn";
+import { KpiRow } from "./panels/KpiRow";
 import { SessionRouter } from "./panels/SessionRouter";
 import { QuotaGauges } from "./panels/QuotaGauges";
 import { EvidenceMatrix } from "./panels/EvidenceMatrix";
 import { Handoffs } from "./panels/Handoffs";
 import { Throughput } from "./panels/Throughput";
+import { ToolCodePanel } from "./panels/ToolCodePanel";
 import { EventLog } from "./panels/EventLog";
 import { Ticker } from "./panels/Ticker";
 
@@ -55,9 +58,10 @@ const DEFAULT_PALETTE: HeroPalette = {
   ink: "#e6e9ef",
 };
 
-const BOOT_MS = 1200;
-const BANNER_MS = 1800;
+const BOOT_MS = 850;
+const BANNER_MS = 1600;
 const PANEL_THROTTLE_MS = 250;
+const PULSE_MS = 380;
 
 function useThrottledPanelData(signals: HudSignals | null, log: readonly HudEvent[]) {
   const [snap, setSnap] = useState<{ signals: HudSignals | null; log: readonly HudEvent[] }>({
@@ -128,6 +132,7 @@ export default function HudMode({
   });
   const [flash, setFlash] = useState(0);
   const [banner, setBanner] = useState<{ key: number; text: string } | null>(null);
+  const [pulse, setPulse] = useState({ router: false, kpi: false, code: false, stats: false });
   const statsRef = useRef<HeroStats | null>(null);
   const calloutsRef = useRef<CalloutLayerHandle | null>(null);
 
@@ -152,6 +157,26 @@ export default function HudMode({
     setFramePaused(mode === "paused");
   }, [mode]);
   useEffect(() => () => setFramePaused(false), []);
+
+  // Staggered border flicker pulses on incoming events (transform/opacity only).
+  useEffect(() => {
+    if (events.length === 0) return;
+    const hasTurn = events.some((e) => e.kind === "turn-complete" || e.kind === "turn-start" || e.kind === "blocked");
+    const hasAction = events.some((e) => e.kind === "action");
+    const hasMsg = events.some((e) => e.kind === "message" || e.kind === "spawn");
+    if (!hasTurn && !hasAction && !hasMsg) return;
+    setPulse({
+      router: hasTurn || hasMsg,
+      kpi: hasTurn,
+      code: hasAction,
+      stats: hasTurn || hasMsg,
+    });
+    const timer = window.setTimeout(
+      () => setPulse({ router: false, kpi: false, code: false, stats: false }),
+      PULSE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [events]);
 
   // TURN COMPLETE banner.
   useEffect(() => {
@@ -197,6 +222,8 @@ export default function HudMode({
       data-hud-booting={booting ? "" : undefined}
       data-hud-out={closing ? "" : undefined}
     >
+      <LeftStatColumn signals={panelData.signals} palette={scene.palette} pulsed={pulse.stats} />
+
       <div className="hud-hero-slot hud-reveal" style={{ "--i": 0 } as CSSProperties}>
         <HudHero
           className="hud-hero"
@@ -225,6 +252,8 @@ export default function HudMode({
         )}
       </div>
 
+      <KpiRow signals={panelData.signals} pulsed={pulse.kpi} />
+
       <TopStrip
         sceneTitle={scene.title}
         mode={mode}
@@ -235,8 +264,8 @@ export default function HudMode({
       />
 
       <aside className="hud-right">
-        <SessionRouter sessions={panelSessions} activeCount={activeCount} />
-        <QuotaGauges signals={panelData.signals} />
+        <SessionRouter sessions={panelSessions} activeCount={activeCount} pulsed={pulse.router} />
+        <QuotaGauges signals={panelData.signals} pulsed={pulse.kpi} />
         <EvidenceMatrix sessions={panelSessions} palette={scene.palette} />
         <Handoffs log={panelData.log} links={panelLinks} sessions={panelSessions} nowMs={nowMs} />
         <Throughput signals={panelData.signals} palette={scene.palette} />
@@ -260,6 +289,8 @@ export default function HudMode({
         </div>
         <Brackets />
       </section>
+
+      <ToolCodePanel sessions={panelSessions} nowMs={nowMs} pulsed={pulse.code} />
 
       <EventLog log={panelData.log} sessions={panelSessions} />
 

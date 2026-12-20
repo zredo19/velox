@@ -9,6 +9,7 @@ import type { AgentActivity } from "../../lib/agentActivity";
 import type { SessionRecord } from "../../types/ipc";
 import HudMode from "../HudMode";
 import { createMockSignalsGenerator, type MockSignalsGenerator } from "../preview/mockSignals";
+import { createRound2MockEnricher, type Round2MockEnricher } from "./mockRound2";
 
 const LOG_LIMIT = 200;
 
@@ -78,11 +79,13 @@ const MOCK_TERM_LINES = [
 
 function ShellPreview() {
   const genRef = useRef<MockSignalsGenerator | null>(null);
+  const enrichRef = useRef<Round2MockEnricher | null>(null);
   const initialRef = useRef<{ signals: HudSignals; log: HudEvent[] } | null>(null);
   if (!genRef.current) {
     genRef.current = createMockSignalsGenerator(20261220);
+    enrichRef.current = createRound2MockEnricher();
     const log = seedInitialLog(genRef.current);
-    initialRef.current = { signals: genRef.current.snapshot(), log };
+    initialRef.current = { signals: enrichRef.current.enrich(genRef.current.snapshot()), log };
   }
 
   const [signals, setSignals] = useState<HudSignals>(() => initialRef.current!.signals);
@@ -97,7 +100,7 @@ function ShellPreview() {
   useEffect(() => {
     const id = window.setInterval(() => {
       const tick = genRef.current!.next(250);
-      setSignals(tick.signals);
+      setSignals(enrichRef.current!.enrich(tick.signals));
       if (tick.events.length > 0) {
         setEvents(tick.events);
         setLog((prev) => {

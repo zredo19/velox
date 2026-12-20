@@ -10,6 +10,7 @@ import { PanelTitle } from "./Primitives";
 export interface SessionRouterProps {
   sessions: readonly HudSession[];
   activeCount: number;
+  pulsed?: boolean;
 }
 
 function shortStateLabel(state: HudSession["state"]): string {
@@ -30,6 +31,7 @@ function shortStateLabel(state: HudSession["state"]): string {
 export const SessionRouter = memo(function SessionRouter({
   sessions,
   activeCount,
+  pulsed,
 }: SessionRouterProps) {
   let maxWorkMs = 60_000;
   for (const s of sessions) {
@@ -39,6 +41,7 @@ export const SessionRouter = memo(function SessionRouter({
   return (
     <section
       className="hud-panel hud-panel-router hud-reveal"
+      data-hud-pulse={pulsed ? "" : undefined}
       style={{ "--i": 2 } as CSSProperties}
     >
       <PanelTitle title="SESSION ROUTER" meta={`${activeCount}/${sessions.length}`} />

@@ -45,7 +45,7 @@ export function RollingNumber({
   value,
   format,
   className,
-  rate = 9,
+  rate = 13,
 }: {
   value: number | null;
   format: (n: number | null) => string;
@@ -102,11 +102,13 @@ export function Sparkline({
   width = 64,
   height = 16,
   className,
+  dotEnd = false,
 }: {
   values: readonly number[];
   width?: number;
   height?: number;
   className?: string;
+  dotEnd?: boolean;
 }) {
   if (values.length < 2) {
     return <svg className={className} width={width} height={height} aria-hidden="true" />;
@@ -116,11 +118,15 @@ export function Sparkline({
   const innerH = height - pad * 2;
   const step = innerW / (values.length - 1);
   let line = "";
+  let lastX = pad;
+  let lastY = height - pad;
   for (let i = 0; i < values.length; i++) {
     const v = Math.max(0, Math.min(1, values[i] ?? 0));
-    const x = (pad + i * step).toFixed(1);
-    const y = (pad + (1 - v) * innerH).toFixed(1);
-    line += i === 0 ? `${x},${y}` : ` ${x},${y}`;
+    const x = pad + i * step;
+    const y = pad + (1 - v) * innerH;
+    lastX = x;
+    lastY = y;
+    line += i === 0 ? `${x.toFixed(1)},${y.toFixed(1)}` : ` ${x.toFixed(1)},${y.toFixed(1)}`;
   }
   const area = `${pad},${(height - pad).toFixed(1)} ${line} ${(pad + innerW).toFixed(1)},${(height - pad).toFixed(1)}`;
   return (
@@ -134,6 +140,7 @@ export function Sparkline({
     >
       <polygon points={area} className="hud-spark-area" />
       <polyline points={line} className="hud-spark-line" fill="none" />
+      {dotEnd && <circle cx={lastX.toFixed(1)} cy={lastY.toFixed(1)} r="1.6" className="hud-spark-dot" />}
     </svg>
   );
 }
