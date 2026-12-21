@@ -5,6 +5,7 @@
 import { StrictMode, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { HudEvent, HudSignals } from "../data/types";
+import { HERO_SCENE_IDS, type HeroSceneId } from "../hero/types";
 import type { AgentActivity } from "../../lib/agentActivity";
 import type { SessionRecord } from "../../types/ipc";
 import HudMode from "../HudMode";
@@ -113,6 +114,16 @@ function ShellPreview() {
   }, []);
 
   const data = useMemo(() => ({ signals, events, log }), [signals, events, log]);
+  const previewParams = useMemo(() => {
+    const qs = new URLSearchParams(window.location.search);
+    const sceneParam = qs.get("scene");
+    const pinnedScene =
+      sceneParam && (HERO_SCENE_IDS as readonly string[]).includes(sceneParam)
+        ? (sceneParam as HeroSceneId)
+        : null;
+    const initialCinema = qs.get("cinema") === "1";
+    return { pinnedScene, initialCinema };
+  }, []);
 
   return (
     <main
@@ -129,6 +140,8 @@ function ShellPreview() {
         team={null}
         usageSnapshot={null}
         data={data}
+        pinnedScene={previewParams.pinnedScene}
+        initialCinema={previewParams.initialCinema}
         onExit={() => {
           setClosing(true);
           window.setTimeout(() => setClosing(false), 600);

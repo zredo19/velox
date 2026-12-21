@@ -5,30 +5,33 @@
  * and clip-path only.
  */
 
-/* ---- Layout grid (shared by the HUD shell and the real terminal) ------------------------ */
+/* ---- Layout grid (Round 3 full-bleed hero + floating glass panels) -------------------- */
 main[data-hud-mode] {
   --hud-gap: 7px;
   --hud-top: 30px;
-  --hud-tick-main: 22px;
-  --hud-tick-sub: 18px;
+  --hud-tick-main: 20px;
+  --hud-tick-sub: 16px;
   --hud-tick: calc(var(--hud-tick-main) + var(--hud-tick-sub));
-  --hud-left: clamp(192px, 13.5%, 228px);
-  --hud-right: clamp(326px, 23.2%, 386px);
-  --hud-kpi-h: 54px;
-  --hud-term-h: 34%;
-  --hud-term-frac: 0.52;
-  --hud-code-frac: 0.23;
+  --hud-left: clamp(220px, 13.3%, 256px);
+  --hud-right: clamp(220px, 13.3%, 256px);
+  --hud-kpi-h: 44px;
+  --hud-term-h: 26vh;
+  --hud-term-body-h: calc(var(--hud-term-h) - var(--hud-kpi-h) - var(--hud-gap));
+  --hud-term-frac: 0.48;
+  --hud-code-frac: 0.25;
   --hud-term-head: 24px;
   --hud-main-w: calc(100% - var(--hud-right) - var(--hud-gap) * 3);
   --hud-center-w: calc(var(--hud-main-w) - var(--hud-left) - var(--hud-gap));
   --hud-term-w: calc(var(--hud-main-w) * var(--hud-term-frac));
   --hud-code-w: calc(var(--hud-main-w) * var(--hud-code-frac));
-  --hud-hair: rgba(255, 255, 255, 0.11);
-  --hud-hair-soft: rgba(255, 255, 255, 0.06);
-  --hud-hair-strong: rgba(255, 255, 255, 0.19);
-  --hud-dim: rgba(230, 233, 239, 0.52);
-  --hud-faint: rgba(230, 233, 239, 0.31);
-  --hud-glass: rgba(7, 8, 12, 0.8);
+  --hud-hair: rgba(255, 255, 255, 0.12);
+  --hud-hair-soft: rgba(255, 255, 255, 0.065);
+  --hud-hair-strong: rgba(255, 255, 255, 0.2);
+  --hud-dim: rgba(230, 233, 239, 0.56);
+  --hud-faint: rgba(230, 233, 239, 0.34);
+  --hud-glass: rgba(6, 6, 10, 0.66);
+  --hud-glass-strong: rgba(6, 6, 10, 0.7);
+  --hud-blur: blur(8px);
   --hud-warn: #ffb347;
   --hud-bad: #ff5370;
   --hud-good: #7cf7a4;
@@ -37,7 +40,7 @@ main[data-hud-mode] {
 }
 
 main[data-hud-mode]:has(.hud-root[data-hud-focus]) {
-  --hud-term-h: 62%;
+  --hud-term-h: 62vh;
   --hud-term-frac: 0.72;
   --hud-code-frac: 0;
 }
@@ -48,13 +51,19 @@ main[data-hud-mode] [data-velox-split] {
   left: calc(var(--hud-gap) + 1px);
   bottom: calc(var(--hud-tick) + var(--hud-gap) + 1px);
   width: calc(var(--hud-term-w) - 2px);
-  height: calc(var(--hud-term-h) - var(--hud-term-head) - 2px);
+  height: calc(var(--hud-term-body-h) - var(--hud-term-head) - 2px);
   z-index: 12;
   border-radius: 0;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] [data-velox-split] [style*="--velox-term-bg"] {
-  --velox-term-bg: rgba(6, 7, 11, 0.9) !important;
+  --velox-term-bg: rgba(6, 6, 10, 0.68) !important;
+}
+
+main[data-hud-mode]:has(.hud-root[data-hud-cinema]) [data-velox-split] {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* ---- Root ---------------------------------------------------------------------------- */
@@ -138,9 +147,16 @@ main[data-hud-mode] .hud-top {
   gap: 10px;
   padding: 0 calc(var(--hud-gap) + 2px);
   border-bottom: 1px solid var(--hud-hair);
-  background: linear-gradient(180deg, rgba(11, 12, 18, 0.96), rgba(6, 7, 11, 0.86));
-  z-index: 3;
+  background: linear-gradient(180deg, rgba(10, 11, 16, 0.76), rgba(6, 6, 10, 0.62));
+  backdrop-filter: var(--hud-blur);
+  z-index: 15;
   overflow: hidden;
+  transition: background-color 240ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-top {
+  background: linear-gradient(180deg, rgba(6, 6, 10, 0.64), rgba(6, 6, 10, 0.34));
+  border-bottom-color: rgba(255, 255, 255, 0.08);
 }
 
 main[data-hud-mode] .hud-top::after {
@@ -302,7 +318,7 @@ main[data-hud-mode] .hud-top-live[data-mode="paused"] {
   color: var(--hud-dim);
 }
 
-/* ---- Left telemetry column (Round 2) ------------------------------------------------- */
+/* ---- Left telemetry column (Round 3 floating glass) ---------------------------------- */
 main[data-hud-mode] .hud-left {
   position: absolute;
   left: var(--hud-gap);
@@ -313,6 +329,14 @@ main[data-hud-mode] .hud-left {
   flex-direction: column;
   gap: var(--hud-gap);
   min-height: 0;
+  z-index: 4;
+  pointer-events: none;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+main[data-hud-mode] .hud-left > .hud-panel,
+main[data-hud-mode] .hud-right > .hud-panel {
+  pointer-events: auto;
 }
 
 main[data-hud-mode] .hud-panel-stats {
@@ -395,16 +419,28 @@ main[data-hud-mode] .hud-stat-spark {
   opacity: 0.92;
 }
 
-/* ---- Hero & KPI row ------------------------------------------------------------------ */
+/* ---- Full-bleed hero stage & floating open window frame (Round 3) -------------------- */
+main[data-hud-mode] .hud-hero-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background: #050507;
+  pointer-events: auto;
+}
+
 main[data-hud-mode] .hud-hero-slot {
   position: absolute;
   left: calc(var(--hud-gap) * 2 + var(--hud-left));
+  right: calc(var(--hud-gap) * 2 + var(--hud-right));
   top: calc(var(--hud-top) + var(--hud-gap));
-  width: var(--hud-center-w);
-  bottom: calc(var(--hud-tick) + var(--hud-term-h) + var(--hud-kpi-h) + var(--hud-gap) * 3);
+  bottom: calc(var(--hud-tick) + var(--hud-term-h) + var(--hud-gap) * 2);
   overflow: hidden;
-  border: 1px solid var(--hud-hair);
-  background: #050507;
+  border: 1px solid var(--hud-hair-soft);
+  background: transparent;
+  pointer-events: none;
+  z-index: 2;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-hero {
@@ -440,14 +476,16 @@ main[data-hud-mode] .hud-hero-title-sub {
 
 main[data-hud-mode] .hud-kpi-row {
   position: absolute;
-  left: calc(var(--hud-gap) * 2 + var(--hud-left));
-  width: var(--hud-center-w);
+  left: var(--hud-gap);
+  width: var(--hud-main-w);
   height: var(--hud-kpi-h);
-  bottom: calc(var(--hud-tick) + var(--hud-term-h) + var(--hud-gap) * 2);
+  bottom: calc(var(--hud-tick) + var(--hud-term-body-h) + var(--hud-gap) * 2);
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--hud-gap);
   overflow: hidden;
+  z-index: 4;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-kpi-tile {
@@ -455,11 +493,12 @@ main[data-hud-mode] .hud-kpi-tile {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 5px 7px;
+  padding: 4px 7px;
   border: 1px solid var(--hud-hair);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.028), transparent 45%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.032), transparent 45%),
     var(--hud-glass);
+  backdrop-filter: var(--hud-blur);
   min-width: 0;
   overflow: hidden;
   --k-color: var(--hud-ink, #e6e9ef);
@@ -531,7 +570,7 @@ main[data-hud-mode] .hud-kpi-body {
 }
 
 main[data-hud-mode] .hud-kpi-val {
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 700;
   line-height: 1;
   color: var(--k-color);
@@ -565,6 +604,9 @@ main[data-hud-mode] .hud-right {
   flex-direction: column;
   gap: var(--hud-gap);
   min-height: 0;
+  z-index: 4;
+  pointer-events: none;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-term-frame {
@@ -572,12 +614,15 @@ main[data-hud-mode] .hud-term-frame {
   left: var(--hud-gap);
   bottom: calc(var(--hud-tick) + var(--hud-gap));
   width: var(--hud-term-w);
-  height: var(--hud-term-h);
+  height: var(--hud-term-body-h);
   border: 1px solid color-mix(in srgb, var(--hud-accent) 44%, var(--hud-hair));
-  background: rgba(6, 7, 11, 0.74);
+  background: var(--hud-glass-strong);
+  backdrop-filter: var(--hud-blur);
   box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 0 0 1px rgba(0, 0, 0, 0.48),
     0 0 28px -14px var(--hud-accent);
+  z-index: 4;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-term-head {
@@ -604,7 +649,9 @@ main[data-hud-mode] .hud-panel.hud-toolcode {
   left: calc(var(--hud-gap) * 2 + var(--hud-term-w));
   bottom: calc(var(--hud-tick) + var(--hud-gap));
   width: var(--hud-code-w);
-  height: var(--hud-term-h);
+  height: var(--hud-term-body-h);
+  z-index: 4;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-root[data-hud-focus] .hud-panel.hud-toolcode {
@@ -616,11 +663,33 @@ main[data-hud-mode] .hud-panel.hud-log {
   left: calc(var(--hud-gap) * 3 + var(--hud-term-w) + var(--hud-code-w));
   right: calc(var(--hud-right) + var(--hud-gap) * 2);
   bottom: calc(var(--hud-tick) + var(--hud-gap));
-  height: var(--hud-term-h);
+  height: var(--hud-term-body-h);
+  z-index: 4;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-root[data-hud-focus] .hud-panel.hud-log {
   left: calc(var(--hud-gap) * 2 + var(--hud-term-w));
+}
+
+/* Cinema mode: fade all chrome except the thin top strip so 3D owns 100% of the screen. */
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-left,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-right,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-kpi-row,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-term-frame,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-panel.hud-toolcode,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-panel.hud-log,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-ticker,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-hero-slot,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-callouts {
+  animation: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-left > .hud-panel,
+main[data-hud-mode] .hud-root[data-hud-cinema] .hud-right > .hud-panel {
+  pointer-events: none;
 }
 
 /* ---- Panels -------------------------------------------------------------------------- */
@@ -631,8 +700,9 @@ main[data-hud-mode] .hud-panel {
   flex-direction: column;
   border: 1px solid var(--hud-hair);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.024), transparent 28%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.032), transparent 28%),
     var(--hud-glass);
+  backdrop-filter: var(--hud-blur);
   padding: 5px 7px 6px;
   overflow: hidden;
 }
@@ -647,7 +717,7 @@ main[data-hud-mode] .hud-panel-router {
 }
 
 main[data-hud-mode] .hud-panel-gauges {
-  flex: 0 0 124px;
+  flex: 0 0 112px;
 }
 
 main[data-hud-mode] .hud-panel-matrix {
@@ -885,12 +955,12 @@ main[data-hud-mode] .hud-code-cursor {
 /* ---- SessionRouter ------------------------------------------------------------------- */
 main[data-hud-mode] .hud-router-head {
   display: grid;
-  grid-template-columns: 12px minmax(72px, 1fr) 30px minmax(64px, 1.05fr) 50px;
-  gap: 5px;
-  padding: 0 3px 2px;
+  grid-template-columns: 14px minmax(50px, 1fr) 26px minmax(36px, 0.72fr) 34px;
+  gap: 3px;
+  padding: 0 2px 2px;
   border-bottom: 1px solid var(--hud-hair-soft);
   font-size: 7px;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.12em;
   color: var(--hud-faint);
   flex-shrink: 0;
 }
@@ -910,14 +980,14 @@ main[data-hud-mode] .hud-router-body {
 main[data-hud-mode] .hud-router-row {
   position: relative;
   display: grid;
-  grid-template-columns: 12px minmax(72px, 1fr) 30px minmax(64px, 1.05fr) 50px;
+  grid-template-columns: 14px minmax(50px, 1fr) 26px minmax(36px, 0.72fr) 34px;
   align-items: center;
-  gap: 5px;
-  padding: 2.5px 3px;
+  gap: 3px;
+  padding: 2.5px 2px;
   min-height: 20px;
   border-left: 2px solid transparent;
-  font-size: 8.5px;
-  letter-spacing: 0.05em;
+  font-size: 8px;
+  letter-spacing: 0.04em;
   background: rgba(255, 255, 255, 0.014);
 }
 
@@ -1436,9 +1506,11 @@ main[data-hud-mode] .hud-ticker {
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--hud-hair);
-  background: rgba(6, 7, 11, 0.95);
+  background: var(--hud-glass-strong);
+  backdrop-filter: var(--hud-blur);
   overflow: hidden;
-  z-index: 3;
+  z-index: 14;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-ticker-band {
@@ -1728,6 +1800,8 @@ main[data-hud-mode] .hud-callouts {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  z-index: 1;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 main[data-hud-mode] .hud-callout {
@@ -1829,7 +1903,7 @@ main[data-hud-mode] .hud-flash {
   pointer-events: none;
   background: radial-gradient(circle at 46% 35%, color-mix(in srgb, var(--hud-accent) 32%, transparent), transparent 68%);
   animation: hud-flash 260ms ease-out both;
-  z-index: 4;
+  z-index: 16;
 }
 
 /* ---- Fast boot sequence (<= 0.85 s) -------------------------------------------------- */

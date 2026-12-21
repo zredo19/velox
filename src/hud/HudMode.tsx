@@ -5,9 +5,11 @@
  */
 import "@fontsource-variable/jetbrains-mono";
 import "./hud.css";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import "./hudChrome.css";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import HudHero from "./hero/HudHero";
+import type { HeroViewRect } from "./hero/protocol";
 import type { HeroCallout, HeroPalette, HeroSceneId, HeroStats, HeroTransitionKind } from "./hero/types";
 import type { HudEvent, HudSignals } from "./data/types";
 import { useHudData } from "./data/useHudData";
@@ -48,6 +50,10 @@ export interface HudModeProps {
   onExit: () => void;
   /** Optional injected data (used by the dev shell preview to supply mocks). */
   data?: HudModeData;
+  /** Optional pinned hero scene (used by dev preview / screenshot capture). */
+  pinnedScene?: HeroSceneId | null;
+  /** Optional initial cinema state (used by dev preview / screenshot capture). */
+  initialCinema?: boolean;
 }
 
 const DEFAULT_PALETTE: HeroPalette = {
@@ -120,11 +126,15 @@ export default function HudMode({
   usageSnapshot,
   onExit,
   data,
+  pinnedScene = null,
+  initialCinema = false,
 }: HudModeProps) {
   const t = useT();
   const mode = useHeroMode();
   const [focus, setFocus] = useState(false);
+  const [cinema, setCinema] = useState(initialCinema);
   const [booting, setBooting] = useState(true);
+  const [viewRect, setViewRect] = useState<HeroViewRect | null>(null);
   const [scene, setScene] = useState<{ id: HeroSceneId | null; title: string; palette: HeroPalette }>({
     id: null,
     title: "VELOX // STANDBY",
@@ -133,6 +143,8 @@ export default function HudMode({
   const [flash, setFlash] = useState(0);
   const [banner, setBanner] = useState<{ key: number; text: string } | null>(null);
   const [pulse, setPulse] = useState({ router: false, kpi: false, code: false, stats: false });
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const slotRef = useRef<HTMLDivElement | null>(null);
   const statsRef = useRef<HeroStats | null>(null);
   const calloutsRef = useRef<CalloutLayerHandle | null>(null);
 
@@ -157,6 +169,51 @@ export default function HudMode({
     setFramePaused(mode === "paused");
   }, [mode]);
   useEffect(() => () => setFramePaused(false), []);
+
+  // Track the open window rect relative to the full-bleed hero stage so the 3D subject centers there.
+  const measureViewRect = useCallback(() => {
+    if (cinema) {
+      setViewRect((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const stage = stageRef.current;
+    const slot = slotRef.current;
+    if (!stage || !slot) return;
+    const sr = stage.getBoundingClientRect();
+    const wr = slot.getBoundingClientRect();
+    if (wr.width < 1 || wr.height < 1 || sr.width < 1 || sr.height < 1) return;
+    const next: HeroViewRect = {
+      x: Math.round(wr.left - sr.left),
+      y: Math.round(wr.top - sr.top),
+      width: Math.round(wr.width),
+      height: Math.round(wr.height),
+    };
+    setViewRect((prev) =>
+      prev &&
+      Math.abs(prev.x - next.x) < 1 &&
+      Math.abs(prev.y - next.y) < 1 &&
+      Math.abs(prev.width - next.width) < 1 &&
+      Math.abs(prev.height - next.height) < 1
+        ? prev
+        : next,
+    );
+  }, [cinema]);
+
+  useLayoutEffect(() => {
+    measureViewRect();
+  }, [measureViewRect, focus, cinema]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    const slot = slotRef.current;
+    if (!stage || !slot) return;
+    const ro = new ResizeObserver(measureViewRect);
+    ro.observe(stage);
+    ro.observe(slot);
+    return () => ro.disconnect();
+  }, [measureViewRect]);
+
+  const toggleCinema = useCallback(() => setCinema((v) => !v), []);
 
   // Staggered border flicker pulses on incoming events (transform/opacity only).
   useEffect(() => {
@@ -219,24 +276,29 @@ export default function HudMode({
       className="hud-root"
       style={style}
       data-hud-focus={focus ? "" : undefined}
+      data-hud-cinema={cinema ? "" : undefined}
       data-hud-booting={booting ? "" : undefined}
       data-hud-out={closing ? "" : undefined}
     >
-      <LeftStatColumn signals={panelData.signals} palette={scene.palette} pulsed={pulse.stats} />
-
-      <div className="hud-hero-slot hud-reveal" style={{ "--i": 0 } as CSSProperties}>
+      <div ref={stageRef} className="hud-hero-stage">
         <HudHero
           className="hud-hero"
           signals={signals}
           events={events}
-          pinned={null}
+          pinned={pinnedScene}
           mode={mode}
+          viewRect={viewRect}
           onScene={handleScene}
           onCallouts={handleCallouts}
           onStats={handleStats}
           onTransition={handleTransition}
         />
         <CalloutLayer register={registerCallouts} />
+      </div>
+
+      <LeftStatColumn signals={panelData.signals} palette={scene.palette} pulsed={pulse.stats} />
+
+      <div ref={slotRef} className="hud-hero-slot hud-reveal" style={{ "--i": 0 } as CSSProperties}>
         <div className="hud-hero-title">
           <span className="hud-hero-title-main">{scene.title}</span>
           <span className="hud-hero-title-sub">
@@ -259,6 +321,8 @@ export default function HudMode({
         mode={mode}
         signals={panelData.signals}
         statsRef={statsRef}
+        cinema={cinema}
+        onToggleCinema={toggleCinema}
         exitLabel={t("hud.exit")}
         onExit={onExit}
       />

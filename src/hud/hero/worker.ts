@@ -26,12 +26,16 @@ port.onmessage = ({ data }) => {
           height: data.height,
           dpr: data.dpr,
           pinned: data.pinned,
+          viewRect: data.viewRect ?? null,
           post: reply,
         });
         break;
       }
       case "resize":
-        director?.resize(data.width, data.height, data.dpr);
+        director?.resize(data.width, data.height, data.dpr, data.viewRect);
+        break;
+      case "viewRect":
+        director?.setViewRect(data.rect);
         break;
       case "signals":
         director?.setSignals(data.signals);

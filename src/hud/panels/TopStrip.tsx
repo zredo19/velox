@@ -3,7 +3,7 @@
  * quota/cost, hero FPS + quality tier (read directly from statsRef via frameLoop), clock, and LIVE tag.
  */
 import { memo, useEffect, useRef, type RefObject } from "react";
-import { X } from "lucide-react";
+import { Clapperboard, X } from "lucide-react";
 import type { HudSignals } from "../data/types";
 import type { HeroStats } from "../hero/types";
 import { subscribeFrame } from "../shell/frameLoop";
@@ -24,6 +24,8 @@ export interface TopStripProps {
   mode: "live" | "slow" | "paused";
   signals: HudSignals | null;
   statsRef: RefObject<HeroStats | null>;
+  cinema?: boolean;
+  onToggleCinema?: () => void;
   exitLabel: string;
   onExit: () => void;
 }
@@ -33,6 +35,8 @@ export const TopStrip = memo(function TopStrip({
   mode,
   signals,
   statsRef,
+  cinema = false,
+  onToggleCinema,
   exitLabel,
   onExit,
 }: TopStripProps) {
@@ -149,6 +153,19 @@ export const TopStrip = memo(function TopStrip({
           <span className="hud-live-dot" data-mode={mode} />
           {mode.toUpperCase()}
         </span>
+        {onToggleCinema && (
+          <button
+            type="button"
+            className="hud-chip-btn hud-cinema-btn"
+            onClick={onToggleCinema}
+            aria-pressed={cinema}
+            title={cinema ? "Exit cinema mode" : "Cinema mode"}
+            aria-label={cinema ? "Exit cinema mode" : "Cinema mode"}
+          >
+            <Clapperboard aria-hidden="true" />
+            CINEMA
+          </button>
+        )}
         <button
           type="button"
           className="hud-icon-btn"

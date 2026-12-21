@@ -6,7 +6,7 @@
  */
 import * as THREE from "three";
 import type { HudEvent, HudSignals } from "../../data/types";
-import type { HeroReply } from "../protocol";
+import type { HeroReply, HeroViewRect } from "../protocol";
 import { SCENE_LOADERS } from "../scenes/index";
 import {
   HERO_SCENE_IDS,
@@ -102,6 +102,7 @@ export interface HeroDirectorInit {
   height: number;
   dpr: number;
   pinned: HeroSceneId | null;
+  viewRect?: HeroViewRect | null;
   post: (reply: HeroReply) => void;
 }
 
@@ -119,6 +120,12 @@ export class HeroDirector {
   private pinned: HeroSceneId | null;
   private mode: "live" | "slow" | "paused" = "live";
   private signals: HudSignals = EMPTY_SIGNALS;
+  private viewRect: HeroViewRect | null = null;
+  private hasInitialViewRect = false;
+  private viewOffsetX = 0;
+  private viewOffsetY = 0;
+  private targetViewOffsetX = 0;
+  private targetViewOffsetY = 0;
 
   private active: MountedScene | null = null;
   private transition: ActiveTransition | null = null;
@@ -158,6 +165,9 @@ export class HeroDirector {
     this.height = Math.max(1, Math.floor(init.height));
     this.pinned = init.pinned;
     this.qualityState = createQualityState(init.dpr, 3);
+    if (init.viewRect !== undefined) {
+      this.setViewRect(init.viewRect, true);
+    }
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: init.canvas as unknown as HTMLCanvasElement,
@@ -246,6 +256,7 @@ export class HeroDirector {
 
       camera.aspect = this.width / this.height;
       camera.updateProjectionMatrix();
+      this.applyViewOffset(camera);
 
       return {
         id,
@@ -449,7 +460,20 @@ export class HeroDirector {
     // Flush throttled 3D panel texture uploads (<= 4 Hz per panel).
     this.panelSprites.flush(nowMs);
 
-    // Step user orbit and ~3 s camera shot impulses.
+    // Step user orbit, ~3 s camera shot impulses, and open-window view offset.
+    const viewDeltaX = this.targetViewOffsetX - this.viewOffsetX;
+    const viewDeltaY = this.targetViewOffsetY - this.viewOffsetY;
+    if (Math.abs(viewDeltaX) > 0.05 || Math.abs(viewDeltaY) > 0.05) {
+      const viewK = 1 - Math.exp(-dtSec * 12);
+      this.viewOffsetX += viewDeltaX * viewK;
+      this.viewOffsetY += viewDeltaY * viewK;
+      if (Math.abs(this.targetViewOffsetX - this.viewOffsetX) <= 0.05) {
+        this.viewOffsetX = this.targetViewOffsetX;
+      }
+      if (Math.abs(this.targetViewOffsetY - this.viewOffsetY) <= 0.05) {
+        this.viewOffsetY = this.targetViewOffsetY;
+      }
+    }
     this.orbitState = stepOrbitState(this.orbitState, dtSec, nowMs, this.isInteracting);
     if (this.transition === null && !this.isInteracting && nowMs >= this.shotState.nextAtMs) {
       this.shotState = triggerNextShot(this.shotState, nowMs);
@@ -476,10 +500,11 @@ export class HeroDirector {
       chroma += b * b * 0.004;
     }
 
-    // Update scenes, then apply non-destructive camera rig (orbit + shot + punch).
+    // Update scenes, then apply non-destructive camera rig (orbit + shot + punch) and view offset.
     const activeT = Math.max(0, (nowMs - this.active.startMs) / 1000);
     this.active.scene.update(activeT, dtSec, this.signals);
     this.applyCameraRig(this.active, shotImpulse, fovBoost);
+    this.applyViewOffset(this.active.camera);
 
     let transitionKind: HeroTransitionKind | null = null;
     let transitionProgress = 0;
@@ -498,6 +523,7 @@ export class HeroDirector {
       const incT = Math.max(0, (nowMs - incoming.startMs) / 1000);
       incoming.scene.update(incT, dtSec, this.signals);
       this.applyCameraRig(incoming, shotImpulse, fovBoost);
+      this.applyViewOffset(incoming.camera);
     }
 
     this.postFx.render(
@@ -696,10 +722,64 @@ export class HeroDirector {
     this.transition?.incoming.scene.setQuality?.(quality);
   }
 
-  resize(width: number, height: number, dpr: number): void {
+  private computeTargetViewOffset(): { x: number; y: number } {
+    const r = this.viewRect;
+    if (!r || r.width < 1 || r.height < 1) {
+      return { x: 0, y: 0 };
+    }
+    const winCx = r.x + r.width * 0.5;
+    const winCy = r.y + r.height * 0.5;
+    return {
+      x: this.width * 0.5 - winCx,
+      y: this.height * 0.5 - winCy,
+    };
+  }
+
+  private applyViewOffset(cam: THREE.PerspectiveCamera): void {
+    if (Math.abs(this.viewOffsetX) < 0.05 && Math.abs(this.viewOffsetY) < 0.05) {
+      if (cam.view !== null) {
+        cam.clearViewOffset();
+      }
+      return;
+    }
+    const v = cam.view;
+    if (
+      v &&
+      v.enabled &&
+      v.fullWidth === this.width &&
+      v.fullHeight === this.height &&
+      v.width === this.width &&
+      v.height === this.height &&
+      Math.abs(v.offsetX - this.viewOffsetX) < 0.05 &&
+      Math.abs(v.offsetY - this.viewOffsetY) < 0.05
+    ) {
+      return;
+    }
+    cam.setViewOffset(this.width, this.height, this.viewOffsetX, this.viewOffsetY, this.width, this.height);
+  }
+
+  setViewRect(rect: HeroViewRect | null, snap = false): void {
+    if (this.disposed) return;
+    this.viewRect = rect;
+    const target = this.computeTargetViewOffset();
+    this.targetViewOffsetX = target.x;
+    this.targetViewOffsetY = target.y;
+    if (snap || !this.hasInitialViewRect) {
+      this.hasInitialViewRect = true;
+      this.viewOffsetX = target.x;
+      this.viewOffsetY = target.y;
+      if (this.active) this.applyViewOffset(this.active.camera);
+      if (this.transition) this.applyViewOffset(this.transition.incoming.camera);
+    }
+  }
+
+  resize(width: number, height: number, dpr: number, viewRect?: HeroViewRect | null): void {
     if (this.disposed) return;
     this.width = Math.max(1, Math.floor(width));
     this.height = Math.max(1, Math.floor(height));
+    if (viewRect !== undefined) {
+      this.viewRect = viewRect;
+    }
 
     const res = updateMaxDpr(this.qualityState, dpr);
     this.qualityState = res.state;
@@ -711,14 +791,22 @@ export class HeroDirector {
     this.textSprites.setDpr(this.qualityState.dpr);
     this.panelSprites.setDpr(this.qualityState.dpr);
 
+    const target = this.computeTargetViewOffset();
+    this.targetViewOffsetX = target.x;
+    this.targetViewOffsetY = target.y;
+    this.viewOffsetX = target.x;
+    this.viewOffsetY = target.y;
+
     if (this.active) {
       this.active.camera.aspect = aspect;
       this.active.camera.updateProjectionMatrix();
+      this.applyViewOffset(this.active.camera);
       this.active.scene.resize?.(this.width, this.height);
     }
     if (this.transition) {
       this.transition.incoming.camera.aspect = aspect;
       this.transition.incoming.camera.updateProjectionMatrix();
+      this.applyViewOffset(this.transition.incoming.camera);
       this.transition.incoming.scene.resize?.(this.width, this.height);
     }
   }

@@ -108,6 +108,30 @@ describe("hud.css scope", () => {
   });
 });
 
+describe("HUD round 3 full-bleed & cinema (S15)", () => {
+  const hudMode = read("../src/hud/HudMode.tsx");
+  const topStrip = read("../src/hud/panels/TopStrip.tsx");
+  const css = read("../src/hud/hud.css");
+
+  it("keeps leader hudChrome.css import intact in HudMode", () => {
+    assert.match(hudMode, /import "\.\/hudChrome\.css";/);
+  });
+
+  it("renders hero in a full-bleed stage behind transparent floating window frame", () => {
+    assert.match(hudMode, /className="hud-hero-stage"/);
+    assert.match(hudMode, /viewRect=\{viewRect\}/);
+    assert.match(css, /\.hud-hero-stage\s*\{[^}]*inset:\s*0;[^}]*z-index:\s*0;/);
+    assert.match(css, /\.hud-hero-slot\s*\{[^}]*pointer-events:\s*none;/);
+  });
+
+  it("wires CINEMA button and hides SplitView visually without unmounting", () => {
+    assert.match(topStrip, /CINEMA/);
+    assert.match(hudMode, /data-hud-cinema=\{cinema \? "" : undefined\}/);
+    assert.match(css, /\[data-hud-cinema\]\)\s*\[data-velox-split\]\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/);
+    assert.doesNotMatch(css, /\[data-hud-cinema\]\)\s*\[data-velox-split\]\s*\{[^}]*display:\s*none/);
+  });
+});
+
 describe("HUD shortcut", () => {
   const key = (k: string, shift = true) =>
     ({ ctrlKey: true, shiftKey: shift, altKey: false, metaKey: false, key: k }) as KeyboardEvent;

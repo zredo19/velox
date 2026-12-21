@@ -6,6 +6,13 @@
 import type { HudEvent, HudSignals } from "../data/types";
 import type { HeroCallout, HeroPalette, HeroSceneId, HeroStats, HeroTransitionKind } from "./types";
 
+export interface HeroViewRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export type HeroRequest =
   | {
       type: "init";
@@ -14,8 +21,10 @@ export type HeroRequest =
       height: number;
       dpr: number;
       pinned: HeroSceneId | null;
+      viewRect?: HeroViewRect | null;
     }
-  | { type: "resize"; width: number; height: number; dpr: number }
+  | { type: "resize"; width: number; height: number; dpr: number; viewRect?: HeroViewRect | null }
+  | { type: "viewRect"; rect: HeroViewRect | null }
   | { type: "signals"; signals: HudSignals }
   | { type: "events"; events: HudEvent[] }
   | { type: "mode"; mode: "live" | "slow" | "paused" }

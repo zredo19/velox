@@ -5,8 +5,13 @@
  */
 import { useEffect, useRef } from "react";
 import type { HudEvent, HudSignals } from "../data/types";
-import type { HeroReply, HeroRequest } from "./protocol";
+import type { HeroReply, HeroRequest, HeroViewRect } from "./protocol";
 import type { HudHeroProps } from "./types";
+
+export interface HudHeroHostProps extends HudHeroProps {
+  /** Open window rect inside the host container (CSS px); shifts projection center into the window. */
+  viewRect?: HeroViewRect | null;
+}
 
 const RESIZE_DEBOUNCE_MS = 80;
 const SIGNALS_INTERVAL_MS = 100;
@@ -21,12 +26,13 @@ export default function HudHero({
   events,
   pinned,
   mode,
+  viewRect = null,
   onScene,
   onCallouts,
   onStats,
   onTransition,
   className,
-}: HudHeroProps) {
+}: HudHeroHostProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const workerRef = useRef<Worker | null>(null);
 
@@ -36,6 +42,7 @@ export default function HudHero({
   const onTransitionRef = useRef(onTransition);
   const pinnedRef = useRef(pinned);
   const modeRef = useRef(mode);
+  const viewRectRef = useRef<HeroViewRect | null>(viewRect);
 
   const lastSignalsSentMsRef = useRef(0);
   const pendingSignalsRef = useRef<HudSignals | null>(null);
@@ -46,6 +53,7 @@ export default function HudHero({
   onCalloutsRef.current = onCallouts;
   onStatsRef.current = onStats;
   onTransitionRef.current = onTransition;
+  viewRectRef.current = viewRect;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -117,6 +125,7 @@ export default function HudHero({
         height,
         dpr: getEffectiveDpr(),
         pinned: pinnedRef.current,
+        viewRect: viewRectRef.current,
       },
       [offscreen],
     );
@@ -196,7 +205,13 @@ export default function HudHero({
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         resizeTimer = null;
-        post({ type: "resize", width: nextW, height: nextH, dpr: getEffectiveDpr() });
+        post({
+          type: "resize",
+          width: nextW,
+          height: nextH,
+          dpr: getEffectiveDpr(),
+          viewRect: viewRectRef.current,
+        });
       }, RESIZE_DEBOUNCE_MS);
     });
     resizeObserver.observe(container);
@@ -281,6 +296,19 @@ export default function HudHero({
     pinnedRef.current = pinned;
     workerRef.current?.postMessage({ type: "pin", scene: pinned } satisfies HeroRequest);
   }, [pinned]);
+
+  const viewX = viewRect?.x ?? null;
+  const viewY = viewRect?.y ?? null;
+  const viewW = viewRect?.width ?? null;
+  const viewH = viewRect?.height ?? null;
+
+  useEffect(() => {
+    const nextRect =
+      viewX !== null && viewY !== null && viewW !== null && viewH !== null
+        ? { x: viewX, y: viewY, width: viewW, height: viewH }
+        : null;
+    workerRef.current?.postMessage({ type: "viewRect", rect: nextRect } satisfies HeroRequest);
+  }, [viewX, viewY, viewW, viewH]);
 
   return (
     <div
