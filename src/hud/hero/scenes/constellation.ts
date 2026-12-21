@@ -12,9 +12,11 @@ import type { HudEvent, HudLink, HudSession, HudSignals } from "../../data/types
 import type {
   HeroAnchor,
   HeroContext,
+  HeroFocus,
   HeroPalette,
   HeroScene,
   HeroSceneFactory,
+  PanelHandle,
   QualityTier,
 } from "../types";
 
@@ -572,6 +574,15 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
   let linksLines: ReturnType<typeof buildLinkLines> | null = null;
   let pulseLines: ReturnType<typeof buildPulseLines> | null = null;
   let labelGroup: THREE.Group | null = null;
+  const microSprites: THREE.Sprite[] = [];
+  const panelHandles: PanelHandle[] = [];
+  let lastPanelUpdateAt = -1;
+  const focusObj: HeroFocus = {
+    target: new THREE.Vector3(0, 0.08, 0),
+    radius: 6.45,
+    minZoom: 0.42,
+    maxZoom: 2.2,
+  };
 
   let smoothEnergy = 0.4;
   let smoothFocusDist = 6.5;
@@ -853,11 +864,31 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
       });
     }
 
-    // Refresh ~8 crisp text sprite labels for the highest-priority nodes.
+    // Refresh up to 5 floating DOM callout anchors FIRST so sprite labels never duplicate them.
     const topNodes = nodeLayouts
       .slice()
       .sort((a, b) => nodePriority(b) - nodePriority(a) || b.bytesPerSec - a.bytesPerSec);
-    const labelNodes = topNodes.slice(0, MAX_LABELS);
+    anchorNodeIds.length = 0;
+    const anchorNodes = topNodes.slice(0, MAX_ANCHORS);
+    const anchoredSet = new Set<string>();
+    for (let i = 0; i < anchorNodes.length; i++) {
+      const n = anchorNodes[i];
+      const a = anchorPool[i];
+      a.id = `const-${n.id}`;
+      a.label = `${truncateText(n.title, 18).toUpperCase()}${n.isLeader ? " · LEAD" : ""}`;
+      a.sub = n.lastAction
+        ? truncateText(n.lastAction, 32)
+        : n.taskTitle
+          ? truncateText(n.taskTitle, 32)
+          : `${n.agent.toUpperCase()} · ${n.state.toUpperCase()}`;
+      a.tone = n.state === "blocked" ? "warn" : n.isActive ? "accent" : "primary";
+      anchorNodeIds.push(n.id);
+      anchoredSet.add(n.id);
+    }
+    activeAnchorCount = anchorNodes.length;
+
+    // 3D sprite labels ONLY for non-anchored nodes -> strictly ONE label per node!
+    const labelNodes = topNodes.filter((n) => !anchoredSet.has(n.id)).slice(0, MAX_LABELS);
     let labelHash = "";
     for (let i = 0; i < labelNodes.length; i++) {
       labelHash += `${labelNodes[i].id}:${labelNodes[i].title}:${labelNodes[i].state}:${labelNodes[i].isActive ? 1 : 0}|`;
@@ -871,9 +902,9 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
         const text = truncateText(n.title, 18);
         const color = n.state === "blocked" ? "#ffc658" : n.isActive ? "#ffe9d6" : "#f0d7c4";
         const sprite = ctxRef.text.make(text, {
-          size: n.isActive || n.isLeader ? 0.145 : 0.115,
+          size: n.isActive || n.isLeader ? 0.125 : 0.102,
           color,
-          background: "rgba(10,6,12,0.62)",
+          background: "rgba(10,6,12,0.72)",
           hud: true,
           weight: n.isActive || n.isLeader ? 600 : 500,
         });
@@ -882,24 +913,6 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
         activeSprites.push({ nodeId: n.id, sprite });
       }
     }
-
-    // Refresh up to 5 floating DOM callout anchors.
-    anchorNodeIds.length = 0;
-    const anchorNodes = topNodes.slice(0, MAX_ANCHORS);
-    for (let i = 0; i < anchorNodes.length; i++) {
-      const n = anchorNodes[i];
-      const a = anchorPool[i];
-      a.id = `const-${n.id}`;
-      a.label = `${truncateText(n.title, 18).toUpperCase()}${n.isLeader ? " · LEAD" : ""}`;
-      a.sub = n.lastAction
-        ? truncateText(n.lastAction, 32)
-        : n.taskTitle
-          ? truncateText(n.taskTitle, 32)
-          : `${n.agent.toUpperCase()} · ${n.state.toUpperCase()}`;
-      a.tone = n.state === "blocked" ? "warn" : n.isActive ? "accent" : "primary";
-      anchorNodeIds.push(n.id);
-    }
-    activeAnchorCount = anchorNodes.length;
   }
 
   return {
@@ -925,10 +938,50 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
       ctx.scene.add(pulseLines.object);
       ctx.scene.add(labelGroup);
 
-      camera.fov = 42;
+      // Subtle copper telemetry tags tucked cleanly inside the frame.
+      const microSpecs: Array<[string, number, number, number, string]> = [
+        ["TOPOLOGY · LIVE", -2.25, 1.38, -0.35, PALETTE.primary],
+        ["LINKS · RECENCY", 2.25, 1.34, -0.35, PALETTE.secondary],
+        ["DOF · F/1.4", -2.25, -1.28, 0.25, PALETTE.accent],
+        ["GRAPH · SYNC", 2.25, -1.22, 0.25, PALETTE.primary],
+      ];
+      for (let i = 0; i < microSpecs.length; i++) {
+        const [txt, x, y, z, col] = microSpecs[i];
+        const sp = ctx.text.make(txt, { size: 0.068, color: col, background: "rgba(8,6,10,0.72)", hud: true, weight: 600 });
+        sp.position.set(x, y, z);
+        sp.renderOrder = 5;
+        ctx.scene.add(sp);
+        microSprites.push(sp);
+      }
+
+      if (ctx.panels) {
+        const pHub = ctx.panels.make({
+          title: "SWARM HUB",
+          rows: [["SESSIONS", "—"], ["LINKS", "—"], ["WORKING", "—"], ["BLOCKED", "—"]],
+          meter: 0.5,
+          spark: [0.3, 0.5, 0.4, 0.6],
+          accent: PALETTE.primary,
+          width: 1.12,
+        });
+        ctx.scene.add(pHub.object);
+        panelHandles.push(pHub);
+
+        const pLinks = ctx.panels.make({
+          title: "GRAPH ACTIVITY",
+          rows: [["TOK/MIN", "—"], ["TOOLS/M", "—"], ["CACHE", "—"], ["COST", "—"]],
+          meter: 0.45,
+          spark: [0.2, 0.6, 0.5, 0.8],
+          accent: PALETTE.secondary,
+          width: 1.12,
+        });
+        ctx.scene.add(pLinks.object);
+        panelHandles.push(pLinks);
+      }
+
+      camera.fov = 44;
       camera.near = 0.1;
       camera.far = 45;
-      camera.position.set(0, 1.45, 7.2);
+      camera.position.set(0, 1.35, 6.45);
       camera.lookAt(0, 0, 0);
       camera.updateProjectionMatrix();
 
@@ -1126,15 +1179,60 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
       }
       smoothTarget.lerp(scratchTarget, 1 - Math.exp(-dt * 1.4));
 
-      const orbitR = 6.9 + Math.sin(t * 0.15) * 0.55;
-      const yaw = t * 0.085;
-      const pitch = 0.24 + Math.sin(t * 0.11) * 0.12;
+      // Balanced orbit framing cluster + orbiting vassals + micro labels + panels cleanly inside frame.
+      const orbitR = 6.45 + Math.sin(t * 0.42) * 0.38;
+      const yaw = t * 0.16;
+      const pitch = 0.22 + Math.sin(t * 0.30) * 0.10;
       camera.position.set(
         smoothTarget.x + Math.sin(yaw) * Math.cos(pitch) * orbitR,
         smoothTarget.y + Math.sin(pitch) * orbitR,
         smoothTarget.z + Math.cos(yaw) * Math.cos(pitch) * orbitR,
       );
       camera.lookAt(smoothTarget);
+      focusObj.target.copy(smoothTarget);
+      focusObj.radius = 6.45;
+
+      // Keep 3D glass panels anchored smoothly to camera-facing flanks (never backwards or cropped!).
+      if (panelHandles.length >= 2) {
+        const rightX = Math.cos(yaw);
+        const rightZ = -Math.sin(yaw);
+        panelHandles[0].object.position.set(smoothTarget.x - rightX * 3.15, smoothTarget.y + 0.55, smoothTarget.z - rightZ * 3.15);
+        panelHandles[0].object.lookAt(camera.position);
+        panelHandles[1].object.position.set(smoothTarget.x + rightX * 3.15, smoothTarget.y - 0.45, smoothTarget.z + rightZ * 3.15);
+        panelHandles[1].object.lookAt(camera.position);
+      }
+
+      if (panelHandles.length > 0 && (lastPanelUpdateAt < 0 || t - lastPanelUpdateAt >= 0.4)) {
+        lastPanelUpdateAt = t;
+        const activeS = signals.sessions.find((s) => s.isActive) ?? signals.sessions[0];
+        const hist = activeS?.history ?? [];
+        panelHandles[0].update({
+          title: "SWARM HUB",
+          rows: [
+            ["SESSIONS", `${signals.counts.total}`],
+            ["LINKS", `${signals.links.length}`],
+            ["WORKING", `${signals.counts.working}`],
+            ["BLOCKED", `${signals.counts.blocked}`],
+          ],
+          meter: clamp01(workingRatio),
+          spark: hist.slice(-16),
+          accent: signals.counts.blocked > 0 ? "#ffb020" : PALETTE.primary,
+          width: 1.25,
+        });
+        panelHandles[1]?.update({
+          title: "GRAPH ACTIVITY",
+          rows: [
+            ["TOK/MIN", `${Math.round(signals.totals.tokensOutPerMin)}`],
+            ["TOOLS/M", signals.totals.toolCallsPerMin != null ? `${signals.totals.toolCallsPerMin.toFixed(1)}` : "—"],
+            ["CACHE", signals.totals.cacheHitPct != null ? `${Math.round(signals.totals.cacheHitPct * 100)}%` : "—"],
+            ["COST", signals.totals.costUsd != null ? `≈$${signals.totals.costUsd.toFixed(2)}` : "—"],
+          ],
+          meter: clamp01(signals.totals.cacheHitPct ?? workingRatio),
+          spark: hist.slice(-16),
+          accent: PALETTE.secondary,
+          width: 1.25,
+        });
+      }
 
       // Update depth-of-field focal distance to the active session node.
       const focusNode = activeFocus ? activeFocus.pos : smoothTarget;
@@ -1177,7 +1275,17 @@ export const createConstellationScene: HeroSceneFactory = (): HeroScene => {
       }
     },
 
+    focus(): HeroFocus {
+      return focusObj;
+    },
+
     dispose() {
+      if (ctxRef) {
+        for (let i = 0; i < microSprites.length; i++) ctxRef.text.dispose(microSprites[i]);
+      }
+      microSprites.length = 0;
+      for (let i = 0; i < panelHandles.length; i++) panelHandles[i].dispose();
+      panelHandles.length = 0;
       clearSprites();
       dust?.geometry.dispose();
       dust?.material.dispose();

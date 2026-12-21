@@ -11,9 +11,11 @@ import type { HudEvent, HudSession, HudSignals } from "../../data/types";
 import type {
   HeroAnchor,
   HeroContext,
+  HeroFocus,
   HeroPalette,
   HeroScene,
   HeroSceneFactory,
+  PanelHandle,
   QualityTier,
 } from "../types";
 
@@ -940,6 +942,15 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
   let comets: ReturnType<typeof buildCometRibbons> | null = null;
   let innerRing: ReturnType<typeof buildInnerRing> | null = null;
   let coreLabel: THREE.Sprite | null = null;
+  const microSprites: THREE.Sprite[] = [];
+  const panelHandles: PanelHandle[] = [];
+  let lastPanelUpdateAt = -1;
+  const focusObj: HeroFocus = {
+    target: new THREE.Vector3(0, -0.05, 0),
+    radius: 7.45,
+    minZoom: 0.42,
+    maxZoom: 2.2,
+  };
 
   let quality: QualityTier = 3;
   let currentAspect = 16 / 9;
@@ -1138,10 +1149,53 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
       coreLabel.position.set(0.32, 0.04, 1.02);
       root.add(coreLabel);
 
+      // Round-2 density: flanking micro telemetry tags + optional 3D panels.
+      const microSpecs: Array<[string, number, number, number, string]> = [
+        ["TORUS · CURL FIELD", -3.95, 1.15, 0.25, PALETTE.accent],
+        ["THROAT · RING LOCK", 0.0, 0.65, -1.55, PALETTE.primary],
+        ["HAIRLINES · CONVERGE", 3.85, 1.05, 0.35, PALETTE.ink],
+        ["OUTER SKIRT · VIOLET", -3.55, -0.95, 1.35, PALETTE.secondary],
+      ];
+      for (let i = 0; i < microSpecs.length; i++) {
+        const [txt, x, y, z, col] = microSpecs[i];
+        const sp = ctx.text.make(txt, { size: 0.068, color: col, background: "rgba(10,6,16,0.68)", hud: true, weight: 600 });
+        sp.position.set(x, y, z);
+        root.add(sp);
+        microSprites.push(sp);
+      }
+
+      if (ctx.panels) {
+        const pLeft = ctx.panels.make({
+          title: "ORBITAL TELEMETRY",
+          rows: [["WORKING", "—"], ["BLOCKED", "—"], ["RATE", "—"], ["TOKENS/M", "—"]],
+          meter: 0.5,
+          spark: [0.2, 0.4, 0.5, 0.6],
+          accent: PALETTE.primary,
+          width: 1.45,
+        });
+        pLeft.object.position.set(-4.2, 1.18, 0.45);
+        pLeft.object.rotation.y = 0.36;
+        ctx.scene.add(pLeft.object);
+        panelHandles.push(pLeft);
+
+        const pRight = ctx.panels.make({
+          title: "SIGNAL CORE",
+          rows: [["TURNS", "—"], ["LINKS", "—"], ["CACHE", "—"], ["P50 TURN", "—"]],
+          meter: 0.6,
+          spark: [0.3, 0.5, 0.4, 0.7],
+          accent: PALETTE.secondary,
+          width: 1.45,
+        });
+        pRight.object.position.set(4.2, 0.85, 0.55);
+        pRight.object.rotation.y = -0.36;
+        ctx.scene.add(pRight.object);
+        panelHandles.push(pRight);
+      }
+
       camera.fov = 44;
       camera.near = 0.1;
       camera.far = 60;
-      camera.position.set(0, 2.95, 6.4);
+      camera.position.set(0, 3.25, 6.7);
       camera.lookAt(0, -0.08, 0);
       camera.updateProjectionMatrix();
 
@@ -1242,13 +1296,13 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
       innerRing.tiltRing.rotation.z = -t * 0.22;
       innerRing.tiltRingMat.opacity = 0.24 + smoothEnergy * 0.24 + corePulse * 0.3;
 
-      // Gentle camera orbit tilted ~27 deg; full torus fits cleanly inside ~70% of frame width.
-      const aspectPull = currentAspect < 1.25 ? (1.25 - currentAspect) * 2.4 : 0;
-      const dolly = Math.sin(t * 0.17) * 0.36 + Math.sin(t * 0.07) * 0.22;
-      const radius = 9.05 + aspectPull + dolly;
-      const pitchDeg = 27 + Math.sin(t * 0.14) * 3.2;
+      // Closer dramatic framing (~84% viewport width) with faster orbit & dolly rhythm.
+      const aspectPull = currentAspect < 1.25 ? (1.25 - currentAspect) * 2.1 : 0;
+      const dolly = Math.sin(t * 0.42) * 0.34 + Math.sin(t * 0.95) * 0.14;
+      const radius = 7.45 + aspectPull + dolly;
+      const pitchDeg = 27 + Math.sin(t * 0.36) * 4.0;
       const pitch = (pitchDeg * Math.PI) / 180;
-      const yaw = t * 0.055;
+      const yaw = t * 0.14;
 
       const horizR = Math.cos(pitch) * radius;
       camera.position.set(
@@ -1256,7 +1310,49 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
         Math.sin(pitch) * radius,
         Math.cos(yaw) * horizR,
       );
-      camera.lookAt(0, -0.06 + Math.sin(t * 0.21) * 0.06, 0);
+      camera.lookAt(0, -0.05 + Math.sin(t * 0.44) * 0.06, 0);
+
+      if (panelHandles.length >= 2) {
+        const rightX = Math.cos(yaw);
+        const rightZ = -Math.sin(yaw);
+        panelHandles[0].object.position.set(-rightX * 3.85, 1.05, -rightZ * 3.85);
+        panelHandles[0].object.lookAt(camera.position);
+        panelHandles[1].object.position.set(rightX * 3.85, 0.72, rightZ * 3.85);
+        panelHandles[1].object.lookAt(camera.position);
+      }
+
+      // Update optional in-world 3D panels at ~1 Hz.
+      if (panelHandles.length > 0 && (lastPanelUpdateAt < 0 || t - lastPanelUpdateAt >= 1.0)) {
+        lastPanelUpdateAt = t;
+        const activeS = signals.sessions.find((s) => s.isActive) ?? signals.sessions[0];
+        const hist = activeS?.history ?? [];
+        panelHandles[0].update({
+          title: "ORBITAL TELEMETRY",
+          rows: [
+            ["WORKING", `${signals.counts.working} / ${signals.counts.total}`],
+            ["BLOCKED", `${signals.counts.blocked}`],
+            ["RATE", formatBytesPerSec(signals.totals.bytesPerSec)],
+            ["TOK/MIN", `${Math.round(signals.totals.tokensOutPerMin)}`],
+          ],
+          meter: clamp01(workingRatio),
+          spark: hist.slice(-16),
+          accent: signals.counts.blocked > 0 ? "#ffb020" : PALETTE.primary,
+          width: 1.45,
+        });
+        panelHandles[1]?.update({
+          title: "SIGNAL CORE",
+          rows: [
+            ["TURNS", `${signals.totals.turnsToday}`],
+            ["LINKS", `${signals.links.length}`],
+            ["CACHE", signals.totals.cacheHitPct != null ? `${Math.round(signals.totals.cacheHitPct * 100)}%` : "—"],
+            ["P50 TURN", signals.totals.p50TurnMs != null ? `${Math.round(signals.totals.p50TurnMs)} MS` : "—"],
+          ],
+          meter: clamp01(signals.totals.cacheHitPct ?? throughputBoost),
+          spark: hist.slice(-16),
+          accent: PALETTE.secondary,
+          width: 1.45,
+        });
+      }
 
       // Slowly turn the whole group slightly so callouts glide naturally over the woven field.
       root.rotation.y = t * 0.018;
@@ -1307,7 +1403,17 @@ export const createOrbitalScene: HeroSceneFactory = (): HeroScene => {
       }
     },
 
+    focus(): HeroFocus {
+      return focusObj;
+    },
+
     dispose() {
+      if (ctxRef) {
+        for (let i = 0; i < microSprites.length; i++) ctxRef.text.dispose(microSprites[i]);
+      }
+      microSprites.length = 0;
+      for (let i = 0; i < panelHandles.length; i++) panelHandles[i].dispose();
+      panelHandles.length = 0;
       streaks?.geometry.dispose();
       streaks?.material.dispose();
       hairlines?.geometry.dispose();

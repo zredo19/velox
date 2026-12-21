@@ -11,9 +11,11 @@ import type { HudEvent, HudSession, HudSignals } from "../../data/types";
 import type {
   HeroAnchor,
   HeroContext,
+  HeroFocus,
   HeroPalette,
   HeroScene,
   HeroSceneFactory,
+  PanelHandle,
   QualityTier,
 } from "../types";
 
@@ -25,28 +27,29 @@ const PALETTE: HeroPalette = {
   ink: "#e8e4ee",
 };
 
-const TIER_SCALE: readonly number[] = [0.15, 0.30, 0.52, 0.88];
+const TIER_SCALE: readonly number[] = [0.18, 0.34, 0.56, 0.90];
 
 const MAX_EMITTERS = 7;
 const MIN_EMITTERS = 4;
 const CARD_COUNT = 8;
-const MAX_STRANDS = 3_600;
-const STRAND_SEGS = 8; // 28.8k silky line segments at tier 3
+const MAX_STRANDS = 3_800;
+const STRAND_SEGS = 8; // 30.4k silky line segments at tier 3
 const MAX_JUMPS = 8;
 const JUMP_SEGS = 16;
-const MAX_SPARKLES = 3_200;
+const MAX_SPARKLES = 3_400;
+const MAX_FG_MOTES = 480;
 const MAX_RIPPLES = 4;
 const MAX_ANCHORS = 5;
 
 const HEIGHT_W = 60;
 const HEIGHT_H = 16;
-const TERRAIN_W = 12.2;
-const TERRAIN_D = 4.6;
-const TERRAIN_Y = -1.96;
-const CARD_ROW_Y = -0.58;
-const CARD_SPACING = 0.96;
-const CARD_W = 0.86;
-const CARD_H = 0.56;
+const TERRAIN_W = 10.6;
+const TERRAIN_D = 4.8;
+const TERRAIN_Y = -1.62;
+const CARD_ROW_Y = -0.46;
+const CARD_SPACING = 0.84;
+const CARD_W = 0.77;
+const CARD_H = 0.50;
 
 const EMITTER_HEX: readonly string[] = [
   "#ff7ad9", // pastel pink
@@ -221,12 +224,12 @@ const STRAND_VERT = /* glsl */ `
     // Drop vertically from nozzle, cross-fan organically across mid-air, land on card top.
     vec3 endP = vec3(targetX + (seed - 0.5) * 0.62, ${(CARD_ROW_Y + CARD_H * 0.52).toFixed(3)}, targetZ + (fract(seed * 9.3) - 0.5) * 0.14);
     float spread = sin(s * 3.14159265);
-    float sway = sin(uTime * (0.85 + fract(seed * 7.1) * 0.9) + s * 4.2 + seed * 12.56) * (0.18 + fract(seed * 3.7) * 0.36) * spread;
-    float swayZ = cos(uTime * 0.7 + s * 3.1 + seed * 18.2) * 0.18 * spread;
+    float sway = sin(uTime * (1.35 + fract(seed * 7.1) * 1.25) + s * 4.2 + seed * 12.56) * (0.18 + fract(seed * 3.7) * 0.34) * spread;
+    float swayZ = cos(uTime * 1.05 + s * 3.1 + seed * 18.2) * 0.16 * spread;
 
-    // Dramatic billowing mid-crossing curve matching cascade.jpg's silk curtain.
-    vec3 c1 = vec3(startP.x + (seed - 0.5) * 0.28, startP.y - 0.92, startP.z + swayZ * 0.5);
-    vec3 c2 = vec3(mix(startP.x, endP.x, 0.72) + sway * 1.45, mix(startP.y, endP.y, 0.76), endP.z + swayZ);
+    // Dramatic billowing mid-crossing curve matching cascade_ref.png's silk curtain.
+    vec3 c1 = vec3(startP.x + (seed - 0.5) * 0.24, startP.y - 0.76, startP.z + swayZ * 0.5);
+    vec3 c2 = vec3(mix(startP.x, endP.x, 0.72) + sway * 1.4, mix(startP.y, endP.y, 0.74), endP.z + swayZ);
 
     float it = 1.0 - s;
     vec3 pos = it * it * it * startP +
@@ -235,17 +238,17 @@ const STRAND_VERT = /* glsl */ `
                s * s * s * endP;
     pos.x += sway;
 
-    // Traveling shimmer pulses cascading downward.
-    float shimmer = 0.70 + 0.30 * sin(s * 12.0 - uTime * (2.6 + fract(seed * 11.1) * 2.5) + seed * 25.0);
-    // Subtle warm-white core only at the very emitter tip; keep pastel rainbow hues vivid mid-air.
-    vec3 irid = mix(col, vec3(1.05, 0.98, 0.96), exp(-s * 14.0) * 0.28 + boost * 0.32);
+    // Faster traveling shimmer pulses cascading downward.
+    float shimmer = 0.68 + 0.32 * sin(s * 14.0 - uTime * (4.4 + fract(seed * 11.1) * 3.4) + seed * 25.0);
+    // Crisp white-hot core only at the very emitter tip; keep pastel rainbow hues vivid mid-air.
+    vec3 irid = mix(col, vec3(1.06, 0.99, 0.96), exp(-s * 14.0) * 0.30 + boost * 0.32);
 
     float endsFade = smoothstep(0.0, 0.04, s) * smoothstep(1.0, 0.94, s);
-    float alpha = (0.030 + boost * 0.055) * max(emActive, 0.35) * shimmer * uDensityComp * (0.48 + 0.52 * endsFade) * (0.76 + uEnergy * 0.28);
-    float nozzle = exp(-s * s * 85.0) * 0.072 * max(emActive, 0.35);
+    float alpha = (0.034 + boost * 0.062) * max(emActive, 0.35) * shimmer * uDensityComp * (0.50 + 0.50 * endsFade) * (0.78 + uEnergy * 0.28);
+    float nozzle = exp(-s * s * 80.0) * 0.082 * max(emActive, 0.35);
 
-    vColor = irid * (0.82 + boost * 0.38 + nozzle * 1.1);
-    vAlpha = clamp(alpha + nozzle, 0.0, 0.34);
+    vColor = irid * (0.88 + boost * 0.40 + nozzle * 1.15);
+    vAlpha = clamp(alpha + nozzle, 0.0, 0.38);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
   }
 `;
@@ -497,7 +500,7 @@ const SPARKLE_VERT = /* glsl */ `
     float h = hSample * 0.95 + mound + ridge + 0.04;
 
     float wx = (uv.x - 0.5) * ${TERRAIN_W.toFixed(2)};
-    float wz = (0.5 - uv.y) * ${TERRAIN_D.toFixed(2)} - 0.45;
+    float wz = (0.5 - uv.y) * ${TERRAIN_D.toFixed(2)} - 0.10;
     float wy = ${TERRAIN_Y.toFixed(2)} + h;
 
     vec4 mvPos = modelViewMatrix * vec4(wx, wy, wz, 1.0);
@@ -762,7 +765,7 @@ function buildTerrain(dpr: number): {
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.rotation.x = -Math.PI / 2;
-  mesh.position.set(0, TERRAIN_Y, -0.45);
+  mesh.position.set(0, TERRAIN_Y, -0.10);
   mesh.renderOrder = 1;
 
   // Sparkle points crowning ridges across the same heightfield.
@@ -815,6 +818,18 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
   let terrain: ReturnType<typeof buildTerrain> | null = null;
   let emitterGroup: THREE.Group | null = null;
   let cardLabelGroup: THREE.Group | null = null;
+  let fgMotes: THREE.Points | null = null;
+  let fgMoteGeo: THREE.BufferGeometry | null = null;
+  let fgMoteMat: THREE.ShaderMaterial | null = null;
+  const microSprites: THREE.Sprite[] = [];
+  const panelHandles: PanelHandle[] = [];
+  let lastPanelUpdateAt = -1;
+  const focusObj: HeroFocus = {
+    target: new THREE.Vector3(0, -0.08, -0.15),
+    radius: 5.45,
+    minZoom: 0.45,
+    maxZoom: 2.2,
+  };
 
   const probeGeos: THREE.BufferGeometry[] = [];
   const coreGeo = new THREE.OctahedronGeometry(0.075, 0);
@@ -1036,7 +1051,8 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
     let hash = `${signals.counts.working}|${signals.counts.blocked}|${signals.counts.total}`;
     for (let i = 0; i < signals.sessions.length && i < 12; i++) {
       const s = signals.sessions[i];
-      hash += `;${s.id}:${s.state}:${Math.round(s.bytesPerSec / 64)}:${s.lastAction ?? ""}`;
+      // Bucket bytesPerSec coarsely so OffscreenCanvas probe sprites don't churn every 250ms tick.
+      hash += `;${s.id}:${s.state}:${Math.round(s.bytesPerSec / 8192)}:${s.lastAction ?? ""}`;
     }
     if (hash === lastSessionHash) return;
     lastSessionHash = hash;
@@ -1166,12 +1182,12 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
       cardLabelGroup = new THREE.Group();
       ctx.scene.add(emitterGroup);
 
-      // Build 7 floating sculpted wireframe probes staggered across upper sky.
+      // Build 7 floating sculpted wireframe probes staggered closely across upper frame.
       for (let i = 0; i < MAX_EMITTERS; i++) {
         const norm = (i / (MAX_EMITTERS - 1)) * 2 - 1;
-        const baseX = norm * 3.85;
-        const baseY = 1.66 + Math.cos(norm * Math.PI * 0.72) * 0.30 + (i % 2 === 0 ? 0.14 : -0.18);
-        const baseZ = -0.35 + (i % 3 - 1) * 0.42;
+        const baseX = norm * 3.15;
+        const baseY = 1.38 + Math.cos(norm * Math.PI * 0.72) * 0.28 + (i % 2 === 0 ? 0.12 : -0.16);
+        const baseZ = -0.25 + (i % 3 - 1) * 0.36;
 
         const group = new THREE.Group();
         group.position.set(baseX, baseY, baseZ);
@@ -1261,11 +1277,112 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
       ctx.scene.add(cardLabelGroup);
       ctx.scene.add(jumps.object);
 
-      camera.fov = 45;
+      // Subtle foreground parallax motes crossing near the lens.
+      const fgRng = createRng(0x91c0de);
+      const fgPos = new Float32Array(MAX_FG_MOTES * 3);
+      const fgSeed = new Float32Array(MAX_FG_MOTES);
+      for (let i = 0; i < MAX_FG_MOTES; i++) {
+        fgPos[i * 3] = (fgRng() - 0.5) * 8.6;
+        fgPos[i * 3 + 1] = (fgRng() - 0.5) * 4.2;
+        fgPos[i * 3 + 2] = 1.4 + fgRng() * 2.6;
+        fgSeed[i] = fgRng();
+      }
+      fgMoteGeo = new THREE.BufferGeometry();
+      fgMoteGeo.setAttribute("position", new THREE.BufferAttribute(fgPos, 3));
+      fgMoteGeo.setAttribute("aSeed", new THREE.BufferAttribute(fgSeed, 1));
+      fgMoteMat = new THREE.ShaderMaterial({
+        vertexShader: /* glsl */ `
+          attribute float aSeed;
+          uniform float uTime;
+          uniform float uDpr;
+          varying float vAlpha;
+          varying float vHue;
+          void main() {
+            vec3 p = position;
+            p.x += sin(uTime * 0.25 + aSeed * 12.56) * 0.22;
+            p.y += mod(uTime * (0.06 + aSeed * 0.08) + aSeed * 4.2, 4.2) - 2.1;
+            vec4 mv = modelViewMatrix * vec4(p, 1.0);
+            gl_PointSize = clamp((0.8 + aSeed * 1.4) * uDpr * 9.0 / max(-mv.z, 1.0), 1.0, 5.0);
+            vAlpha = 0.14 + 0.18 * sin(uTime * 2.2 + aSeed * 31.0);
+            vHue = aSeed;
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          varying float vAlpha;
+          varying float vHue;
+          void main() {
+            vec2 u = gl_PointCoord - 0.5;
+            float d = length(u);
+            if (d > 0.5) discard;
+            vec3 c = mix(vec3(1.0, 0.52, 0.86), vec3(0.54, 1.0, 0.78), step(0.4, vHue));
+            c = mix(c, vec3(1.0, 0.88, 0.52), step(0.75, vHue));
+            gl_FragColor = vec4(c, exp(-d * d * 24.0) * vAlpha);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: { uTime: { value: 0 }, uDpr: { value: ctx.dpr } },
+      });
+      fgMotes = new THREE.Points(fgMoteGeo, fgMoteMat);
+      fgMotes.frustumCulled = false;
+      ctx.scene.add(fgMotes);
+
+      // Extra side micro-labels tucked cleanly inside close viewport edges.
+      const microSpecs: Array<[string, number, number, number, string]> = [
+        ["INGEST · STRANDS", -2.95, 0.68, 0.45, "#ff7ad9"],
+        ["DECK · 8 SLOTS", -2.95, -0.02, 0.45, "#80f0ff"],
+        ["TOPO · HISTORY 60B", -2.85, -1.22, 0.72, "#ffe27a"],
+        ["ROUTING · LIVE", 2.95, 0.68, 0.45, "#7dffb0"],
+        ["DISPATCH · READY", 2.95, -0.02, 0.45, "#ffb38a"],
+        ["HOTSPOTS · ACTIVE", 2.85, -1.22, 0.72, "#b388ff"],
+      ];
+      for (let i = 0; i < microSpecs.length; i++) {
+        const [txt, x, y, z, col] = microSpecs[i];
+        const sp = ctx.text.make(txt, { size: 0.062, color: col, background: "rgba(6,7,10,0.74)", hud: true, weight: 600 });
+        sp.position.set(x, y, z);
+        sp.renderOrder = 5;
+        ctx.scene.add(sp);
+        microSprites.push(sp);
+      }
+
+      // Optional round-2 in-world 3D panels positioned cleanly inside viewport flanks.
+      if (ctx.panels) {
+        const pLeft = ctx.panels.make({
+          title: "SIGNAL FLOW",
+          rows: [["WORKING", "—"], ["BLOCKED", "—"], ["THROUGHPUT", "—"], ["LINKS", "—"]],
+          meter: 0.4,
+          spark: [0.2, 0.4, 0.6, 0.5],
+          accent: PALETTE.primary,
+          width: 1.02,
+        });
+        pLeft.object.position.set(-2.92, 0.28, 0.68);
+        pLeft.object.rotation.y = 0.22;
+        pLeft.object.renderOrder = 4;
+        ctx.scene.add(pLeft.object);
+        panelHandles.push(pLeft);
+
+        const pRight = ctx.panels.make({
+          title: "DISPATCH METRICS",
+          rows: [["TOKENS/MIN", "—"], ["TURNS", "—"], ["P50 TURN", "—"], ["CACHE HIT", "—"]],
+          meter: 0.5,
+          spark: [0.3, 0.5, 0.4, 0.7],
+          accent: PALETTE.secondary,
+          width: 1.02,
+        });
+        pRight.object.position.set(2.92, 0.28, 0.68);
+        pRight.object.rotation.y = -0.22;
+        pRight.object.renderOrder = 4;
+        ctx.scene.add(pRight.object);
+        panelHandles.push(pRight);
+      }
+
+      camera.fov = 48;
       camera.near = 0.1;
       camera.far = 45;
-      camera.position.set(0, 1.32, 7.65);
-      camera.lookAt(0, -0.05, -0.25);
+      camera.position.set(0, 0.92, 5.45);
+      camera.lookAt(0, -0.08, -0.15);
       camera.updateProjectionMatrix();
 
       applyQuality(ctx.quality);
@@ -1454,6 +1571,41 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
       terrain.sparkMat.uniforms.uTime.value = t;
       strands.material.uniforms.uTime.value = t;
       strands.material.uniforms.uEnergy.value = smoothEnergy;
+      if (fgMoteMat) fgMoteMat.uniforms.uTime.value = t;
+
+      // Update optional round-2 3D panels at ~1 Hz.
+      if (panelHandles.length > 0 && (lastPanelUpdateAt < 0 || t - lastPanelUpdateAt >= 1.0)) {
+        lastPanelUpdateAt = t;
+        const activeS = signals.sessions.find((s) => s.isActive) ?? signals.sessions[0];
+        const hist = activeS?.history ?? [];
+        const tpNorm = clamp01(Math.log10(signals.totals.bytesPerSec + 10) / 5.5);
+        panelHandles[0].update({
+          title: "SIGNAL FLOW",
+          rows: [
+            ["WORKING", `${signals.counts.working} / ${signals.counts.total}`],
+            ["BLOCKED", `${signals.counts.blocked}`],
+            ["RATE", formatBytesPerSec(signals.totals.bytesPerSec)],
+            ["LINKS", `${signals.links.length}`],
+          ],
+          meter: tpNorm,
+          spark: hist.slice(-16),
+          accent: signals.counts.blocked > 0 ? "#ffb020" : PALETTE.primary,
+          width: 1.02,
+        });
+        panelHandles[1]?.update({
+          title: "DISPATCH METRICS",
+          rows: [
+            ["TOK/MIN", `${Math.round(signals.totals.tokensOutPerMin)}`],
+            ["TURNS", `${signals.totals.turnsToday}`],
+            ["P50 TURN", signals.totals.p50TurnMs != null ? `${Math.round(signals.totals.p50TurnMs)} MS` : "—"],
+            ["CACHE", signals.totals.cacheHitPct != null ? `${Math.round(signals.totals.cacheHitPct * 100)}%` : "—"],
+          ],
+          meter: clamp01((signals.totals.cacheHitPct ?? workingRatio)),
+          spark: hist.slice(-16),
+          accent: PALETTE.secondary,
+          width: 1.02,
+        });
+      }
 
       // Update anchor positions live using exact non-overlapping slot indices.
       for (let i = 0; i < activeAnchorCount; i++) {
@@ -1466,14 +1618,14 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
         }
       }
 
-    // Subtle high-angle camera with slow push-in and generous vertical room for waterfall.
-      const pushIn = Math.sin(t * 0.14) * 0.38;
+      // Close cinematic high-angle camera filling ~85% of viewport with faster ~3.2s sway/push cadence.
+      const pushIn = Math.sin(t * 0.42) * 0.24 + Math.sin(t * 1.05) * 0.10;
       camera.position.set(
-        Math.sin(t * 0.12) * 0.45,
-        1.52 + Math.cos(t * 0.16) * 0.14,
-        8.55 - pushIn,
+        Math.sin(t * 0.34) * 0.34,
+        0.92 + Math.cos(t * 0.48) * 0.12,
+        5.45 - pushIn,
       );
-      camera.lookAt(Math.sin(t * 0.1) * 0.1, -0.05, -0.2);
+      camera.lookAt(Math.sin(t * 0.24) * 0.08, -0.08, -0.15);
     },
 
     onEvent(event: HudEvent) {
@@ -1507,10 +1659,19 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
       if (terrain && ctxRef) {
         terrain.sparkMat.uniforms.uDpr.value = ctxRef.dpr;
       }
+      if (fgMoteMat && ctxRef) {
+        fgMoteMat.uniforms.uDpr.value = ctxRef.dpr;
+      }
+    },
+
+    focus(): HeroFocus {
+      return focusObj;
     },
 
     dispose() {
       if (ctxRef) {
+        for (let i = 0; i < microSprites.length; i++) ctxRef.text.dispose(microSprites[i]);
+        microSprites.length = 0;
         for (let i = 0; i < emitters.length; i++) {
           const em = emitters[i];
           if (em.labelSprite) ctxRef.text.dispose(em.labelSprite);
@@ -1541,6 +1702,13 @@ export const createCascadeScene: HeroSceneFactory = (): HeroScene => {
       terrain?.material.dispose();
       terrain?.sparkGeo.dispose();
       terrain?.sparkMat.dispose();
+      fgMoteGeo?.dispose();
+      fgMoteMat?.dispose();
+      for (let i = 0; i < panelHandles.length; i++) panelHandles[i].dispose();
+      panelHandles.length = 0;
+      fgMotes = null;
+      fgMoteGeo = null;
+      fgMoteMat = null;
       emitters.length = 0;
       cards.length = 0;
       ctxRef = null;

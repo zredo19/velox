@@ -12,9 +12,11 @@ import type { HudEvent, HudSession, HudSignals } from "../../data/types";
 import type {
   HeroAnchor,
   HeroContext,
+  HeroFocus,
   HeroPalette,
   HeroScene,
   HeroSceneFactory,
+  PanelHandle,
   QualityTier,
 } from "../types";
 
@@ -838,6 +840,15 @@ export const createMonoScene: HeroSceneFactory = (): HeroScene => {
   let fieldPoints: ReturnType<typeof buildFieldPoints> | null = null;
   let ribbons: ReturnType<typeof buildRibbons> | null = null;
   let wisps: ReturnType<typeof buildWisps> | null = null;
+  const microSprites: THREE.Sprite[] = [];
+  const panelHandles: PanelHandle[] = [];
+  let lastPanelUpdateAt = -1;
+  const focusObj: HeroFocus = {
+    target: new THREE.Vector3(0, 0, 0),
+    radius: 5.85,
+    minZoom: 0.45,
+    maxZoom: 2.2,
+  };
 
   let smoothEnergy = 0.35;
   let energyPunch = 0;
@@ -1027,10 +1038,54 @@ export const createMonoScene: HeroSceneFactory = (): HeroScene => {
       ctx.scene.add(ribbons.object);
       ctx.scene.add(wisps.object);
 
-      camera.fov = 40;
+      // Calibrated monochrome ticks + flanking 3D data panels tucked cleanly inside viewport.
+      const ticks: Array<[string, number, number, number]> = [
+        ["BAYER · 4X4", -2.52, 1.32, 0.3],
+        ["BANDS · AWAKE", -2.52, -0.35, 0.3],
+        ["0.90 · PEAK", 2.48, 1.25, 0.3],
+        ["0.30 · FLOOR", 2.48, -0.95, 0.3],
+      ];
+      for (let i = 0; i < ticks.length; i++) {
+        const [txt, x, y, z] = ticks[i];
+        const sp = ctx.text.make(txt, { size: 0.072, color: "#cfcfcf", background: "rgba(5,5,5,0.76)", hud: true, weight: 600 });
+        sp.position.set(x, y, z);
+        sp.renderOrder = 5;
+        ctx.scene.add(sp);
+        microSprites.push(sp);
+      }
+
+      if (ctx.panels) {
+        const pLeft = ctx.panels.make({
+          title: "FIELD DENSITY",
+          rows: [["AWAKE", "—"], ["RATE", "—"], ["WORKING", "—"], ["BLOCKED", "—"]],
+          meter: 0.5,
+          spark: [0.3, 0.4, 0.6, 0.5],
+          accent: "#f2f2f2",
+          width: 1.02,
+        });
+        pLeft.object.position.set(-2.38, 0.48, 0.48);
+        pLeft.object.rotation.y = 0.18;
+        ctx.scene.add(pLeft.object);
+        panelHandles.push(pLeft);
+
+        const pRight = ctx.panels.make({
+          title: "BAND TELEMETRY",
+          rows: [["TOK/MIN", "—"], ["TURNS", "—"], ["CACHE", "—"], ["P50", "—"]],
+          meter: 0.5,
+          spark: [0.2, 0.5, 0.7, 0.4],
+          accent: "#d0d0d0",
+          width: 1.02,
+        });
+        pRight.object.position.set(2.38, -0.18, 0.48);
+        pRight.object.rotation.y = -0.18;
+        ctx.scene.add(pRight.object);
+        panelHandles.push(pRight);
+      }
+
+      camera.fov = 42;
       camera.near = 0.1;
       camera.far = 30;
-      camera.position.set(0, 0, 6.2);
+      camera.position.set(0, 0, 5.85);
       camera.lookAt(0, 0, 0);
       camera.updateProjectionMatrix();
 
@@ -1112,13 +1167,45 @@ export const createMonoScene: HeroSceneFactory = (): HeroScene => {
       wisps.material.uniforms.uLensRadius.value = lensRadius;
       wisps.material.uniforms.uLensStrength.value = lensStrength;
 
-      // Subtle floating camera drift gives crisp parallax between halftone plane and ribbons.
+      // Closer camera with snappier parallax drift and subtle push cadence.
       camera.position.set(
-        Math.sin(t * 0.16) * 0.28,
-        Math.cos(t * 0.11) * 0.14,
-        6.1 + Math.sin(t * 0.19) * 0.22,
+        Math.sin(t * 0.36) * 0.28,
+        Math.cos(t * 0.28) * 0.14,
+        5.85 + Math.sin(t * 0.48) * 0.22,
       );
-      camera.lookAt(Math.sin(t * 0.13) * 0.12, 0, 0);
+      camera.lookAt(Math.sin(t * 0.26) * 0.10, 0, 0);
+
+      if (panelHandles.length > 0 && (lastPanelUpdateAt < 0 || t - lastPanelUpdateAt >= 1.0)) {
+        lastPanelUpdateAt = t;
+        const activeS = signals.sessions.find((s) => s.isActive) ?? signals.sessions[0];
+        const hist = activeS?.history ?? [];
+        panelHandles[0].update({
+          title: "FIELD DENSITY",
+          rows: [
+            ["AWAKE", `${activeRibbonCount} / ${signals.counts.total}`],
+            ["RATE", formatBytesPerSec(signals.totals.bytesPerSec)],
+            ["WORKING", `${signals.counts.working}`],
+            ["BLOCKED", `${signals.counts.blocked}`],
+          ],
+          meter: clamp01(workingRatio),
+          spark: hist.slice(-16),
+          accent: "#f2f2f2",
+          width: 1.02,
+        });
+        panelHandles[1]?.update({
+          title: "BAND TELEMETRY",
+          rows: [
+            ["TOK/MIN", `${Math.round(signals.totals.tokensOutPerMin)}`],
+            ["TURNS", `${signals.totals.turnsToday}`],
+            ["CACHE", signals.totals.cacheHitPct != null ? `${Math.round(signals.totals.cacheHitPct * 100)}%` : "—"],
+            ["P50", signals.totals.p50TurnMs != null ? `${Math.round(signals.totals.p50TurnMs)} MS` : "—"],
+          ],
+          meter: clamp01(signals.totals.cacheHitPct ?? throughputBoost),
+          spark: hist.slice(-16),
+          accent: "#d0d0d0",
+          width: 1.02,
+        });
+      }
     },
 
     onEvent(event: HudEvent) {
@@ -1152,7 +1239,17 @@ export const createMonoScene: HeroSceneFactory = (): HeroScene => {
       }
     },
 
+    focus(): HeroFocus {
+      return focusObj;
+    },
+
     dispose() {
+      if (ctxRef) {
+        for (let i = 0; i < microSprites.length; i++) ctxRef.text.dispose(microSprites[i]);
+      }
+      microSprites.length = 0;
+      for (let i = 0; i < panelHandles.length; i++) panelHandles[i].dispose();
+      panelHandles.length = 0;
       backField?.geometry.dispose();
       backField?.material.dispose();
       fieldPoints?.geometry.dispose();
