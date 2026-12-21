@@ -1176,6 +1176,7 @@ export function App() {
     <div
       data-agent-theme={activeTheme.id}
       data-color-mode={colorMode}
+      data-hud-on={hudOn ? "" : undefined}
       className="h-screen w-screen bg-[var(--velox-canvas)] text-[var(--velox-ink)] flex flex-col overflow-hidden velox-chrome-transition"
     >
       <TitleBar
