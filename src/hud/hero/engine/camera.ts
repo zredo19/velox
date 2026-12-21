@@ -102,7 +102,7 @@ export function applyOrbitDrag(
   return {
     ...state,
     targetYaw: state.targetYaw - dxPx * scale,
-    targetPitch: clamp(state.targetPitch - dyPx * scale, -MAX_PITCH_RAD, MAX_PITCH_RAD),
+    targetPitch: clamp(state.targetPitch + dyPx * scale, -MAX_PITCH_RAD, MAX_PITCH_RAD),
     lastInteractMs: nowMs,
     hasInteracted: true,
   };

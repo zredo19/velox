@@ -23,9 +23,10 @@ test("orbit drag updates yaw and clamps pitch to avoid gimbal flip", () => {
   assert.equal(state.targetPitch, 0);
 
   // Huge vertical drag must clamp within [-MAX_PITCH_RAD, MAX_PITCH_RAD].
-  state = applyOrbitDrag(state, 0, -5000, 900, 1100);
+  // The scene follows the hand: dragging down raises the camera, dragging up lowers it.
+  state = applyOrbitDrag(state, 0, 5000, 900, 1100);
   assert.equal(state.targetPitch, MAX_PITCH_RAD);
-  state = applyOrbitDrag(state, 0, 10000, 900, 1200);
+  state = applyOrbitDrag(state, 0, -10000, 900, 1200);
   assert.equal(state.targetPitch, -MAX_PITCH_RAD);
 });
 
