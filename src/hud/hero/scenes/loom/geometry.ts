@@ -37,24 +37,31 @@ export const LOOM_RIGHT_TOP = 1.24;
 export const LOOM_RIGHT_BOTTOM = -1.16;
 
 export const QUALITY_CURVE_COUNT: Record<QualityTier, number> = {
-  0: 800,
-  1: 1300,
-  2: 2400,
-  3: 6000,
+  0: 520,
+  1: 950,
+  2: 1600,
+  3: 4000,
 };
 
 const QUALITY_HALF_SEGMENTS: Record<QualityTier, number> = {
   0: 3,
   1: 4,
-  2: 5,
-  3: 6,
+  2: 4,
+  3: 5,
 };
 
 export const QUALITY_DUST_COUNT: Record<QualityTier, number> = {
-  0: 200,
-  1: 420,
-  2: 750,
-  3: 1100,
+  0: 160,
+  1: 320,
+  2: 520,
+  3: 900,
+};
+
+export const QUALITY_DENSITY_GAIN: Record<QualityTier, number> = {
+  0: 2.35,
+  1: 1.85,
+  2: 1.5,
+  3: 1.18,
 };
 
 function mulberry32(seed: number): () => number {
@@ -105,14 +112,14 @@ export function buildLoomCurvesGeometry(quality: QualityTier): THREE.BufferGeome
   const rng = mulberry32(90210);
   const inputCount = LOOM_INPUT_LABELS.length;
   const layerCount = 6;
-  const heroCount = Math.max(24, Math.min(36, Math.round(curveCount * 0.008)));
+  const heroCount = Math.max(28, Math.min(40, Math.round(curveCount * 0.012)));
 
   let vIdx = 0;
   let iIdx = 0;
 
   for (let c = 0; c < curveCount; c++) {
     const isHero = c < heroCount;
-    const isMid = !isHero && c < Math.round(curveCount * 0.055);
+    const isMid = !isHero && c < Math.round(curveCount * 0.085);
 
     const inputIdx = isHero
       ? Math.floor((c / heroCount) * inputCount) % inputCount

@@ -56,6 +56,7 @@ export const CURVE_FRAGMENT_SHADER = /* glsl */ `
   uniform float uPacketDensity;
   uniform float uSweepProgress;
   uniform float uBlockedTint;
+  uniform float uDensityGain;
   uniform vec3 uColorPrimary;
   uniform vec3 uColorSecondary;
   uniform vec3 uColorAccent;
@@ -85,15 +86,15 @@ export const CURVE_FRAGMENT_SHADER = /* glsl */ `
     vec3 warnCol = vec3(1.0, 0.34, 0.22);
     baseCol = mix(baseCol, mix(baseCol, warnCol, 0.52), uBlockedTint * (1.0 - waistHeat * 0.75));
 
-    // Strictly calibrated additive per-strand weight so 6,000 curves stay distinct on near-black.
+    // Strictly calibrated additive per-strand weight scaled by uDensityGain so Q2/Q3 keep identical richness.
     float isHero = smoothstep(0.75, 0.98, vWeight);
-    float silkBase = 0.0013 + (vWeight * vWeight) * 0.0082;
+    float silkBase = (0.0013 + (vWeight * vWeight) * 0.0082) * uDensityGain;
     float heroBoost = isHero * 0.14;
     float baseIntensity = (silkBase + heroBoost) * endFade * vDepthFade;
     baseIntensity *= 0.62 + vInputGlow * 0.68;
 
     // Gentle waist concentration so the nexus stays a crisp golden-white jewel.
-    baseIntensity += waistHeat * (0.0014 + isHero * 0.11) * vDepthFade;
+    baseIntensity += waistHeat * (0.0014 * uDensityGain + isHero * 0.11) * vDepthFade;
 
     // Traveling light packets moving left -> right along each strand.
     float travel = u * (1.5 + uPacketDensity * 1.2) - uTime * uPacketSpeed * (0.65 + vSpeed * 0.55) + vPhase * 5.0;

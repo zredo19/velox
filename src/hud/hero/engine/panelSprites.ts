@@ -87,20 +87,20 @@ export function createPanelSprites(
     const sparkH = hasSpark ? 48 : 0;
     const baseH = Math.max(78, headerH + meterH + rowsH + sparkH + 10);
 
-    const scale = Math.max(1.4, Math.min(2.2, dpr * 1.15));
-    const pxW = Math.max(512, Math.round(baseW * scale));
+    const scale = Math.max(1.15, Math.min(1.75, dpr * 1.1));
+    const pxW = Math.max(416, Math.round(baseW * scale));
     const pxH = Math.round((baseH / baseW) * pxW);
 
     if (canvas.width !== pxW || canvas.height !== pxH) {
       canvas.width = pxW;
       canvas.height = pxH;
-      // Replace the WebGL2 CanvasTexture when dimensions change so immutable mipmapped storage never stays stale.
+      // Replace WebGL2 CanvasTexture when dimensions change so storage never goes stale.
       const prevTex = entry.texture;
       const freshTex = new THREE.CanvasTexture(canvas as unknown as HTMLCanvasElement);
       freshTex.colorSpace = THREE.SRGBColorSpace;
-      freshTex.minFilter = THREE.LinearMipmapLinearFilter;
+      freshTex.minFilter = THREE.LinearFilter;
       freshTex.magFilter = THREE.LinearFilter;
-      freshTex.generateMipmaps = true;
+      freshTex.generateMipmaps = false;
       freshTex.anisotropy = anisotropy;
       entry.texture = freshTex;
       mesh.material.map = freshTex;
@@ -310,12 +310,12 @@ export function createPanelSprites(
   };
 
   const make = (spec: PanelSpec): PanelHandle => {
-    const canvas = new OffscreenCanvas(512, 256);
+    const canvas = new OffscreenCanvas(416, 224);
     const texture = new THREE.CanvasTexture(canvas as unknown as HTMLCanvasElement);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = true;
+    texture.generateMipmaps = false;
     texture.anisotropy = anisotropy;
 
     const geometry = new THREE.PlaneGeometry(1, 1);
@@ -357,12 +357,8 @@ export function createPanelSprites(
           rows: nextSpec.rows.map(([k, v]) => [k, v] as [string, string]),
           spark: nextSpec.spark ? nextSpec.spark.slice() : undefined,
         };
-        const now = performance.now();
-        if (now - entry.lastUploadMs >= PANEL_MIN_INTERVAL_MS) {
-          renderPanel(entry, now);
-        } else {
-          entry.dirty = true;
-        }
+        // Queue for staggered flush (max 1 GPU upload per frame) so multiple panels never spike frame time.
+        entry.dirty = true;
       },
       dispose() {
         if (!entries.has(entry)) return;
@@ -375,9 +371,11 @@ export function createPanelSprites(
   };
 
   const flush = (nowMs: number) => {
+    // Upload at most one dirty panel per frame whose 4 Hz cooldown has elapsed.
     for (const entry of entries) {
       if (entry.dirty && nowMs - entry.lastUploadMs >= PANEL_MIN_INTERVAL_MS) {
         renderPanel(entry, nowMs);
+        break;
       }
     }
   };

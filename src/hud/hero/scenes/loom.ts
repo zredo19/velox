@@ -32,6 +32,7 @@ import {
   LOOM_RIGHT_X,
   LOOM_WAIST_Y,
   QUALITY_CURVE_COUNT,
+  QUALITY_DENSITY_GAIN,
 } from "./loom/geometry";
 import {
   CURVE_FRAGMENT_SHADER,
@@ -158,11 +159,18 @@ export const createLoomScene: HeroSceneFactory = (): HeroScene => {
       curvesGeo = buildLoomCurvesGeometry(quality);
       curvesObj.geometry = curvesGeo;
     }
+    if (curvesMat) {
+      curvesMat.uniforms.uDensityGain.value = QUALITY_DENSITY_GAIN[quality];
+    }
     if (dustObj && dustGeo) {
       dustGeo.dispose();
       dustGeo = buildDustGeometry(quality);
       dustObj.geometry = dustGeo;
     }
+    // Keep all 4 glass cards at Q3/Q2; shed bottom 2 cards only at emergency Q1/Q0.
+    const showSecondary = quality >= 2;
+    if (panelSwarm) panelSwarm.object.visible = showSecondary;
+    if (panelMetrics) panelMetrics.object.visible = showSecondary;
   };
 
   const syncOutputLabels = (signals: HudSignals) => {
@@ -426,6 +434,7 @@ export const createLoomScene: HeroSceneFactory = (): HeroScene => {
           uPacketDensity: { value: 0.75 },
           uSweepProgress: { value: -1 },
           uBlockedTint: { value: 0 },
+          uDensityGain: { value: QUALITY_DENSITY_GAIN[currentQuality] },
           tInputGlow: { value: inputGlowTex },
           uColorPrimary: { value: colPrimary },
           uColorSecondary: { value: colSecondary },
@@ -540,6 +549,7 @@ export const createLoomScene: HeroSceneFactory = (): HeroScene => {
         });
         panelSwarm.object.position.set(-1.68, -1.32, 0.48);
         panelSwarm.object.rotation.set(-0.05, 0.22, 0);
+        panelSwarm.object.visible = currentQuality >= 2;
         heroCtx.scene.add(panelSwarm.object);
 
         panelMetrics = heroCtx.panels.make({
@@ -557,6 +567,7 @@ export const createLoomScene: HeroSceneFactory = (): HeroScene => {
         });
         panelMetrics.object.position.set(1.7, -1.34, 0.48);
         panelMetrics.object.rotation.set(-0.05, -0.22, 0);
+        panelMetrics.object.visible = currentQuality >= 2;
         heroCtx.scene.add(panelMetrics.object);
 
         const tetherPts = [
