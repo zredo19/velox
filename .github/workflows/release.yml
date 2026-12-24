@@ -1,18 +1,19 @@
 name: Release Velox (Windows NSIS + Updater)
 
+# Every merge to main becomes a signed release that installed copies of Velox pick up on their own.
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "landing/**"
+      - "deploy/**"
+      - ".github/workflows/deploy-mobile.yml"
   workflow_dispatch:
-    inputs:
-      release_draft:
-        description: "Create GitHub Release as draft"
-        type: boolean
-        default: true
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -21,6 +22,8 @@ permissions:
 jobs:
   build-windows:
     name: Build Windows NSIS installer
+    # Forks have no signing key and must not publish their own releases.
+    if: github.repository == 'zredo19/velox' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -51,39 +54,52 @@ jobs:
       - name: Validate frontend build & Node tests
         run: |
           pnpm build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test tests/*.test.ts
 
       - name: Validate Rust crate
         run: cargo check --manifest-path src-tauri/Cargo.toml --tests
 
-      - name: Detect updater signing key
-        id: signing
-        shell: pwsh
+      - name: Require updater signing key
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
-          if ($env:HAS_SIGNING_KEY -eq "true") {
-            "enabled=true" >> $env:GITHUB_OUTPUT
-          } else {
-            "enabled=false" >> $env:GITHUB_OUTPUT
-            Write-Host "::notice::TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned NSIS installer without latest.json."
+          if ($env:HAS_SIGNING_KEY -ne "true") {
+            Write-Host "::error::Missing secret TAURI_SIGNING_PRIVATE_KEY (see docs/RELEASING.md)."
+            exit 1
           }
 
-      - name: Build NSIS installer & create draft release
+      # major.minor comes from tauri.conf.json; the patch is the run number, so it always grows.
+      - name: Set release version
+        id: version
+        run: |
+          $path = "src-tauri/tauri.conf.json"
+          $conf = Get-Content $path -Raw | ConvertFrom-Json
+          $major, $minor, $null = $conf.version -split '\.'
+          $conf.version = "$major.$minor.${{ github.run_number }}"
+          $conf | ConvertTo-Json -Depth 20 | Set-Content $path
+          "tag=v$($conf.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Build and upload signed installer (draft)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          VELOX_UPDATER_PUBKEY: ${{ vars.VELOX_UPDATER_PUBKEY }}
+          # Public key. Only release builds carry it, so local builds never replace themselves.
+          VELOX_UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQzRTlCMTQ2MUM1NEI3MTYKUldRV3QxUWNSckhwUTNqMjVIWTNMMHZ5bzFxVzczU0xSeGY0TXB3bUl3TFpNTDRlMyt4bFk1Q0QK
         with:
-          tagName: v__VERSION__
-          releaseName: "Velox v__VERSION__"
-          releaseBody: |
-            Instalador de Velox para Windows (NSIS, instalación por usuario sin permisos de administrador).
-
-            Ver `docs/RELEASING.md` para detalles de verificación y auto-actualización.
-          releaseDraft: ${{ inputs.release_draft != '' && inputs.release_draft || true }}
+          tagName: ${{ steps.version.outputs.tag }}
+          releaseName: "Velox ${{ steps.version.outputs.tag }}"
+          releaseBody: ${{ github.event.head_commit.message || 'Compilación manual' }}
+          releaseCommitish: ${{ github.sha }}
+          releaseDraft: true
           prerelease: false
-          includeUpdaterJson: ${{ steps.signing.outputs.enabled == 'true' }}
+          includeUpdaterJson: true
           args: --bundles nsis
+
+      # Published only once every file is uploaded, so "latest" never points to a partial release.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${{ steps.version.outputs.tag }}" --repo "${{ github.repository }}" --draft=false --latest
