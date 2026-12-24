@@ -6,13 +6,15 @@
  * Performance model: what moves on every display frame is a handful of drawImage calls.
  *  - The nebula and the steady stars are painted once per resize on a static layer.
  *  - The emblem's light and glyphs are recomputed 30 times a second into a cached canvas;
- *    display frames only move that canvas, so the hover follows the display's refresh rate.
+ *    the frames in between only move that canvas.
+ *  - Every layer changes on the shared decorative beat (lib/decorClock.ts), never in between.
  *  - The mascot is cached as a sprite, re-rendered only when its pose changes, and moved on
  *    whole device pixels (so it stays crisp) on the frames in between.
  *  - Ambient glyphs come from a pre-rendered atlas instead of fillText.
  *  - Nothing uses CSS / Web Animations: every presented frame costs GPU-process time.
  */
 import type { Rect, Scene, SceneLayer } from "../types";
+import { decorBeat } from "../../lib/decorClock";
 import { context2d, createCanvas as makeCanvas, type AnyCanvas, type Ctx2D } from "./canvas";
 import { hexToRgb } from "./color";
 import { bayer, mulberry32, smoothstep } from "./dither";
@@ -35,7 +37,7 @@ const AMBIENT_COUNT = 60;
 const AMBIENT_COUNT_NIGHT = 24;
 const AMBIENT_FONT_PX = 11;
 
-/** Updates per second of the emblem's light and glyphs; its hover runs at display rate. */
+/** Updates per second of the emblem's light and glyphs; its hover runs on every decorative beat. */
 const EMBLEM_UPDATE_FPS = 30;
 /** Redraws per second of the scintillating sky while no meteor is crossing it. */
 const SKY_CALM_FPS = 20;
@@ -311,16 +313,18 @@ export function createSpriteScene(style: SceneStyle): Scene {
   /* Scintillating stars, meteors and breathing glyphs. It covers the whole window, so it
    * only runs at the full 60 fps during the second a meteor takes to cross. */
   let skyDrawnAt = Number.NEGATIVE_INFINITY;
+  let skyBeat = Number.NaN;
   const sky: SceneLayer = {
     fps: 60,
     box: () => cachedFullBox,
     isDirty: (t, live) =>
       !live ||
       t < skyDrawnAt ||
-      t - skyDrawnAt >= 0.9 / SKY_CALM_FPS ||
-      nightSky.meteorAt(t),
+      (decorBeat(t * 1000) !== skyBeat &&
+        (t - skyDrawnAt >= 0.9 / SKY_CALM_FPS || nightSky.meteorAt(t))),
     draw(ctx, t) {
       skyDrawnAt = t;
+      skyBeat = decorBeat(t * 1000);
       nightSky.paintLive(ctx, t);
       drawClouds(ctx, t);
       drawAmbient(ctx, t);
@@ -328,10 +332,13 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 
   let emblemFrame = Number.NaN;
+  let emblemBeat = Number.NaN;
   const star: SceneLayer = {
     fps: 144,
     box: () => cachedStarBox,
+    isDirty: (t, live) => !live || decorBeat(t * 1000) !== emblemBeat,
     draw(ctx, t, live) {
+      emblemBeat = decorBeat(t * 1000);
       const { x, y } = cachedCentre;
       const frame = Math.floor(t * EMBLEM_UPDATE_FPS);
       if (!live || frame !== emblemFrame) {
@@ -354,6 +361,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   let lastWalkerX = Number.NaN;
   let lastWalkerY = Number.NaN;
   let lastWalkerPose = Number.NaN;
+  let walkerBeat = Number.NaN;
   let cachedLayoutT = Number.NaN;
   const cachedLayoutResult = { walking: false, pose: 0, x: 0, y: 0 };
 
@@ -377,8 +385,11 @@ export function createSpriteScene(style: SceneStyle): Scene {
   const walker: SceneLayer = {
     fps: 144,
     box: () => cachedWalkerBox,
-    isDirty(t) {
+    isDirty(t, live) {
       if (!mascotSprite) return false;
+      const beat = decorBeat(t * 1000);
+      if (live && beat === walkerBeat) return false;
+      walkerBeat = beat;
       const { pose, x, y } = walkerLayout(t);
       return pose !== lastWalkerPose || x !== lastWalkerX || y !== lastWalkerY;
     },

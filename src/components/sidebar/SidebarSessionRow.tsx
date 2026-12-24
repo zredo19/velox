@@ -21,6 +21,7 @@ import {
 // == Lane I ==
 import { WorktreeBranchChip } from "../changes/WorktreeBranchChip";
 // == Lane T ==
+import { stepOnDecorBeat } from "../../lib/decorClock";
 import { OverflowMark, ProfileMark } from "./RowMarks";
 import { KeepAwakeButton, KeepAwakeIndicator } from "./KeepAwakeButton"; // == Lane S ==
 
@@ -247,6 +248,7 @@ export const SessionRow = memo(function SessionRow({
         </span>
         {isWaiting && (
           <span
+            ref={stepOnDecorBeat}
             aria-hidden="true"
             className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)] animate-pulse motion-reduce:animate-none"
           />

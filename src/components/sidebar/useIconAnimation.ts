@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { decorPhase, onDecorBeat } from "../../lib/decorClock";
 
 const SLOW_FRAME_MS = 1000 / 12;
 
@@ -43,8 +44,8 @@ const isMotion = (value: string | undefined): value is Motion => !!value && valu
 /**
  * Animates every `data-anim` element under `rootRef` (working agent icons, their comet
  * border and status dots).
- * - Focused: Web Animations of transform / opacity only, which the compositor plays at the
- *   display's refresh rate without touching the main thread, so a terminal flooding the UI
+ * - Focused: Web Animations of transform / opacity only, which the compositor plays on
+ *   the shared decorative beat (lib/decorClock.ts) without touching the main thread, so a terminal flooding the UI
  *   with output cannot make them stutter.
  * - Unfocused: paused and stepped 12 times a second, so progress stays visible cheaply.
  * - Hidden or idle: nothing runs.
@@ -65,7 +66,7 @@ export function useIconAnimation(
       const kind = el.dataset.anim;
       if (!isMotion(kind)) return;
       const { keyframes, duration } = MOTIONS[kind];
-      const animation = el.animate(keyframes, { duration, iterations: Infinity });
+      const animation = el.animate(keyframes, { ...onDecorBeat(duration), iterations: Infinity });
       animation.pause();
       animations.push(animation);
     });
@@ -73,10 +74,12 @@ export function useIconAnimation(
 
     let timer: number | undefined;
 
-    /** Every icon follows the document clock, so they all stay in step with each other. */
+    /** Every icon follows the same clock, so they all stay in step with each other. */
     const seek = () => {
-      const now = document.timeline.currentTime ?? 0;
-      for (const animation of animations) animation.currentTime = now;
+      const now = Number(document.timeline.currentTime ?? 0);
+      for (const animation of animations) {
+        animation.currentTime = decorPhase(now, Number(animation.effect?.getTiming().duration));
+      }
     };
 
     const syncMode = () => {
