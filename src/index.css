@@ -796,24 +796,6 @@ body,
   background-color: var(--velox-term-bg, var(--velox-canvas)) !important;
 }
 
-[data-color-mode="light"] .xterm {
-  padding: 14px 18px 10px 18px;
-}
-
-/* Arc / Linear-inspired framed pastel reading sheet in Light Mode (Dark Mode stays full-bleed) */
-[data-color-mode="light"] .velox-term-frame {
-  padding: 7px 10px 10px 6px;
-}
-
-[data-color-mode="light"] .velox-term-sheet {
-  border-radius: 13px;
-  border: 1px solid color-mix(in srgb, var(--velox-accent) 18%, var(--velox-border));
-  box-shadow:
-    0 6px 22px -10px color-mix(in srgb, var(--velox-accent) 14%, rgba(15, 23, 42, 0.12)),
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.65);
-}
-
 .xterm-viewport {
   background-color: var(--velox-term-bg, var(--velox-canvas)) !important;
   overflow-y: auto !important;
@@ -1028,7 +1010,7 @@ main[data-velox-scene-main] {
     inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-/* Calm Pastel Light Chrome: translucent theme-tinted veil, hairline rings & framed terminal */
+/* Calm Pastel Light Chrome: translucent theme-tinted veil, hairline rings */
 [data-color-mode="light"] .velox-titlebar {
   background-color: color-mix(in srgb, var(--velox-surface) 88%, var(--velox-canvas));
   background-image: linear-gradient(

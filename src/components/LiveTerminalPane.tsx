@@ -815,10 +815,10 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
 
   return (
     <div
-      className={isVisible ? "velox-term-frame relative z-10 h-full w-full overflow-hidden" : "hidden"}
+      className={isVisible ? "relative z-10 h-full w-full overflow-hidden" : "hidden"}
       style={{ contain: "strict" }}
     >
-      <div className="velox-term-sheet h-full w-full overflow-hidden">
+      <div className="h-full w-full overflow-hidden">
         <div
           ref={containerRef}
           onContextMenu={handleContextMenu}

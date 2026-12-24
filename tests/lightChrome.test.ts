@@ -39,7 +39,7 @@ describe("light chrome parity", () => {
     assert.match(darkVeil, /mix-blend-mode:\s*screen/);
   });
 
-  it("gives light mode translucent titlebar, crumb, active row, and framed terminal sheet", () => {
+  it("gives light mode translucent titlebar, crumb, and active row", () => {
     const titlebar = ruleBody('[data-color-mode="light"] .velox-titlebar');
     assert.match(titlebar, /var\(--velox-surface\)/);
     assert.match(titlebar, /linear-gradient/);
@@ -53,11 +53,10 @@ describe("light chrome parity", () => {
     );
     assert.match(activeRow, /var\(--velox-modal-bg\)/);
     assert.match(activeRow, /var\(--velox-accent\)/);
+  });
 
-    const termFrame = ruleBody('[data-color-mode="light"] .velox-term-frame');
-    assert.match(termFrame, /padding:/);
-    const termSheet = ruleBody('[data-color-mode="light"] .velox-term-sheet');
-    assert.match(termSheet, /var\(--velox-border\)/);
+  it("runs the sky edge to edge behind the terminal, with no light-only frame", () => {
+    assert.doesNotMatch(css, /\.velox-term-(frame|sheet)|"light"\] \.xterm \{/);
   });
 
   it("keeps the EmptyState nebula plate and light card shadows in light mode", () => {
