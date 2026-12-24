@@ -1,0 +1,21 @@
+/*
+ * App chrome while the HUD is on (owner: leader). Loaded only in the lazy HUD chunk and
+ * scoped under [data-hud-on], so the title bar looks exactly as before with the HUD off.
+ * Darkens the Velox title bar to match the HUD instead of the regular theme surface.
+ */
+[data-hud-on] .velox-titlebar {
+  --velox-surface: #050507;
+  --velox-elevated: #0b0b10;
+  --velox-card-bg: #0b0b10;
+  --velox-hover: rgba(255, 255, 255, 0.06);
+  --velox-active: rgba(255, 255, 255, 0.09);
+  --velox-pill-bg: rgba(255, 255, 255, 0.035);
+  --velox-pill-border: rgba(255, 255, 255, 0.08);
+  --velox-pill-shadow: none;
+  --velox-border: rgba(255, 255, 255, 0.07);
+  --velox-border-subtle: rgba(255, 255, 255, 0.05);
+  --velox-border-strong: rgba(255, 255, 255, 0.12);
+  background: #050507;
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+  transition: background-color 400ms ease, border-color 400ms ease;
+}

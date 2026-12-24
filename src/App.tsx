@@ -70,6 +70,7 @@ import type {
 } from "./types/ipc";
 // == Lane V2 ==
 import { OnboardingHost } from "./components/onboarding/OnboardingHost";
+import { loadHudMode, saveHudMode } from "./hud/hudPref";
 
 // Lazily code-split overlay modals & drawers to keep initial startup bundle lean
 const AgentLauncherModal = lazy(() =>
@@ -124,6 +125,10 @@ const CloseWorktreeDialog = lazy(() =>
     default: m.CloseWorktreeDialog,
   })),
 );
+// HUD show-off mode: its code and CSS load only when it is turned on.
+const HudMode = lazy(() => import("./hud/HudMode"));
+/** Matches the HUD exit fade (400 ms) in the HUD stylesheet. */
+const HUD_EXIT_MS = 400;
 const SpawnInbox = lazy(() =>
   import("./components/changes/SpawnInbox").then((m) => ({
     default: m.SpawnInbox,
@@ -189,6 +194,15 @@ export function App() {
   const [themesOpen, setThemesOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  // "closing" keeps the HUD mounted for its exit fade.
+  const [hudState, setHudState] = useState<"off" | "on" | "closing">(() =>
+    loadHudMode() ? "on" : "off",
+  );
+  const hudOn = hudState !== "off";
+  const hudStateRef = useRef(hudState);
+  hudStateRef.current = hudState;
+  /** Sidebar state from before the HUD collapsed it; null while the HUD is off. */
+  const sidebarBeforeHudRef = useRef<boolean | null>(null);
   // == Lane I ==
   const [changesOpen, setChangesOpen] = useState(false);
   const [closingWorktreeSession, setClosingWorktreeSession] =
@@ -639,13 +653,38 @@ export function App() {
   const handleCloseShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const handleCloseThemes = useCallback(() => setThemesOpen(false), []);
   const handleClearSelectedRemote = useCallback(() => setSelectedRemote(null), []);
+  const handleToggleHud = useCallback(() => {
+    const next = hudStateRef.current === "on" ? "closing" : "on";
+    saveHudMode(next === "on");
+    if (next === "on") {
+      setGraphOpen(false);
+      setSelectedRemote(null);
+    }
+    setHudState(next);
+  }, []);
   // Opening the graph leaves any remote terminal; selecting a remote target closes the graph,
   // so the remote is already null whenever the graph is open.
   const handleToggleGraph = useCallback(() => {
     setSelectedRemote(null);
+    if (!graphOpen && hudStateRef.current === "on") handleToggleHud();
     setGraphOpen((v) => !v);
-  }, []);
+  }, [graphOpen, handleToggleHud]);
   const handleCloseGraph = useCallback(() => setGraphOpen(false), []);
+  useEffect(() => {
+    if (hudState !== "closing") return;
+    const timer = window.setTimeout(() => setHudState("off"), HUD_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [hudState]);
+  // The HUD takes the whole window: collapse the sidebar while it is on, then restore it.
+  useEffect(() => {
+    if (hudState === "on" && sidebarBeforeHudRef.current === null) {
+      sidebarBeforeHudRef.current = sidebarOpen;
+      setSidebarOpen(false);
+    } else if (hudState === "off" && sidebarBeforeHudRef.current !== null) {
+      setSidebarOpen(sidebarBeforeHudRef.current);
+      sidebarBeforeHudRef.current = null;
+    }
+  }, [hudState, sidebarOpen]);
   // == Lane I ==
   const handleToggleChanges = useCallback(() => setChangesOpen((v) => !v), []);
   const handleCloseChanges = useCallback(() => setChangesOpen(false), []);
@@ -676,10 +715,16 @@ export function App() {
     },
     [closeWorktreeSession, showToast, t],
   );
-  const handleSelectRemoteTarget = useCallback((target: SelectedRemoteTarget | null) => {
-    if (target) setGraphOpen(false);
-    setSelectedRemote(target);
-  }, []);
+  const handleSelectRemoteTarget = useCallback(
+    (target: SelectedRemoteTarget | null) => {
+      if (target) {
+        setGraphOpen(false);
+        if (hudStateRef.current === "on") handleToggleHud();
+      }
+      setSelectedRemote(target);
+    },
+    [handleToggleHud],
+  );
 
   const handleSelectTheme = useCallback(
     (pref: ThemePreference) => {
@@ -1069,6 +1114,7 @@ export function App() {
         else if (key === "l") run(handleToggleColorMode);
         else if (key === "f") run(handleToggleFlowMusic);
         else if (key === "g") run(handleToggleGraph);
+        else if (key === "e") run(handleToggleHud);
         // == Lane I ==
         else if (key === "d") run(handleToggleChanges);
         else if (key === "tab") run(() => cycleSession(-1));
@@ -1118,6 +1164,7 @@ export function App() {
     handleZoomReset,
     handleFindInTerminal,
     handleToggleGraph,
+    handleToggleHud,
     handleToggleChanges,
     graphOpen,
     toggleSplit,
@@ -1129,6 +1176,7 @@ export function App() {
     <div
       data-agent-theme={activeTheme.id}
       data-color-mode={colorMode}
+      data-hud-on={hudOn ? "" : undefined}
       className="h-screen w-screen bg-[var(--velox-canvas)] text-[var(--velox-ink)] flex flex-col overflow-hidden velox-chrome-transition"
     >
       <TitleBar
@@ -1149,6 +1197,8 @@ export function App() {
         onToggleMcpDrawer={handleToggleMcpDrawer}
         graphOpen={graphOpen}
         onToggleGraph={handleToggleGraph}
+        hudOn={hudState === "on"}
+        onToggleHud={handleToggleHud}
         changesOpen={changesOpen}
         onToggleChanges={handleToggleChanges}
         onOpenConnectors={openConnectorsPanel}
@@ -1228,8 +1278,26 @@ export function App() {
           />
         </div>
 
-        <main className="flex-1 min-w-0 h-full bg-[var(--velox-canvas)] relative overflow-hidden velox-chrome-transition">
-          {showBackground && <ThemeBackground theme={activeTheme} intensity={sceneIntensity} />}
+        <main
+          className="flex-1 min-w-0 h-full bg-[var(--velox-canvas)] relative overflow-hidden velox-chrome-transition"
+          data-hud-mode={hudOn ? "" : undefined}
+          data-hud-closing={hudState === "closing" ? "" : undefined}
+        >
+          {showBackground && !hudOn && <ThemeBackground theme={activeTheme} intensity={sceneIntensity} />}
+          {hudOn && (
+            <Suspense fallback={null}>
+              <HudMode
+                closing={hudState === "closing"}
+                sessions={sessions}
+                activeSessionId={selectedRemote ? null : activeSessionId}
+                activity={activity}
+                workingSinceRef={workingSinceRef}
+                team={team}
+                usageSnapshot={usageSnapshot}
+                onExit={handleToggleHud}
+              />
+            </Suspense>
+          )}
           {loading ? (
             <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 text-[13px] text-[var(--velox-ink-muted)]">
               <div className="w-5 h-5 rounded-full border-2 border-[var(--velox-accent)]/30 border-t-[var(--velox-accent)] animate-spin" />
@@ -1451,6 +1519,8 @@ export function App() {
             onToggleSplit={selectedRemote ? undefined : toggleSplit}
             graphOpen={graphOpen}
             onToggleGraph={handleToggleGraph}
+            hudOn={hudState === "on"}
+            onToggleHud={handleToggleHud}
             changesOpen={changesOpen}
             onToggleChanges={handleToggleChanges}
             onZoomIn={handleZoomIn}

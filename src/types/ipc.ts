@@ -663,3 +663,56 @@ export interface GitPrResult {
   url: string;
   stdout: string;
 }
+
+// ---------------------------------------------------------------------------
+// HUD show-off mode metrics. Mirrors src-tauri/src/hud/mod.rs.
+// ---------------------------------------------------------------------------
+
+export interface HudUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadInputTokens: number;
+  cacheCreationInputTokens: number;
+}
+
+export interface HudToolCallMetric {
+  name: string;
+  /** Short sanitized target (file basename, command head, pattern); never full content. */
+  target: string;
+  /** Epoch ms. */
+  at: number;
+}
+
+export interface HudSessionMetrics {
+  sessionId: string;
+  model: string | null;
+  lastUsage: HudUsage | null;
+  /** input + cache_read + cache_creation of the newest assistant entry. */
+  contextTokens: number | null;
+  tokensOutPerMin: number | null;
+  lastTool: string | null;
+  /** RFC 3339. */
+  lastToolAt: string | null;
+  /** API-equivalent USD for today's turns; null when no price is known for the model. */
+  costTodayUsd: number | null;
+  /** Share of the whole machine used by the session's process tree, 0..100. */
+  cpuPct: number | null;
+  /** Last 24 non-sidechain tool_use calls, oldest first. */
+  recentTools: HudToolCallMetric[];
+  /** cache_read / (input + cache_read + cache_creation) of the last assistant entry, 0..1. */
+  cacheHitPct: number | null;
+  /** Last 12 turn durations in ms, oldest first. */
+  turnMs: number[];
+  /** Recent unique files touched (basename), max 40. */
+  filesTouched: string[];
+  /** Latest gitBranch seen in the transcript tail, if any. */
+  branch: string | null;
+  /** Non-sidechain tool_use calls per minute over the 5-minute tail window. */
+  toolCallsPerMin: number | null;
+}
+
+export interface HudMetrics {
+  sessions: HudSessionMetrics[];
+  /** Sum over the sessions' process trees, 0..100. */
+  cpuPct: number | null;
+}

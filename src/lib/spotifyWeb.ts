@@ -117,10 +117,10 @@ function emit(patch: Partial<WebPlayerState>) {
   callbacks?.onState(current);
 }
 
-function smallestCover(images: SdkImage[]): string | null {
+function preferredCover(images: SdkImage[]): string | null {
   if (!images.length) return null;
   const sorted = [...images].sort((a, b) => (a.width ?? 0) - (b.width ?? 0));
-  return (sorted.find((i) => (i.width ?? 0) >= 64) ?? sorted[sorted.length - 1]).url;
+  return (sorted.find((i) => (i.width ?? 0) >= 300) ?? sorted[sorted.length - 1]).url;
 }
 
 function mapState(s: SdkState | null): Partial<WebPlayerState> {
@@ -134,7 +134,7 @@ function mapState(s: SdkState | null): Partial<WebPlayerState> {
           name: t.name,
           artists: t.artists.map((a) => a.name).join(", "),
           album: t.album.name,
-          image: smallestCover(t.album.images),
+          image: preferredCover(t.album.images),
           durationMs: t.duration_ms || s.duration,
         }
       : null,

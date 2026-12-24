@@ -3,16 +3,17 @@
  * straight from the worker to the compositor, so the main thread, where xterm lives, does
  * no per-frame work at all) or, as a fallback, on the main thread.
  *
- * `live`: the loop draws on requestAnimationFrame aligned to an integer vsync stride near
- * 60 fps (e.g. every vsync at 60 Hz, every 2nd at 120/144 Hz, every 3rd at 165 Hz), so
- * motion stays evenly paced without timer-coalescing jitter.
+ * `live`: the loop draws on requestAnimationFrame aligned to an integer vsync stride matching
+ * the scene's highest requested layer fps (60 fps scenes keep 60 fps stride: every vsync at
+ * 60 Hz, every 2nd at 120/144 Hz, every 3rd at 165 Hz; scenes with lightweight 144 fps layers
+ * unlock native 120/144 Hz vsync while keeping heavier sub-rate layers on their own cadence).
  * `slow`: a few steps a second. `paused`: nothing runs.
  */
 import type { Rect, Scene, SceneAmbientSignals, SceneMode } from "../types";
 import { context2d, type AnyCanvas } from "./canvas";
 
-const TARGET_FPS = 60;
-const FRAME_MS = 1000 / TARGET_FPS;
+const DEFAULT_TARGET_FPS = 60;
+const MAX_TARGET_FPS = 240;
 /* Within this much of a frame counts as due, so vsync rounding never slips a sub-rate layer. */
 const FRAME_SLACK_MS = 4;
 /** Keeps moving softly while unfocused, then pauses after the grace period in ThemeBackground. */
@@ -40,13 +41,17 @@ export function runScene(
     ctx: canvases[i] ? context2d(canvases[i]) : null,
     due: 0,
   }));
+  const maxLayerFps = layers.reduce((max, item) => Math.max(max, item.layer.fps), 0);
+  const targetFps = Math.max(DEFAULT_TARGET_FPS, Math.min(MAX_TARGET_FPS, maxLayerFps));
+  const frameMs = 1000 / targetFps;
+  const slackMs = Math.min(FRAME_SLACK_MS, frameMs * 0.45);
   let dpr = 1;
   let ready = false;
   let mode: SceneMode = "paused";
   let raf = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let prevRaf = -Infinity;
-  let vsyncMs = FRAME_MS;
+  let vsyncMs = frameMs;
   let tick = 0;
 
   const render = (now: number, force: boolean, live: boolean) => {
@@ -54,8 +59,8 @@ export function runScene(
     for (const item of layers) {
       if (!item.ctx) continue;
       if (!force && item.layer.fps <= 0) continue;
-      const everyLoopFrame = live && item.layer.fps >= TARGET_FPS;
-      if (!force && !everyLoopFrame && now < item.due - FRAME_SLACK_MS) continue;
+      const everyLoopFrame = live && item.layer.fps >= targetFps;
+      if (!force && !everyLoopFrame && now < item.due - slackMs) continue;
       if (!everyLoopFrame && item.layer.fps > 0) {
         // Scheduled from the previous due time, so sub-rate layers keep an even cadence.
         const step = 1000 / item.layer.fps;
@@ -88,14 +93,13 @@ export function runScene(
     if (dt >= 3 && dt <= 22) {
       vsyncMs = dt < vsyncMs ? vsyncMs * 0.6 + dt * 0.4 : vsyncMs * 0.9 + dt * 0.1;
     }
-    const stride = Math.max(1, Math.round(FRAME_MS / vsyncMs));
+    const stride = Math.max(1, Math.round(frameMs / vsyncMs));
     if (tick === 0 || tick >= stride) {
       tick = 0;
       render(now, false, true);
     }
     tick += 1;
-    // ponytail: stays on pure rAF while focused (no GPU commit on skipped ticks);
-    // add a timer only if worker BeginFrame wakeups show up in a 144+ Hz profile.
+    // Pure rAF while focused (no GPU commit on skipped ticks); drops to 2fps slow / 0% paused on blur.
     raf = requestAnimationFrame(onFrame);
   };
 

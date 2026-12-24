@@ -3,8 +3,12 @@ import {
   CloudRain,
   Headphones,
   Loader2,
+  Maximize2,
+  Minimize2,
   Music,
   Pause,
+  Pin,
+  PinOff,
   Play,
   Plus,
   Radio,
@@ -38,14 +42,23 @@ import { SPOTIFY_GREEN, SpotifyGlyph } from "./icons/SpotifyGlyph";
 
 const SpotifyPanel = lazy(() => import("./SpotifyPanel"));
 
-type MusicTab = "flow" | "spotify";
+export type MusicTab = "flow" | "spotify";
 const TAB_KEY = "velox.music.tab";
+const EXPANDED_KEY = "velox.spotify.expanded";
 
 function loadTab(): MusicTab {
   try {
     return localStorage.getItem(TAB_KEY) === "spotify" ? "spotify" : "flow";
   } catch {
     return "flow";
+  }
+}
+
+function loadExpanded(): boolean {
+  try {
+    return localStorage.getItem(EXPANDED_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -56,19 +69,20 @@ const SCENE_ICONS: Record<GenerativeSceneId, typeof Music> = {
   brown: Waves,
 };
 
-/** Three bouncing bars while music plays. */
+/** Three bouncing bars while music plays (GPU-composited via transform: scaleY). */
 function Equalizer({ active, color }: { active: boolean; color?: string }) {
   return (
     <span className="flex items-end gap-[2px] h-3 w-3" aria-hidden="true">
       {[0, 1, 2].map((i) => (
         <span
           key={i}
-          className="w-[3px] rounded-sm bg-[var(--velox-accent-soft)]"
+          className="w-[3px] h-full rounded-sm bg-[var(--velox-accent-soft)] will-change-transform"
           style={{
+            transformOrigin: "bottom",
             ...(color ? { background: color } : {}),
             ...(active
-              ? { height: "100%", animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate` }
-              : { height: "35%" }),
+              ? { animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate` }
+              : { transform: "scaleY(0.35)" }),
           }}
         />
       ))}
@@ -79,9 +93,15 @@ function Equalizer({ active, color }: { active: boolean; color?: string }) {
 export function FlowPanel({
   onClose,
   anchorRef,
+  ignoreRefs,
+  initialTab,
+  onTabChange,
 }: {
   onClose: () => void;
-  anchorRef: React.RefObject<HTMLButtonElement | null>;
+  anchorRef: React.RefObject<HTMLElement | null>;
+  ignoreRefs?: React.RefObject<HTMLElement | null>[];
+  initialTab?: MusicTab;
+  onTabChange?: (tab: MusicTab) => void;
 }) {
   const t = useT();
   const flow = useFlow();
@@ -89,27 +109,50 @@ export function FlowPanel({
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
-  const [tab, setTabState] = useState<MusicTab>(loadTab);
-  const setTab = (t: MusicTab) => {
-    setTabState(t);
+  const [pinned, setPinned] = useState(false);
+  const [expanded, setExpandedState] = useState<boolean>(loadExpanded);
+  const [tab, setTabState] = useState<MusicTab>(() => initialTab ?? loadTab());
+  const setTab = (next: MusicTab) => {
+    setTabState(next);
+    onTabChange?.(next);
     try {
-      localStorage.setItem(TAB_KEY, t);
+      localStorage.setItem(TAB_KEY, next);
     } catch {
       /* storage unavailable */
     }
   };
+  const toggleExpanded = () => {
+    setExpandedState((prev) => {
+      const next = !prev;
+      try {
+        if (next) localStorage.setItem(EXPANDED_KEY, "1");
+        else localStorage.removeItem(EXPANDED_KEY);
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // When pinned, never steal Escape from terminals (Vim, agent TUIs, fzf).
+        if (pinned && !ref.current?.contains(document.activeElement)) return;
         e.preventDefault();
         e.stopPropagation();
         onClose();
       }
     };
     const onPointerDown = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (ref.current?.contains(t) || anchorRef.current?.contains(t)) return;
+      if (pinned) return;
+      const target = e.target as Node;
+      if (ref.current?.contains(target) || anchorRef.current?.contains(target)) return;
+      if (ignoreRefs?.some((r) => r.current?.contains(target))) return;
       onClose();
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -118,7 +161,7 @@ export function FlowPanel({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [onClose, anchorRef]);
+  }, [onClose, anchorRef, ignoreRefs, pinned]);
 
   const urlValid = /^https?:\/\/\S+$/i.test(url.trim());
   const saveStation = () => {
@@ -140,20 +183,26 @@ export function FlowPanel({
   const VolumeIcon = flow.volume === 0 ? VolumeX : flow.volume < 0.5 ? Volume1 : Volume2;
   const focusRunning = flow.focusEndsAt !== null;
 
+  const spotifyExpanded = tab === "spotify" && expanded;
+
   return (
     <div
       ref={ref}
       role="dialog"
       aria-label={t("flow.panel.aria")}
-      className={`fixed right-3 top-11 z-[var(--velox-z-popover)] w-[360px] max-w-[calc(100vw-1.5rem)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in ${
-        tab === "spotify" ? "h-[min(620px,80vh)]" : "max-h-[78vh]"
+      className={`fixed right-3 top-11 z-[var(--velox-z-popover)] max-w-[calc(100vw-1.5rem)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in transition-[width,height] duration-200 ease-out ${
+        tab === "spotify"
+          ? spotifyExpanded
+            ? "w-[488px] h-[min(740px,86vh)]"
+            : "w-[396px] h-[min(648px,82vh)]"
+          : "w-[368px] max-h-[78vh]"
       }`}
     >
-      <div className="flex items-center gap-1 px-2 pt-2" role="tablist">
+      <div className="flex items-center gap-1 px-2 pt-2 pb-1.5 border-b border-[var(--velox-border-subtle)]/70" role="tablist">
         {(
           [
-            ["flow", "Modo flow", <Headphones key="i" className="w-3.5 h-3.5" />],
-            ["spotify", "Spotify", <SpotifyGlyph key="i" className="w-3.5 h-3.5" />],
+            ["flow", t("flow.tab.flow"), <Headphones key="i" className="w-3.5 h-3.5" />],
+            ["spotify", t("flow.tab.spotify"), <SpotifyGlyph key="i" className="w-3.5 h-3.5" />],
           ] as const
         ).map(([id, label, icon]) => (
           <button
@@ -162,7 +211,7 @@ export function FlowPanel({
             role="tab"
             aria-selected={tab === id}
             onClick={() => setTab(id)}
-            className={`flex-1 h-8 flex items-center justify-center gap-1.5 rounded-lg text-[12.5px] transition-colors cursor-pointer ${
+            className={`flex-1 h-7 flex items-center justify-center gap-1.5 rounded-lg text-[12px] transition-colors cursor-pointer ${
               tab === id
                 ? "bg-[var(--velox-active)] text-[var(--velox-ink)] font-medium"
                 : "text-[var(--velox-ink-muted)] hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)]"
@@ -172,6 +221,39 @@ export function FlowPanel({
             {label}
           </button>
         ))}
+
+        <div className="flex items-center gap-0.5 pl-1 border-l border-[var(--velox-border-subtle)]">
+          {tab === "spotify" && (
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              title={expanded ? t("flow.panel.collapse") : t("flow.panel.expand")}
+              aria-label={expanded ? t("flow.panel.collapse") : t("flow.panel.expand")}
+              aria-pressed={expanded}
+              className={`h-7 w-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                expanded
+                  ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
+                  : "text-[var(--velox-ink-muted)] hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)]"
+              }`}
+            >
+              {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setPinned((p) => !p)}
+            title={pinned ? t("flow.panel.unpin") : t("flow.panel.pin")}
+            aria-label={pinned ? t("flow.panel.unpin") : t("flow.panel.pin")}
+            aria-pressed={pinned}
+            className={`h-7 w-7 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+              pinned
+                ? "bg-[var(--velox-active)] text-[var(--velox-accent-soft)]"
+                : "text-[var(--velox-ink-muted)] hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)]"
+            }`}
+          >
+            {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </div>
 
       {tab === "spotify" ? (
@@ -182,7 +264,7 @@ export function FlowPanel({
             </div>
           }
         >
-          <SpotifyPanel />
+          <SpotifyPanel expanded={expanded} />
         </Suspense>
       ) : (
       <>
@@ -360,6 +442,115 @@ export function FlowPanel({
     </div>
   );
 }
+
+/** Always-visible TitleBar Spotify trigger: compact icon when idle, live pill when a track is active. */
+export const SpotifyTitleBarButton = memo(function SpotifyTitleBarButton({
+  buttonRef,
+  open,
+  onClick,
+}: {
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
+  open: boolean;
+  onClick: () => void;
+}) {
+  const t = useT();
+  const sp = useSpotify();
+  const hasTrack = sp.track !== null;
+
+  const tooltip = hasTrack && sp.track
+    ? sp.playing
+      ? t("titlebar.spotify.tooltipPlaying", { name: sp.track.name, artists: sp.track.artists })
+      : t("titlebar.spotify.tooltipPaused", { name: sp.track.name, artists: sp.track.artists })
+    : t("titlebar.spotify.tooltip");
+
+  if (hasTrack && sp.track) {
+    return (
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={onClick}
+        title={tooltip}
+        aria-label={t("titlebar.spotify.aria")}
+        aria-expanded={open}
+        style={{ boxShadow: open ? undefined : "var(--velox-pill-shadow)" }}
+        className={`h-6 px-2 shrink-0 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[length:var(--velox-text-xs)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+          open
+            ? "bg-[var(--velox-active)] border-[var(--velox-border-strong)] text-[var(--velox-ink)]"
+            : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+        }`}
+      >
+        {sp.playing ? (
+          <Equalizer active color={SPOTIFY_GREEN} />
+        ) : (
+          <SpotifyGlyph className="w-3.5 h-3.5 shrink-0" />
+        )}
+        <span className="max-w-[116px] xl:max-w-[164px] truncate font-medium leading-none">
+          {sp.track.name}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={onClick}
+      title={tooltip}
+      aria-label={t("titlebar.spotify.aria")}
+      aria-expanded={open}
+      className={`h-6 w-6 shrink-0 flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-all duration-[var(--velox-dur-fast)] cursor-pointer ${
+        open
+          ? "bg-[var(--velox-active)] opacity-100"
+          : "opacity-80 hover:opacity-100 hover:bg-[var(--velox-hover)]"
+      }`}
+    >
+      <SpotifyGlyph className="w-3.5 h-3.5" />
+    </button>
+  );
+});
+
+/** TitleBar pill shown only while Flow ambient music or Focus countdown is active. */
+export const FlowActiveChip = memo(function FlowActiveChip({
+  buttonRef,
+  open,
+  onClick,
+}: {
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
+  open: boolean;
+  onClick: () => void;
+}) {
+  const t = useT();
+  const flow = useFlow();
+  const active = flow.playing || flow.loading;
+  const focusRunning = flow.focusEndsAt !== null;
+
+  if (!active && !focusRunning) return null;
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={onClick}
+      title={t("flow.button.playing", { name: sourceName(flow.selected) })}
+      aria-label={t("flow.button.aria")}
+      aria-expanded={open}
+      style={{ boxShadow: open ? undefined : "var(--velox-pill-shadow)" }}
+      className={`h-6 px-2 shrink-0 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+        open
+          ? "bg-[var(--velox-active)] border-[var(--velox-border-strong)] text-[var(--velox-ink)]"
+          : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+      }`}
+    >
+      {active ? <Equalizer active={flow.playing} /> : <Headphones className="w-3.5 h-3.5" />}
+      {focusRunning && (
+        <span className="text-[11.5px] font-mono tabular-nums text-[var(--velox-accent-soft)]">
+          {formatRemaining(flow.focusEndsAt!)}
+        </span>
+      )}
+    </button>
+  );
+});
 
 /** Title bar button: headphones, or a live equalizer and the focus countdown while playing. */
 export const FlowMusicButton = memo(function FlowMusicButton({

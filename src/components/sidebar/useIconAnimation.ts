@@ -1,8 +1,5 @@
 import { useEffect, useRef } from "react";
 
-const LIVE_FRAME_MS = 1000 / 60;
-const LIVE_FRAME_SLACK_MS = 2;
-const LIVE_WAKE_EARLY_MS = 4;
 const SLOW_FRAME_MS = 1000 / 12;
 const ORBIT_PERIOD_MS = 1050;
 const CLAUDE_SPIN_PERIOD_MS = 4200;
@@ -16,10 +13,10 @@ interface AnimationTargets {
 }
 
 /**
- * Animates working agent icons, tapered orbital rings, and status dots smoothly while
- * keeping WebView2 GPU/CPU overhead minimal:
+ * Animates working agent icons, tapered orbital rings, and status dots at native display
+ * refresh rate (up to 144+ fps) while keeping WebView2 GPU/CPU overhead minimal:
  * - Caches DOM targets once whenever the set of working elements changes (zero querySelectorAll per frame).
- * - Focused: vsync-aligned ~60 fps with sleep-between-frames (so 144 Hz panels never wake at 144 Hz).
+ * - Focused: pure native requestAnimationFrame updating only compositor transforms/opacity (no setTimeout jitter).
  * - Unfocused: drops to 12 fps so background progress stays visible on side monitors cheaply.
  * - Hidden or idle: stops completely (0 timers, 0 rAF, 0% CPU/GPU).
  * - Intentionally does NOT bail out on `prefers-reduced-motion: reduce` because Windows
@@ -57,7 +54,6 @@ export function useIconAnimation(
 
     let raf = 0;
     let timer: number | undefined;
-    let lastFrame = -Infinity;
     let disposed = false;
 
     const applyFrame = (now: number) => {
@@ -66,22 +62,22 @@ export function useIconAnimation(
         return;
       }
 
-      const orbitDeg = (((now % ORBIT_PERIOD_MS) / ORBIT_PERIOD_MS) * 360).toFixed(1);
+      const orbitDeg = (((now % ORBIT_PERIOD_MS) / ORBIT_PERIOD_MS) * 360).toFixed(2);
       const pulsePhase = ((now % PULSE_PERIOD_MS) / PULSE_PERIOD_MS) * Math.PI * 2;
       const sinP = Math.sin(pulsePhase);
       const cosP = Math.cos(pulsePhase);
 
       if (orbit.length > 0) {
-        const orbitTransform = `rotate(${orbitDeg}deg)`;
+        const orbitTransform = `rotate3d(0, 0, 1, ${orbitDeg}deg)`;
         for (let i = 0; i < orbit.length; i++) {
           orbit[i].style.transform = orbitTransform;
         }
       }
 
       if (spin.length > 0) {
-        const claudeDeg = (((now % CLAUDE_SPIN_PERIOD_MS) / CLAUDE_SPIN_PERIOD_MS) * 360).toFixed(1);
+        const claudeDeg = (((now % CLAUDE_SPIN_PERIOD_MS) / CLAUDE_SPIN_PERIOD_MS) * 360).toFixed(2);
         const claudeScale = (1 + 0.045 * sinP).toFixed(3);
-        const spinTransform = `rotate(${claudeDeg}deg) scale(${claudeScale})`;
+        const spinTransform = `rotate3d(0, 0, 1, ${claudeDeg}deg) scale3d(${claudeScale}, ${claudeScale}, 1)`;
         for (let i = 0; i < spin.length; i++) {
           spin[i].style.transform = spinTransform;
         }
@@ -90,7 +86,7 @@ export function useIconAnimation(
       if (float.length > 0) {
         const floatY = (sinP * 1.45).toFixed(2);
         const floatScale = (1 + 0.038 * cosP).toFixed(3);
-        const floatTransform = `translate3d(0, ${floatY}px, 0) scale(${floatScale})`;
+        const floatTransform = `translate3d(0, ${floatY}px, 0) scale3d(${floatScale}, ${floatScale}, 1)`;
         const floatOpacity = (0.84 + 0.16 * cosP).toFixed(3);
         for (let i = 0; i < float.length; i++) {
           float[i].style.transform = floatTransform;
@@ -101,7 +97,8 @@ export function useIconAnimation(
       if (dot.length > 0) {
         const dotWave = 0.5 + 0.5 * cosP;
         const dotOpacity = (0.38 + 0.62 * dotWave).toFixed(3);
-        const dotTransform = `scale(${(0.82 + 0.3 * dotWave).toFixed(3)})`;
+        const dotScale = (0.82 + 0.3 * dotWave).toFixed(3);
+        const dotTransform = `scale3d(${dotScale}, ${dotScale}, 1)`;
         for (let i = 0; i < dot.length; i++) {
           dot[i].style.opacity = dotOpacity;
           dot[i].style.transform = dotTransform;
@@ -119,23 +116,8 @@ export function useIconAnimation(
     const onLiveFrame = (now: number) => {
       raf = 0;
       if (disposed || document.hidden || !document.hasFocus()) return;
-      if (now - lastFrame < LIVE_FRAME_MS - LIVE_FRAME_SLACK_MS) {
-        raf = window.requestAnimationFrame(onLiveFrame);
-        return;
-      }
-      lastFrame = now;
       applyFrame(now);
-      const wait = LIVE_FRAME_MS - (performance.now() - now) - LIVE_WAKE_EARLY_MS;
-      if (wait > 1) {
-        timer = window.setTimeout(() => {
-          timer = undefined;
-          if (!disposed && !document.hidden && document.hasFocus()) {
-            raf = window.requestAnimationFrame(onLiveFrame);
-          }
-        }, wait);
-      } else {
-        raf = window.requestAnimationFrame(onLiveFrame);
-      }
+      raf = window.requestAnimationFrame(onLiveFrame);
     };
 
     const onSlowTick = () => {
@@ -149,7 +131,6 @@ export function useIconAnimation(
       stop();
       if (disposed || document.hidden) return;
       if (document.hasFocus()) {
-        lastFrame = -Infinity;
         raf = window.requestAnimationFrame(onLiveFrame);
       } else {
         applyFrame(performance.now());

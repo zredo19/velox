@@ -3,7 +3,9 @@ import {
   AlignLeft,
   ArrowLeft,
   Check,
+  ChevronDown,
   Copy,
+  Disc3,
   ExternalLink,
   Heart,
   ListMusic,
@@ -44,10 +46,11 @@ import {
   spotifyCancelLogin,
   spotifyConnect,
   spotifyControl,
-  spotifyLogin,
   spotifyLogout,
+  spotifyOpenApp,
   spotifyPlay,
   spotifyPosition,
+  spotifyQuickLogin,
   spotifySeek,
   spotifySetVolume,
   useSpotify,
@@ -148,7 +151,15 @@ function Sentinel({ onVisible }: { onVisible: () => void }) {
   return <div ref={ref} className="h-6" />;
 }
 
-function Cover({ src, size, round = false }: { src: string | null; size: number; round?: boolean }) {
+function Cover({
+  src,
+  size,
+  rounded = "rounded-md",
+}: {
+  src: string | null;
+  size: number;
+  rounded?: string;
+}) {
   return src ? (
     <img
       src={src}
@@ -158,29 +169,29 @@ function Cover({ src, size, round = false }: { src: string | null; size: number;
       loading="lazy"
       decoding="async"
       draggable={false}
-      className={`shrink-0 object-cover bg-[var(--velox-tint)] ${round ? "rounded-full" : "rounded-md"}`}
+      className={`shrink-0 object-cover bg-[var(--velox-tint)] ${rounded}`}
       style={{ width: size, height: size }}
     />
   ) : (
     <span
-      className="shrink-0 rounded-md bg-[var(--velox-tint)] flex items-center justify-center text-[var(--velox-ink-faint)]"
+      className={`shrink-0 ${rounded} bg-[var(--velox-tint)] flex items-center justify-center text-[var(--velox-ink-faint)]`}
       style={{ width: size, height: size }}
     >
-      <ListMusic className="w-3.5 h-3.5" />
+      <Disc3 className="w-5 h-5 opacity-60" />
     </span>
   );
 }
 
-function Bars() {
+function Bars({ color = SPOTIFY_GREEN }: { color?: string }) {
   return (
     <span className="flex items-end gap-[2px] h-3 w-3 shrink-0" aria-hidden="true">
       {[0, 1, 2].map((i) => (
         <span
           key={i}
-          className="w-[3px] rounded-sm"
+          className="w-[3px] h-full rounded-sm will-change-transform"
           style={{
-            height: "100%",
-            background: SPOTIFY_GREEN,
+            transformOrigin: "bottom",
+            background: color,
             animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate`,
           }}
         />
@@ -189,33 +200,18 @@ function Bars() {
   );
 }
 
-/* ---- App mode setup (the user's own Spotify app) ---- */
+/* ---- Advanced optional custom Spotify Developer App disclosure ---- */
 
 const REDIRECT_URI = "http://127.0.0.1:8898/login";
-const LEGACY_KEY = "velox.spotify.legacy";
 
-function readLegacy(): boolean {
-  try {
-    return localStorage.getItem(LEGACY_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeLegacy(on: boolean) {
-  try {
-    if (on) localStorage.setItem(LEGACY_KEY, "1");
-    else localStorage.removeItem(LEGACY_KEY);
-  } catch {
-    /* private mode: the choice lasts this session */
-  }
-}
-
-function AppSetupView({ sp, onLegacy }: { sp: SpotifyState; onLegacy: () => void }) {
+function CustomAppDisclosure({ sp }: { sp: SpotifyState }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
   const [clientId, setClientId] = useState("");
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    if (!open) return;
     let alive = true;
     void spotifyApi
       .appClientId()
@@ -226,7 +222,7 @@ function AppSetupView({ sp, onLegacy }: { sp: SpotifyState; onLegacy: () => void
     return () => {
       alive = false;
     };
-  }, []);
+  }, [open]);
 
   const valid = /^[0-9a-fA-F]{32}$/.test(clientId.trim());
   const copy = () => {
@@ -235,157 +231,157 @@ function AppSetupView({ sp, onLegacy }: { sp: SpotifyState; onLegacy: () => void
       window.setTimeout(() => setCopied(false), 1500);
     });
   };
-  const step = "flex gap-2 text-[11.5px] leading-relaxed text-[var(--velox-ink-secondary)]";
-  const num =
-    "shrink-0 w-4 h-4 mt-[2px] rounded-full bg-[var(--velox-hover)] text-[10px] font-bold flex items-center justify-center text-[var(--velox-ink)]";
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto flex flex-col px-5 py-5 gap-4 whitespace-normal">
-      <div className="flex items-center gap-3">
-        <SpotifyGlyph className="w-9 h-9 shrink-0" />
-        <div>
-          <div className="text-[14px] font-semibold text-[var(--velox-ink)]">Escucha Spotify en Velox</div>
-          <div className="text-[11.5px] text-[var(--velox-ink-muted)] leading-snug">
-            Conecta tu propia app de Spotify (gratis, se hace una vez).
-          </div>
-        </div>
-      </div>
+    <div className="w-full pt-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="w-full flex items-center justify-center gap-1 text-[11px] text-[var(--velox-ink-faint)] hover:text-[var(--velox-ink-secondary)] transition-colors cursor-pointer"
+      >
+        <span>{t("spotify.connect.advancedToggle")}</span>
+        <ChevronDown
+          className={`w-3 h-3 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+        />
+      </button>
 
-      <ol className="space-y-2">
-        <li className={step}>
-          <span className={num}>1</span>
-          <span>
-            Abre el{" "}
+      {open && (
+        <div className="mt-2.5 p-3 rounded-xl bg-[var(--velox-canvas)]/70 border border-[var(--velox-border-subtle)] text-left space-y-2.5">
+          <div className="text-[11px] text-[var(--velox-ink-muted)] leading-relaxed">
+            {t("spotify.connect.advancedHint")}
+          </div>
+          <ol className="space-y-1.5 text-[11px] text-[var(--velox-ink-secondary)] leading-relaxed">
+            <li>
+              1. {t("spotify.connect.step1Open")}{" "}
+              <button
+                type="button"
+                onClick={() => void spotifyApi.openDashboard().catch(() => {})}
+                className="inline-flex items-center gap-0.5 font-medium text-[var(--velox-ink)] underline cursor-pointer"
+              >
+                {t("spotify.connect.step1Link")} <ExternalLink className="w-2.5 h-2.5" />
+              </button>{" "}
+              {t("spotify.connect.step1Tail")}
+            </li>
+            <li>
+              2. {t("spotify.connect.step2")}
+              <button
+                type="button"
+                onClick={copy}
+                title={copied ? t("spotify.connect.copied") : t("spotify.connect.copy")}
+                className="mt-1 w-full flex items-center gap-2 px-2 py-1 rounded-md bg-[var(--velox-hover)] font-mono text-[10.5px] text-[var(--velox-ink)] cursor-pointer"
+              >
+                <span className="truncate flex-1 text-left">{REDIRECT_URI}</span>
+                {copied ? <Check className="w-3 h-3 text-[var(--velox-success-text)]" /> : <Copy className="w-3 h-3" />}
+              </button>
+            </li>
+            <li>3. {t("spotify.connect.step3")}</li>
+            <li>4. {t("spotify.connect.step4")}</li>
+          </ol>
+
+          <div className="flex gap-1.5">
+            <input
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              placeholder={t("spotify.connect.clientIdPlaceholder")}
+              spellCheck={false}
+              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[var(--velox-hover)] text-[11.5px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none border border-transparent focus:border-[var(--velox-border-strong)]"
+            />
             <button
               type="button"
-              onClick={() => void spotifyApi.openDashboard().catch(() => {})}
-              className="inline-flex items-center gap-0.5 font-semibold text-[var(--velox-ink)] underline cursor-pointer"
+              disabled={!valid || sp.loggingIn}
+              onClick={() => void spotifyAppLogin(clientId.trim())}
+              className="h-8 px-3 shrink-0 rounded-lg text-[11.5px] font-semibold text-black hover:brightness-110 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              style={{ background: SPOTIFY_GREEN }}
             >
-              panel de Spotify Developer <ExternalLink className="w-3 h-3" />
-            </button>{" "}
-            y toca «Create app» (nombre y descripción, lo que quieras).
-          </span>
-        </li>
-        <li className={step}>
-          <span className={num}>2</span>
-          <span className="min-w-0">
-            En «Redirect URIs» agrega esta dirección:
-            <button
-              type="button"
-              onClick={copy}
-              title="Copiar"
-              className="mt-1 w-full flex items-center gap-2 px-2 py-1 rounded-md bg-[var(--velox-hover)] font-mono text-[11px] text-[var(--velox-ink)] cursor-pointer"
-            >
-              <span className="truncate flex-1 text-left">{REDIRECT_URI}</span>
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {t("spotify.connect.connectApp")}
             </button>
-          </span>
-        </li>
-        <li className={step}>
-          <span className={num}>3</span>
-          <span>Marca «Web API» y «Web Playback SDK», acepta los términos y guarda.</span>
-        </li>
-        <li className={step}>
-          <span className={num}>4</span>
-          <span>Copia el «Client ID» de la app y pégalo aquí:</span>
-        </li>
-      </ol>
-
-      <input
-        value={clientId}
-        onChange={(e) => setClientId(e.target.value)}
-        placeholder="Client ID (32 caracteres)"
-        spellCheck={false}
-        className="h-9 px-3 rounded-lg bg-[var(--velox-hover)] text-[12.5px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none"
-      />
-
-      {sp.loggingIn ? (
-        <div className="flex flex-col items-center gap-1.5">
-          <div className="flex items-center gap-2 text-[12.5px] text-[var(--velox-ink-secondary)]">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Acepta el permiso en el navegador…
           </div>
-          <button
-            type="button"
-            onClick={spotifyCancelLogin}
-            className="text-[12px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] underline cursor-pointer"
-          >
-            Cancelar
-          </button>
         </div>
-      ) : (
-        <button
-          type="button"
-          disabled={!valid}
-          onClick={() => void spotifyAppLogin(clientId.trim())}
-          className="h-10 rounded-full text-[13px] font-bold text-black hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          style={{ background: SPOTIFY_GREEN }}
-        >
-          Conectar mi app
-        </button>
       )}
-      {sp.error && <ErrorLine text={sp.error} />}
-
-      <div className="mt-auto text-center text-[11px] text-[var(--velox-ink-faint)]">
-        Requiere Spotify Premium.{" "}
-        <button type="button" onClick={onLegacy} className="underline cursor-pointer hover:text-[var(--velox-ink-muted)]">
-          Usar el modo antiguo
-        </button>
-      </div>
     </div>
   );
 }
 
-/* ---- Login ---- */
+/* ---- Zero-friction instant welcome / 1-click connect view ---- */
 
-function LoginView({ sp }: { sp: SpotifyState }) {
+function InstantConnectView({ sp }: { sp: SpotifyState }) {
+  const t = useT();
   return (
-    <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-4 whitespace-normal">
-      <SpotifyGlyph className="w-12 h-12" />
-      <div>
-        <div className="text-[15px] font-semibold text-[var(--velox-ink)]">Tu Spotify dentro de Velox</div>
-        <div className="mt-1 text-[12px] text-[var(--velox-ink-muted)] leading-relaxed">
-          Tus playlists, tus Me gusta y el buscador. El audio sale de Velox, que aparece como el
-          dispositivo «Velox» en tu Spotify.
+    <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center text-center px-6 py-7 gap-4 whitespace-normal">
+      <div className="relative flex items-center justify-center">
+        <div
+          className="absolute -inset-4 rounded-full blur-2xl opacity-25 pointer-events-none"
+          style={{ background: SPOTIFY_GREEN }}
+        />
+        <SpotifyGlyph className="relative w-12 h-12 drop-shadow-md" />
+      </div>
+
+      <div className="space-y-1.5 max-w-[300px]">
+        <div className="text-[15.5px] font-semibold tracking-[-0.01em] text-[var(--velox-ink)]">
+          {t("spotify.connect.title")}
+        </div>
+        <div className="text-[12px] text-[var(--velox-ink-muted)] leading-relaxed">
+          {t("spotify.connect.subtitle")}
         </div>
       </div>
+
       {sp.loggingIn ? (
-        <div className="w-full space-y-2">
+        <div className="w-full max-w-[260px] space-y-2 py-1">
           <div className="flex items-center justify-center gap-2 text-[12.5px] text-[var(--velox-ink-secondary)]">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Termina de iniciar sesión en el navegador…
+            <Loader2 className="w-4 h-4 animate-spin" style={{ color: SPOTIFY_GREEN }} />
+            <span>{t("spotify.connect.waiting")}</span>
           </div>
           <button
             type="button"
             onClick={spotifyCancelLogin}
             className="text-[12px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] underline cursor-pointer"
           >
-            Cancelar
+            {t("spotify.connect.cancel")}
           </button>
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={() => void spotifyLogin()}
-          className="h-10 px-6 rounded-full text-[13px] font-bold text-black hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer"
-          style={{ background: SPOTIFY_GREEN }}
-        >
-          Conectar con Spotify
-        </button>
+        <div className="w-full max-w-[260px] flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => void spotifyQuickLogin()}
+            className="h-10 px-5 rounded-full text-[13px] font-bold text-black hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+            style={{ background: SPOTIFY_GREEN }}
+          >
+            {t("spotify.connect.button")}
+          </button>
+          <button
+            type="button"
+            onClick={() => void spotifyOpenApp()}
+            className="h-9 px-4 rounded-full border border-[var(--velox-border-strong)] bg-[var(--velox-tint-subtle)] hover:bg-[var(--velox-hover)] text-[12px] font-medium text-[var(--velox-ink)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+            {t("spotify.connect.openDesktop")}
+          </button>
+        </div>
       )}
-      <div className="text-[11px] text-[var(--velox-ink-faint)]">Requiere Spotify Premium.</div>
+
       {sp.error && <ErrorLine text={sp.error} />}
+
+      <div className="text-[11px] text-[var(--velox-ink-faint)] max-w-[280px] leading-snug">
+        {t("spotify.connect.liveHint")}
+      </div>
+
+      <div className="w-full max-w-[320px] pt-1">
+        <CustomAppDisclosure sp={sp} />
+      </div>
     </div>
   );
 }
 
 function ErrorLine({ text }: { text: string }) {
+  const t = useT();
   return (
     <button
       type="button"
       onClick={clearSpotifyError}
-      title="Ocultar"
-      className="w-full text-left text-[11.5px] text-[var(--velox-danger-text)] px-3 py-1.5 cursor-pointer"
+      title={t("spotify.footer.dismissError")}
+      className="relative z-10 w-full text-left text-[11.5px] text-[var(--velox-danger-text)] bg-[var(--velox-canvas)]/55 px-3.5 py-1.5 border-b border-[var(--velox-border-subtle)]/50 cursor-pointer"
     >
       {text}
     </button>
@@ -447,48 +443,84 @@ const PaletteBackdrop = memo(function PaletteBackdrop({
   );
 });
 
-/* ---- Now playing ---- */
+/* ---- Now playing with draggable scrub bar & mute toggle ---- */
 
 const Progress = memo(function Progress({ sp, accent }: { sp: SpotifyState; accent: string }) {
+  const t = useT();
   const [, tick] = useState(0);
+  const [draggingMs, setDraggingMs] = useState<number | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
-  // Re-render once a second only while something plays and the panel is open.
+
   useEffect(() => {
-    if (!sp.playing) return;
-    const id = window.setInterval(() => tick((n) => n + 1), 1000);
+    if (!sp.playing || draggingMs !== null) return;
+    const id = window.setInterval(() => tick((n) => n + 1), 500);
     return () => window.clearInterval(id);
-  }, [sp.playing]);
+  }, [sp.playing, draggingMs]);
 
   const duration = sp.track?.durationMs ?? 0;
-  const pos = spotifyPosition(sp);
-  const pct = duration > 0 ? (pos / duration) * 100 : 0;
+  const pos = draggingMs ?? spotifyPosition(sp);
+  const pct = duration > 0 ? Math.max(0, Math.min(100, (pos / duration) * 100)) : 0;
 
-  const seek = (e: React.MouseEvent) => {
+  const clientXToMs = (clientX: number): number => {
     const el = barRef.current;
-    if (!el || duration <= 0) return;
+    if (!el || duration <= 0) return 0;
     const r = el.getBoundingClientRect();
-    spotifySeek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * duration);
+    if (r.width <= 0) return 0;
+    return Math.round(Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * duration);
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (duration <= 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraggingMs(clientXToMs(e.clientX));
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingMs === null) return;
+    setDraggingMs(clientXToMs(e.clientX));
+  };
+
+  const commitDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingMs === null) return;
+    const target = clientXToMs(e.clientX);
+    setDraggingMs(null);
+    spotifySeek(target);
   };
 
   return (
-    <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-[var(--velox-ink-muted)]">
+    <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-[var(--velox-ink-muted)] select-none">
       <span className="w-8 text-right">{formatMs(pos)}</span>
       <div
         ref={barRef}
-        onClick={seek}
-        className="group relative flex-1 h-3 flex items-center cursor-pointer"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={commitDrag}
+        onPointerCancel={() => setDraggingMs(null)}
+        className="group relative flex-1 h-4 flex items-center cursor-pointer touch-none"
         role="slider"
-        aria-label="Posición"
+        aria-label={t("spotify.nowPlaying.positionAria")}
         aria-valuemin={0}
         aria-valuemax={duration}
-        aria-valuenow={pos}
+        aria-valuenow={Math.round(pos)}
       >
-        <div className="w-full h-[3px] rounded-full bg-[var(--velox-border-strong)] overflow-hidden">
+        <div
+          className={`w-full rounded-full bg-[var(--velox-border-strong)]/80 overflow-hidden transition-[height] duration-150 ${
+            draggingMs !== null ? "h-[5px]" : "h-[3.5px] group-hover:h-[5px]"
+          }`}
+        >
           <div
             className="h-full rounded-full transition-[background-color] duration-500 ease-out"
             style={{ width: `${pct}%`, backgroundColor: accent }}
           />
         </div>
+        {duration > 0 && (
+          <span
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full shadow-sm transition-transform duration-150 ${
+              draggingMs !== null ? "scale-110" : "scale-0 group-hover:scale-100"
+            }`}
+            style={{ left: `${pct}%`, backgroundColor: accent }}
+          />
+        )}
       </div>
       <span className="w-8">{formatMs(duration)}</span>
     </div>
@@ -497,86 +529,179 @@ const Progress = memo(function Progress({ sp, accent }: { sp: SpotifyState; acce
 
 function NowPlaying({
   sp,
-  backdrop,
   accent,
+  expanded,
 }: {
   sp: SpotifyState;
-  backdrop: string | null;
   accent: string;
+  expanded: boolean;
 }) {
+  const t = useT();
+  const lastNonZeroVolRef = useRef(0.6);
+  if (sp.volume > 0.01) lastNonZeroVolRef.current = sp.volume;
+
+  const isSmtc = sp.source === "smtc";
   const VolumeIcon = sp.volume === 0 ? VolumeX : sp.volume < 0.5 ? Volume1 : Volume2;
   const iconBtn =
-    "h-8 w-8 flex items-center justify-center rounded-full text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default";
+    "h-8 w-8 flex items-center justify-center rounded-full text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/80 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default";
+
+  const toggleMute = () => {
+    spotifySetVolume(sp.volume > 0 ? 0 : lastNonZeroVolRef.current);
+  };
 
   if (!sp.track) {
     return (
-      <div className="px-3.5 py-3 border-b border-[var(--velox-border-subtle)] flex items-center gap-3">
-        <span className="h-12 w-12 shrink-0 rounded-lg bg-[var(--velox-tint)] flex items-center justify-center">
+      <div className="relative z-10 px-4 py-3.5 border-b border-[var(--velox-border-subtle)]/70 flex items-center gap-3">
+        <span className="h-12 w-12 shrink-0 rounded-xl bg-[var(--velox-tint)] flex items-center justify-center">
           <SpotifyGlyph className="w-6 h-6" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-[12.5px] text-[var(--velox-ink)]">
-            {sp.connecting ? "Conectando…" : "Nada sonando en Velox"}
+          <div className="text-[13px] font-medium text-[var(--velox-ink)]">
+            {sp.connecting ? t("spotify.nowPlaying.connecting") : t("spotify.nowPlaying.nothing")}
           </div>
-          <button
-            type="button"
-            onClick={() => void spotifyControl("here")}
-            disabled={!sp.connected}
-            className="mt-0.5 inline-flex items-center gap-1 text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] cursor-pointer disabled:opacity-50 disabled:cursor-default"
-          >
-            <Smartphone className="w-3 h-3" />
-            Traer lo que suena en tu cuenta
-          </button>
+          {sp.connected ? (
+            <button
+              type="button"
+              onClick={() => void spotifyControl("here")}
+              className="mt-0.5 inline-flex items-center gap-1 text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] cursor-pointer"
+            >
+              <Smartphone className="w-3 h-3" />
+              {t("spotify.nowPlaying.transferHere")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void spotifyOpenApp()}
+              className="mt-0.5 inline-flex items-center gap-1 text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] cursor-pointer"
+            >
+              <ExternalLink className="w-3 h-3" />
+              {t("spotify.connect.openDesktop")}
+            </button>
+          )}
         </div>
       </div>
     );
   }
 
+  const coverSize = expanded ? 76 : 64;
+  const metaLine = sp.track.album ? `${sp.track.artists} · ${sp.track.album}` : sp.track.artists;
+
   return (
-    <div className="relative overflow-hidden px-3.5 pt-3 pb-2.5 border-b border-[var(--velox-border-subtle)] space-y-2">
-      <PaletteBackdrop background={backdrop} />
-      <div className="relative z-10 space-y-2">
-        <div className="flex items-center gap-3">
-          <div className="shrink-0 rounded-md ring-1 ring-black/10 dark:ring-white/10 shadow-sm overflow-hidden">
-            <Cover src={sp.track.image} size={52} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold text-[var(--velox-ink)] truncate" title={sp.track.name}>
-              {sp.track.name}
-            </div>
-            <div className="text-[11.5px] text-[var(--velox-ink-muted)] truncate" title={sp.track.artists}>
-              {sp.track.artists}
-            </div>
-          </div>
+    <div className="relative z-10 px-4 pt-3.5 pb-3 border-b border-[var(--velox-border-subtle)]/55 space-y-2.5">
+      <div className="flex items-center gap-3.5">
+        <div
+          className="shrink-0 rounded-xl ring-1 ring-black/15 dark:ring-white/12 overflow-hidden transition-shadow duration-700"
+          style={{
+            boxShadow: `0 10px 24px -8px ${hexToRgba(accent, 0.35)}, 0 4px 12px -4px rgba(0,0,0,0.45)`,
+          }}
+        >
+          <Cover src={sp.track.image} size={coverSize} rounded="rounded-xl" />
         </div>
-        <Progress sp={sp} accent={accent} />
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => void spotifyControl(sp.shuffle ? "shuffle_off" : "shuffle_on")}
-            title={sp.shuffle ? "Aleatorio activado" : "Aleatorio"}
-            aria-pressed={sp.shuffle}
-            className={iconBtn}
-            style={sp.shuffle ? { color: accent } : undefined}
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div
+            className={`font-semibold tracking-[-0.01em] text-[var(--velox-ink)] truncate ${
+              expanded ? "text-[15.5px]" : "text-[14px]"
+            }`}
+            title={sp.track.name}
           >
-            <Shuffle className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => void spotifyControl("prev")} title="Anterior" className={iconBtn}>
-            <SkipBack className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void spotifyControl("toggle")}
-            title={sp.playing ? "Pausar" : "Reproducir"}
-            className="h-9 w-9 flex items-center justify-center rounded-full bg-[var(--velox-ink)] text-[var(--velox-surface)] hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+            {sp.track.name}
+          </div>
+          <div
+            className="text-[12px] text-[var(--velox-ink-secondary)] truncate"
+            title={metaLine}
           >
-            {sp.playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-          </button>
-          <button type="button" onClick={() => void spotifyControl("next")} title="Siguiente" className={iconBtn}>
-            <SkipForward className="w-4 h-4" />
-          </button>
+            {metaLine}
+          </div>
+          {isSmtc && sp.sourceName && (
+            <div className="pt-0.5 flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--velox-canvas)]/45 border border-[var(--velox-border-subtle)] text-[10.5px] text-[var(--velox-ink-secondary)]">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${sp.playing ? "animate-pulse" : ""}`}
+                  style={{ background: SPOTIFY_GREEN }}
+                />
+                {t("spotify.nowPlaying.syncedWith", { source: sp.sourceName })}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <Progress sp={sp} accent={accent} />
+
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => void spotifyControl(sp.shuffle ? "shuffle_off" : "shuffle_on")}
+          title={sp.shuffle ? t("spotify.nowPlaying.shuffleOn") : t("spotify.nowPlaying.shuffle")}
+          aria-pressed={sp.shuffle}
+          className={iconBtn}
+          style={sp.shuffle ? { color: accent } : undefined}
+        >
+          <Shuffle className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void spotifyControl("prev")}
+          title={t("spotify.nowPlaying.prev")}
+          aria-label={t("spotify.nowPlaying.prev")}
+          className={iconBtn}
+        >
+          <SkipBack className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void spotifyControl("toggle")}
+          title={sp.playing ? t("spotify.nowPlaying.pause") : t("spotify.nowPlaying.play")}
+          aria-label={sp.playing ? t("spotify.nowPlaying.pause") : t("spotify.nowPlaying.play")}
+          className="h-9 w-9 flex items-center justify-center rounded-full bg-[var(--velox-ink)] text-[var(--velox-surface)] hover:scale-105 active:scale-95 transition-transform shadow-md cursor-pointer"
+        >
+          {sp.playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => void spotifyControl("next")}
+          title={t("spotify.nowPlaying.next")}
+          aria-label={t("spotify.nowPlaying.next")}
+          className={iconBtn}
+        >
+          <SkipForward className="w-4 h-4" />
+        </button>
+
+        {isSmtc ? (
+          <div className="flex-1 flex items-center justify-end gap-1.5 pl-2">
+            {sp.connected ? (
+              <button
+                type="button"
+                onClick={() => void spotifyControl("here")}
+                title={t("spotify.nowPlaying.transferHere")}
+                className="h-7 px-2.5 rounded-full bg-[var(--velox-canvas)]/45 hover:bg-[var(--velox-hover)] border border-[var(--velox-border-subtle)] text-[11px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Smartphone className="w-3 h-3" />
+                <span className="truncate max-w-[110px]">{t("spotify.nowPlaying.transferHere")}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void spotifyOpenApp()}
+                title={t("spotify.connect.openDesktop")}
+                className="h-7 px-2.5 rounded-full bg-[var(--velox-canvas)]/45 hover:bg-[var(--velox-hover)] border border-[var(--velox-border-subtle)] text-[11px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>{t("spotify.connect.openDesktop")}</span>
+              </button>
+            )}
+          </div>
+        ) : (
           <div className="flex-1 flex items-center gap-1.5 pl-2">
-            <VolumeIcon className="w-3.5 h-3.5 shrink-0 text-[var(--velox-ink-muted)]" />
+            <button
+              type="button"
+              onClick={toggleMute}
+              title={sp.volume === 0 ? t("spotify.nowPlaying.unmute") : t("spotify.nowPlaying.mute")}
+              aria-label={sp.volume === 0 ? t("spotify.nowPlaying.unmute") : t("spotify.nowPlaying.mute")}
+              className="h-6 w-6 shrink-0 flex items-center justify-center rounded-full text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/80 transition-colors cursor-pointer"
+            >
+              <VolumeIcon className="w-3.5 h-3.5" />
+            </button>
             <input
               type="range"
               min={0}
@@ -584,12 +709,12 @@ function NowPlaying({
               step={0.01}
               value={sp.volume}
               onChange={(e) => spotifySetVolume(Number(e.target.value))}
-              aria-label="Volumen de Spotify"
+              aria-label={t("spotify.nowPlaying.volumeAria")}
               className="flex-1 min-w-0 cursor-pointer"
               style={{ accentColor: accent }}
             />
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
@@ -613,13 +738,13 @@ const TrackRow = memo(function TrackRow({
       type="button"
       onClick={() => onPlay(track)}
       className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
-        current ? "bg-[var(--velox-active)]" : "hover:bg-[var(--velox-hover)]"
+        current ? "bg-[var(--velox-active)]/85" : "hover:bg-[var(--velox-hover)]/75"
       }`}
     >
-      <Cover src={track.image} size={34} />
+      <Cover src={track.image} size={36} />
       <span className="min-w-0 flex-1">
         <span
-          className="block text-[12.5px] truncate"
+          className="block text-[12.5px] font-medium truncate"
           style={{ color: current ? SPOTIFY_GREEN : "var(--velox-ink)" }}
         >
           {track.name}
@@ -638,27 +763,28 @@ const TrackRow = memo(function TrackRow({
 });
 
 function CollectionRow({ c, onOpen }: { c: SpotifyCollection; onOpen: (c: SpotifyCollection) => void }) {
+  const t = useT();
   return (
     <div className="group relative">
       <button
         type="button"
         onClick={() => onOpen(c)}
-        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
+        className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--velox-hover)]/75 transition-colors cursor-pointer"
       >
-        <Cover src={c.image} size={40} />
+        <Cover src={c.image} size={42} />
         <span className="min-w-0 flex-1">
-          <span className="block text-[12.5px] text-[var(--velox-ink)] truncate">{c.name}</span>
+          <span className="block text-[12.5px] font-medium text-[var(--velox-ink)] truncate">{c.name}</span>
           <span className="block text-[11px] text-[var(--velox-ink-muted)] truncate">
-            {c.kind === "album" ? "Álbum" : "Playlist"}
+            {c.kind === "album" ? t("spotify.list.album") : t("spotify.list.playlist")}
             {c.subtitle ? ` · ${c.subtitle}` : ""}
-            {c.total ? ` · ${c.total} canciones` : ""}
+            {c.total ? ` · ${t("spotify.list.tracksCount", { count: c.total })}` : ""}
           </span>
         </span>
       </button>
       <button
         type="button"
         onClick={() => void spotifyPlay(c.uri, null)}
-        title="Reproducir"
+        title={t("spotify.list.play")}
         className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 hidden group-hover:flex items-center justify-center rounded-full text-black shadow-md cursor-pointer hover:scale-105 transition-transform"
         style={{ background: SPOTIFY_GREEN }}
       >
@@ -668,33 +794,50 @@ function CollectionRow({ c, onOpen }: { c: SpotifyCollection; onOpen: (c: Spotif
   );
 }
 
-function ListStatus({ loading, error, empty, onRetry }: { loading: boolean; error: string | null; empty: boolean; onRetry: () => void }) {
+function ListStatus({
+  loading,
+  error,
+  empty,
+  onRetry,
+}: {
+  loading: boolean;
+  error: string | null;
+  empty: boolean;
+  onRetry: () => void;
+}) {
+  const t = useT();
   if (error)
     return (
       <div className="px-3 py-4 text-center text-[11.5px] text-[var(--velox-danger-text)] space-y-1.5">
         <div>{error}</div>
         <button type="button" onClick={onRetry} className="underline cursor-pointer">
-          Reintentar
+          {t("spotify.list.retry")}
         </button>
       </div>
     );
   if (loading)
     return (
-      <div className="py-4 flex justify-center text-[var(--velox-ink-muted)]">
+      <div className="py-5 flex justify-center text-[var(--velox-ink-muted)]">
         <Loader2 className="w-4 h-4 animate-spin" />
       </div>
     );
-  if (empty) return <div className="px-3 py-6 text-center text-[12px] text-[var(--velox-ink-muted)]">Nada por aquí.</div>;
+  if (empty)
+    return (
+      <div className="px-3 py-6 text-center text-[12px] text-[var(--velox-ink-muted)]">
+        {t("spotify.list.empty")}
+      </div>
+    );
   return null;
 }
 
 function PlayAllButtons({ contextUri }: { contextUri: string }) {
+  const t = useT();
   return (
     <div className="flex items-center gap-1.5">
       <button
         type="button"
         onClick={() => void spotifyPlay(contextUri, null)}
-        title="Reproducir"
+        title={t("spotify.list.play")}
         className="h-8 w-8 flex items-center justify-center rounded-full text-black hover:scale-105 active:scale-95 transition-transform cursor-pointer"
         style={{ background: SPOTIFY_GREEN }}
       >
@@ -703,7 +846,7 @@ function PlayAllButtons({ contextUri }: { contextUri: string }) {
       <button
         type="button"
         onClick={() => void spotifyPlay(contextUri, null, true)}
-        title="Reproducir en aleatorio"
+        title={t("spotify.list.playShuffle")}
         className="h-8 w-8 flex items-center justify-center rounded-full border border-[var(--velox-border-strong)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer"
       >
         <Shuffle className="w-3.5 h-3.5" />
@@ -731,17 +874,17 @@ function TrackList({
     spotifyApi.tracks(kind, id, offset),
   );
   const onPlay = useCallback(
-    (t: SpotifyTrack) => void spotifyPlay(contextUri, t.uri),
+    (track: SpotifyTrack) => void spotifyPlay(contextUri, track.uri),
     [contextUri],
   );
   const currentUri = sp.track?.uri;
   return (
     <>
-      {list?.items.map((t) => (
+      {list?.items.map((item) => (
         <TrackRow
-          key={t.uri}
-          track={fallbackImage && !t.image ? { ...t, image: fallbackImage } : t}
-          current={t.uri === currentUri}
+          key={item.uri}
+          track={fallbackImage && !item.image ? { ...item, image: fallbackImage } : item}
+          current={item.uri === currentUri}
           playing={sp.playing}
           onPlay={onPlay}
         />
@@ -775,7 +918,16 @@ function PlaylistsView({ onOpen }: { onOpen: (c: SpotifyCollection) => void }) {
   );
 }
 
-function SearchView({ query, sp, onOpen }: { query: string; sp: SpotifyState; onOpen: (c: SpotifyCollection) => void }) {
+function SearchView({
+  query,
+  sp,
+  onOpen,
+}: {
+  query: string;
+  sp: SpotifyState;
+  onOpen: (c: SpotifyCollection) => void;
+}) {
+  const t = useT();
   const [results, setResults] = useState<SpotifySearchResults | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -783,7 +935,7 @@ function SearchView({ query, sp, onOpen }: { query: string; sp: SpotifyState; on
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       spotifyApi
         .search(query)
         .then((r) => {
@@ -796,12 +948,12 @@ function SearchView({ query, sp, onOpen }: { query: string; sp: SpotifyState; on
     }, 350);
     return () => {
       cancelled = true;
-      window.clearTimeout(t);
+      window.clearTimeout(timer);
     };
   }, [query]);
 
-  const onPlayTrack = useCallback((t: SpotifyTrack) => void spotifyPlay(null, t.uri), []);
-  const heading = "px-2 pt-2 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)]";
+  const onPlayTrack = useCallback((track: SpotifyTrack) => void spotifyPlay(null, track.uri), []);
+  const heading = "px-2 pt-2.5 pb-1 text-[11px] font-medium text-[var(--velox-ink-muted)]";
 
   if (error) return <ListStatus loading={false} error={error} empty={false} onRetry={() => setResults(null)} />;
   if (!results) return <ListStatus loading empty={false} error={null} onRetry={() => {}} />;
@@ -809,43 +961,60 @@ function SearchView({ query, sp, onOpen }: { query: string; sp: SpotifyState; on
   return (
     <div className={loading ? "opacity-60 transition-opacity" : "transition-opacity"}>
       {empty && <ListStatus loading={false} error={null} empty onRetry={() => {}} />}
-      {results.tracks.length > 0 && <div className={heading}>Canciones</div>}
-      {results.tracks.map((t) => (
+      {results.tracks.length > 0 && <div className={heading}>{t("spotify.search.tracks")}</div>}
+      {results.tracks.map((item) => (
         <TrackRow
-          key={t.uri}
-          track={t}
-          current={t.uri === sp.track?.uri}
+          key={item.uri}
+          track={item}
+          current={item.uri === sp.track?.uri}
           playing={sp.playing}
           onPlay={onPlayTrack}
         />
       ))}
-      {results.playlists.length > 0 && <div className={heading}>Playlists</div>}
+      {results.playlists.length > 0 && <div className={heading}>{t("spotify.search.playlists")}</div>}
       {results.playlists.map((c) => <CollectionRow key={c.id} c={c} onOpen={onOpen} />)}
-      {results.albums.length > 0 && <div className={heading}>Álbumes</div>}
+      {results.albums.length > 0 && <div className={heading}>{t("spotify.search.albums")}</div>}
       {results.albums.map((c) => <CollectionRow key={c.id} c={c} onOpen={onOpen} />)}
     </div>
   );
 }
 
-/* ---- Synchronized lyrics (LRCLIB) ---- */
+/* ---- Synchronized lyrics stage (LRCLIB) ---- */
 
 const lyricsCache = new Map<string, SpotifyLyrics>();
 const MANUAL_SCROLL_PAUSE_MS = 5000;
+const LYRICS_FADE_MASK =
+  "linear-gradient(to bottom, transparent 0%, black 11%, black 85%, transparent 100%)";
 
 function trackLyricsKey(track: NonNullable<SpotifyState["track"]>): string {
   return `${track.uri}\0${track.artists}\0${track.name}\0${track.album}\0${Math.round(track.durationMs / 1000)}`;
 }
 
+function LyricsSkeleton() {
+  const widths = ["62%", "84%", "70%", "54%", "78%", "48%"];
+  return (
+    <div className="relative z-10 flex-1 flex flex-col justify-center gap-3.5 px-6 py-8">
+      {widths.map((w, idx) => (
+        <div
+          key={idx}
+          className="h-4 rounded-full bg-[var(--velox-ink)]/10 animate-pulse"
+          style={{ width: w, animationDelay: `${idx * 90}ms` }}
+        />
+      ))}
+    </div>
+  );
+}
+
 function LyricsView({
   sp,
-  backdrop,
   accent,
   colorMode,
+  expanded,
 }: {
   sp: SpotifyState;
-  backdrop: string | null;
   accent: string;
   colorMode: "dark" | "light";
+  expanded: boolean;
 }) {
   const t = useT();
   const track = sp.track;
@@ -1093,21 +1262,18 @@ function LyricsView({
     [pauseAutoScroll],
   );
 
-  const activePillBg = hexToRgba(accent, colorMode === "dark" ? 0.13 : 0.16);
+  const activePillBg = hexToRgba(accent, colorMode === "dark" ? 0.14 : 0.17);
+  const activeGlow = hexToRgba(accent, colorMode === "dark" ? 0.28 : 0.2);
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden whitespace-normal">
-      <PaletteBackdrop background={backdrop} />
       {!track ? (
-        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-[var(--velox-ink-muted)]">
-          <Music2 className="w-5 h-5 opacity-70" />
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2.5 px-6 text-center text-[12.5px] text-[var(--velox-ink-muted)]">
+          <Music2 className="w-6 h-6 opacity-60" />
           <span>{t("spotify.lyrics.noTrack")}</span>
         </div>
       ) : loading ? (
-        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-[var(--velox-ink-muted)]">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          <span>{t("spotify.lyrics.loading")}</span>
-        </div>
+        <LyricsSkeleton />
       ) : error ? (
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-[var(--velox-danger-text)]">
           <span>{error}</span>
@@ -1120,12 +1286,17 @@ function LyricsView({
           </button>
         </div>
       ) : lyrics?.instrumental ? (
-        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-1.5 px-6 text-center">
-          <Music2 className="w-6 h-6 transition-colors duration-500" style={{ color: accent }} />
-          <div className="text-[13px] font-medium text-[var(--velox-ink)]">
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2.5 px-6 text-center">
+          <div
+            className="h-12 w-12 rounded-2xl flex items-center justify-center transition-colors duration-500"
+            style={{ backgroundColor: activePillBg, color: accent }}
+          >
+            <Music2 className={`w-6 h-6 ${sp.playing ? "animate-pulse" : ""}`} />
+          </div>
+          <div className="text-[14px] font-semibold text-[var(--velox-ink)]">
             {t("spotify.lyrics.instrumental")}
           </div>
-          <div className="text-[11.5px] text-[var(--velox-ink-muted)]">
+          <div className="text-[12px] text-[var(--velox-ink-muted)]">
             {t("spotify.lyrics.instrumentalHint")}
           </div>
         </div>
@@ -1142,12 +1313,21 @@ function LyricsView({
             }}
             onKeyDown={handleScrollKeyDown}
             className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden whitespace-normal"
+            style={{
+              maskImage: LYRICS_FADE_MASK,
+              WebkitMaskImage: LYRICS_FADE_MASK,
+            }}
           >
-            <div className="flex flex-col gap-1 px-3.5 pt-12 pb-36">
+            <div className={`flex flex-col gap-1 ${expanded ? "px-5 pt-16 pb-44" : "px-4 pt-14 pb-36"}`}>
               {syncedLines.map((line, i) => {
                 const isActive = i === activeIdx;
+                const isNext = activeIdx >= 0 && i === activeIdx + 1;
                 const isPast = activeIdx >= 0 && i < activeIdx;
                 const empty = line.text.length === 0;
+                const activeSize = expanded ? "text-[19px] leading-[1.32]" : "text-[16.5px] leading-[1.34]";
+                const nextSize = expanded ? "text-[15.5px] leading-relaxed" : "text-[14px] leading-relaxed";
+                const restSize = expanded ? "text-[14.5px] leading-relaxed" : "text-[13.5px] leading-relaxed";
+
                 return (
                   <button
                     key={`${line.timeMs}-${i}`}
@@ -1158,14 +1338,16 @@ function LyricsView({
                     onClick={() => handleSeekLine(i, line.timeMs)}
                     title={t("spotify.lyrics.seekTooltip", { time: formatMs(line.timeMs) })}
                     aria-current={isActive ? "true" : undefined}
-                    className={`block w-full shrink-0 text-left whitespace-normal break-words px-2.5 rounded-lg transition-all duration-300 cursor-pointer border-l-2 ${
-                      empty ? "py-1" : "py-1.5"
+                    className={`block w-full shrink-0 text-left whitespace-normal break-words px-3 rounded-xl transition-all duration-300 ease-out cursor-pointer border-l-2 ${
+                      empty ? "py-1.5" : isActive ? "py-2 my-0.5" : "py-1.5"
                     } ${
                       isActive
-                        ? "font-semibold text-[14px] leading-snug"
-                        : isPast
-                          ? "border-transparent text-[12.5px] leading-relaxed text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/60"
-                          : "border-transparent text-[12.5px] leading-relaxed text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/60"
+                        ? `font-bold tracking-[-0.015em] ${activeSize}`
+                        : isNext
+                          ? `border-transparent font-medium ${nextSize} text-[var(--velox-ink)]/82 hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/45`
+                          : isPast
+                            ? `border-transparent ${restSize} text-[var(--velox-ink-muted)]/48 hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/45`
+                            : `border-transparent ${restSize} text-[var(--velox-ink-secondary)]/62 hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/45`
                     }`}
                     style={
                       isActive
@@ -1173,13 +1355,19 @@ function LyricsView({
                             color: accent,
                             borderLeftColor: accent,
                             backgroundColor: activePillBg,
+                            boxShadow: `0 8px 24px -12px ${activeGlow}`,
                           }
                         : undefined
                     }
                   >
                     {empty ? (
-                      <span className="inline-block tracking-[0.25em] text-[11px] opacity-65" aria-hidden="true">
-                        •••
+                      <span
+                        className={`inline-flex items-center gap-1.5 py-0.5 ${isActive && sp.playing ? "animate-pulse" : "opacity-55"}`}
+                        aria-hidden="true"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-current opacity-75" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-current opacity-50" />
                       </span>
                     ) : (
                       line.text
@@ -1193,8 +1381,11 @@ function LyricsView({
             <button
               type="button"
               onClick={resumeAutoScroll}
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 h-7 px-3 rounded-full bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] shadow-md text-[11.5px] font-medium hover:brightness-110 transition-all cursor-pointer"
-              style={{ color: accent }}
+              className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 h-7 px-3.5 rounded-full bg-[var(--velox-elevated)]/90 backdrop-blur-md border shadow-md text-[11.5px] font-medium hover:brightness-110 transition-all cursor-pointer"
+              style={{
+                color: accent,
+                borderColor: hexToRgba(accent, 0.4),
+              }}
             >
               {t("spotify.lyrics.syncResume")}
             </button>
@@ -1205,20 +1396,28 @@ function LyricsView({
           ref={scrollRef}
           role="region"
           aria-label={t("spotify.lyrics.aria")}
-          className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden whitespace-normal px-4 pt-3 pb-6 space-y-2"
+          className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden whitespace-normal px-5 pt-4 pb-10 space-y-3"
+          style={{
+            maskImage: "linear-gradient(to bottom, black 0%, black 88%, transparent 100%)",
+            WebkitMaskImage: "linear-gradient(to bottom, black 0%, black 88%, transparent 100%)",
+          }}
         >
-          <div className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--velox-pill-bg)] border border-[var(--velox-pill-border)] text-[10.5px] text-[var(--velox-ink-muted)]">
+          <div className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[var(--velox-canvas)]/50 border border-[var(--velox-border-subtle)] text-[10.5px] text-[var(--velox-ink-muted)]">
             {t("spotify.lyrics.plainHint")}
           </div>
-          <div className="space-y-1.5 text-[12.5px] leading-relaxed text-[var(--velox-ink)] whitespace-pre-wrap break-words select-text">
+          <div
+            className={`space-y-2 leading-[1.7] text-[var(--velox-ink)]/92 whitespace-pre-wrap break-words select-text ${
+              expanded ? "text-[14.5px]" : "text-[13.5px]"
+            }`}
+          >
             {plainLines.map((line, i) =>
               line.trim() ? <p key={i}>{line}</p> : <div key={i} className="h-2" />,
             )}
           </div>
         </div>
       ) : (
-        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-[var(--velox-ink-muted)]">
-          <AlignLeft className="w-5 h-5 opacity-70" />
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2.5 px-6 text-center text-[12.5px] text-[var(--velox-ink-muted)]">
+          <AlignLeft className="w-5 h-5 opacity-60" />
           <span>{t("spotify.lyrics.notFound")}</span>
         </div>
       )}
@@ -1226,21 +1425,67 @@ function LyricsView({
   );
 }
 
-type Tab = "playlists" | "liked" | "lyrics";
+type Tab = "lyrics" | "playlists" | "liked";
+
+function LibraryLoginPrompt({ sp }: { sp: SpotifyState }) {
+  const t = useT();
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center text-center px-6 py-6 gap-3.5 whitespace-normal">
+      <SpotifyGlyph className="w-9 h-9" />
+      <div className="space-y-1 max-w-[270px]">
+        <div className="text-[13.5px] font-semibold text-[var(--velox-ink)]">
+          {t("spotify.library.loginTitle")}
+        </div>
+        <div className="text-[11.5px] text-[var(--velox-ink-muted)] leading-relaxed">
+          {t("spotify.library.loginSubtitle")}
+        </div>
+      </div>
+
+      {sp.loggingIn ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-center gap-2 text-[12px] text-[var(--velox-ink-secondary)]">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: SPOTIFY_GREEN }} />
+            <span>{t("spotify.connect.waiting")}</span>
+          </div>
+          <button
+            type="button"
+            onClick={spotifyCancelLogin}
+            className="text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] underline cursor-pointer"
+          >
+            {t("spotify.connect.cancel")}
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void spotifyQuickLogin()}
+          className="h-9 px-5 rounded-full text-[12.5px] font-bold text-black hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer"
+          style={{ background: SPOTIFY_GREEN }}
+        >
+          {t("spotify.library.loginButton")}
+        </button>
+      )}
+
+      <div className="w-full max-w-[300px]">
+        <CustomAppDisclosure sp={sp} />
+      </div>
+    </div>
+  );
+}
 
 function Library({
   sp,
-  backdrop,
   accent,
   colorMode,
+  expanded,
 }: {
   sp: SpotifyState;
-  backdrop: string | null;
   accent: string;
   colorMode: "dark" | "light";
+  expanded: boolean;
 }) {
   const t = useT();
-  const [tab, setTab] = useState<Tab>("playlists");
+  const [tab, setTab] = useState<Tab>("lyrics");
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<SpotifyCollection | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1250,32 +1495,35 @@ function Library({
     scrollRef.current?.scrollTo({ top: 0 });
   }, []);
 
-  const tabBtn = (tId: Tab, label: string, Icon: typeof Heart) => (
-    <button
-      type="button"
-      onClick={() => {
-        setTab(tId);
-        setOpen(null);
-        setQuery("");
-      }}
-      className={`h-7 px-3 flex items-center gap-1.5 rounded-full text-[12px] transition-colors cursor-pointer ${
-        tab === tId && !open && !query
-          ? "bg-[var(--velox-ink)] text-[var(--velox-surface)] font-medium"
-          : "bg-[var(--velox-pill-bg)] text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-hover)]"
-      }`}
-    >
-      <Icon className="w-3.5 h-3.5" />
-      {label}
-    </button>
-  );
+  const tabBtn = (tId: Tab, label: string, Icon: typeof Heart) => {
+    const selected = tab === tId && !open && !query;
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setTab(tId);
+          setOpen(null);
+          setQuery("");
+        }}
+        className={`h-7 px-3 flex items-center gap-1.5 rounded-full text-[12px] transition-all cursor-pointer ${
+          selected
+            ? "bg-[var(--velox-ink)] text-[var(--velox-surface)] font-medium shadow-sm"
+            : "bg-[var(--velox-canvas)]/40 text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-hover)]/80 hover:text-[var(--velox-ink)]"
+        }`}
+      >
+        <Icon className="w-3.5 h-3.5" />
+        {label}
+      </button>
+    );
+  };
 
-  const searching = query.trim().length > 0;
+  const searching = sp.loggedIn && sp.connected && query.trim().length > 0;
   const showingLyrics = tab === "lyrics" && !open && !searching;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      <div className="px-3 pt-2.5 pb-2 space-y-2 border-b border-[var(--velox-border-subtle)]/60">
-        {!showingLyrics && (
+    <div className="relative z-10 flex-1 min-h-0 flex flex-col">
+      <div className="px-3.5 pt-2.5 pb-2 space-y-2 border-b border-[var(--velox-border-subtle)]/50">
+        {!showingLyrics && sp.loggedIn && sp.connected && (
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
             <input
@@ -1284,14 +1532,14 @@ function Library({
                 setQuery(e.target.value);
                 setOpen(null);
               }}
-              placeholder="¿Qué quieres escuchar?"
-              className="w-full h-8 pl-8 pr-7 rounded-full bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] focus:outline-none focus:border-[var(--velox-border-strong)]"
+              placeholder={t("spotify.search.placeholder")}
+              className="w-full h-8 pl-8 pr-7 rounded-full bg-[var(--velox-canvas)]/70 border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] focus:outline-none focus:border-[var(--velox-border-strong)]"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                aria-label="Borrar búsqueda"
+                aria-label={t("spotify.search.clear")}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1300,23 +1548,43 @@ function Library({
           </div>
         )}
         <div className="flex items-center gap-1.5">
-          {tabBtn("playlists", "Playlists", ListMusic)}
-          {tabBtn("liked", "Me gusta", Heart)}
           {tabBtn("lyrics", t("spotify.lyrics.tab"), AlignLeft)}
+          {tabBtn("playlists", t("spotify.tabs.playlists"), ListMusic)}
+          {tabBtn("liked", t("spotify.tabs.liked"), Heart)}
         </div>
       </div>
 
       {showingLyrics ? (
-        <LyricsView sp={sp} backdrop={backdrop} accent={accent} colorMode={colorMode} />
+        <LyricsView sp={sp} accent={accent} colorMode={colorMode} expanded={expanded} />
+      ) : !sp.loggedIn ? (
+        <LibraryLoginPrompt sp={sp} />
+      ) : !sp.connected ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-2 text-[12px] text-[var(--velox-ink-muted)]">
+          {sp.connecting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>{t("spotify.library.connecting")}</span>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void spotifyConnect(true)}
+              className="h-8 px-4 rounded-full text-[12px] font-semibold text-black cursor-pointer"
+              style={{ background: SPOTIFY_GREEN }}
+            >
+              {t("spotify.library.reconnect")}
+            </button>
+          )}
+        </div>
       ) : (
-        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-2 pt-1">
+        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-2 pb-2.5 pt-1.5">
           {open ? (
             <>
               <div className="flex items-center gap-2.5 px-2 py-2">
                 <button
                   type="button"
                   onClick={() => setOpen(null)}
-                  aria-label="Volver"
+                  aria-label={t("spotify.list.back")}
                   className="h-7 w-7 shrink-0 flex items-center justify-center rounded-full hover:bg-[var(--velox-hover)] text-[var(--velox-ink-secondary)] cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -1343,12 +1611,14 @@ function Library({
             <>
               <div className="flex items-center gap-2.5 px-2 py-2">
                 <span
-                  className="h-11 w-11 shrink-0 rounded-md flex items-center justify-center text-white"
+                  className="h-11 w-11 shrink-0 rounded-lg flex items-center justify-center text-white"
                   style={{ background: "linear-gradient(135deg,#4f2bd9,#8fc5c5)" }}
                 >
                   <Heart className="w-4 h-4 fill-current" />
                 </span>
-                <div className="min-w-0 flex-1 text-[13px] font-semibold text-[var(--velox-ink)]">Tus Me gusta</div>
+                <div className="min-w-0 flex-1 text-[13px] font-semibold text-[var(--velox-ink)]">
+                  {t("spotify.list.likedTitle")}
+                </div>
                 <PlayAllButtons contextUri="liked" />
               </div>
               <TrackList listKey="liked" kind="liked" id={null} contextUri="liked" sp={sp} />
@@ -1363,15 +1633,11 @@ function Library({
 }
 
 /** Spotify tab of the music panel (lazy-loaded: costs nothing until opened). */
-export default function SpotifyPanel() {
+export default function SpotifyPanel({ expanded = false }: { expanded?: boolean }) {
+  const t = useT();
   const sp = useSpotify();
   const { albumPalette } = useAmbient();
   const colorMode = useColorMode();
-  const [legacy, setLegacy] = useState(readLegacy);
-  const chooseLegacy = (on: boolean) => {
-    writeLegacy(on);
-    setLegacy(on);
-  };
 
   const backdrop = useMemo(
     () => paletteBackdrop(albumPalette, colorMode),
@@ -1382,72 +1648,71 @@ export default function SpotifyPanel() {
     [albumPalette, colorMode],
   );
 
-  // Opening the tab connects with the saved login (the session closes itself when idle).
+  // Opening the tab connects with the saved OAuth login when present.
   useEffect(() => {
     if (sp.loggedIn && !sp.connected && !sp.connecting) void spotifyConnect();
   }, [sp.loggedIn, sp.connected, sp.connecting]);
 
   if (!spotifyAvailable) {
     return (
-      <div className="flex-1 flex items-center justify-center p-6 text-[12px] text-[var(--velox-ink-muted)] whitespace-normal">
-        Spotify solo funciona dentro de la app de Velox.
+      <div className="flex-1 flex items-center justify-center p-6 text-center text-[12px] text-[var(--velox-ink-muted)] whitespace-normal">
+        {t("spotify.desktopOnly")}
       </div>
     );
   }
-  // App mode is the default way in; the librespot device stays available as "modo antiguo".
-  if (!sp.webMode && !legacy) return <AppSetupView sp={sp} onLegacy={() => chooseLegacy(true)} />;
-  if (!sp.loggedIn) return <LoginView sp={sp} />;
+
+  const hasLiveSession = sp.loggedIn || sp.track !== null || sp.desktopDetected;
+  if (!hasLiveSession) {
+    return <InstantConnectView sp={sp} />;
+  }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col whitespace-normal">
-      <NowPlaying sp={sp} backdrop={backdrop} accent={accent} />
+    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden whitespace-normal">
+      <PaletteBackdrop background={backdrop} />
+      <NowPlaying sp={sp} accent={accent} expanded={expanded} />
       {sp.error && <ErrorLine text={sp.error} />}
-      {sp.connected ? (
-        <Library sp={sp} backdrop={backdrop} accent={accent} colorMode={colorMode} />
-      ) : (
-        <div className="flex-1 flex flex-col items-center justify-center gap-2 text-[12px] text-[var(--velox-ink-muted)]">
-          {sp.connecting ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Conectando con Spotify…
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void spotifyConnect(true)}
-              className="h-8 px-4 rounded-full text-[12px] font-semibold text-black cursor-pointer"
-              style={{ background: SPOTIFY_GREEN }}
-            >
-              Conectar
-            </button>
-          )}
-        </div>
-      )}
-      <div className="px-3.5 py-2 border-t border-[var(--velox-border-subtle)] flex items-center gap-2 text-[11px] text-[var(--velox-ink-muted)]">
-        <SpotifyGlyph className="w-3.5 h-3.5" />
+      <Library sp={sp} accent={accent} colorMode={colorMode} expanded={expanded} />
+      <div className="relative z-10 px-3.5 py-2 border-t border-[var(--velox-border-subtle)]/65 bg-[var(--velox-elevated)]/55 backdrop-blur-sm flex items-center gap-2 text-[11px] text-[var(--velox-ink-muted)]">
+        <SpotifyGlyph className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate flex-1">
-          {sp.user ? `${sp.user} · ` : ""}
-          {sp.connected ? "Velox está en tus dispositivos" : "Desconectado"}
+          {sp.loggedIn
+            ? `${sp.user ? `${sp.user} · ` : ""}${
+                sp.connected
+                  ? t("spotify.footer.connected")
+                  : sp.source === "smtc" && sp.sourceName
+                    ? t("spotify.footer.syncedDesktop", { source: sp.sourceName })
+                    : t("spotify.footer.disconnected")
+              }`
+            : t("spotify.footer.syncedDesktop", { source: sp.sourceName ?? "Spotify Desktop" })}
         </span>
-        {!sp.webMode && (
+        {sp.loggedIn ? (
           <button
             type="button"
-            onClick={() => chooseLegacy(false)}
-            title="Conectar tu propia app de Spotify para escuchar en Velox"
-            className="h-6 px-1.5 rounded hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)] cursor-pointer"
+            onClick={() => void spotifyLogout()}
+            title={t("spotify.footer.logoutTooltip")}
+            className="h-6 px-1.5 flex items-center gap-1 rounded hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)] cursor-pointer"
           >
-            Usar mi app
+            <LogOut className="w-3 h-3" />
+            {t("spotify.footer.logout")}
+          </button>
+        ) : sp.loggingIn ? (
+          <button
+            type="button"
+            onClick={spotifyCancelLogin}
+            className="h-6 px-2 rounded text-[11px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer"
+          >
+            {t("spotify.connect.cancel")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void spotifyQuickLogin()}
+            className="h-6 px-2.5 rounded-full text-[11px] font-semibold text-black hover:brightness-110 transition-all cursor-pointer"
+            style={{ background: SPOTIFY_GREEN }}
+          >
+            {t("spotify.footer.connectAccount")}
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => void spotifyLogout()}
-          title="Desconectar cuenta de Spotify"
-          className="h-6 px-1.5 flex items-center gap-1 rounded hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)] cursor-pointer"
-        >
-          <LogOut className="w-3 h-3" />
-          Salir
-        </button>
       </div>
     </div>
   );

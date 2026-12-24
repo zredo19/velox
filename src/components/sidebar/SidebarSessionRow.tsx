@@ -181,17 +181,17 @@ export const SessionRow = memo(function SessionRow({
 
   const railStyle =
     !showDone && !isWaiting && !isError && isWorking
-      ? { backgroundColor: workingColor }
+      ? { backgroundColor: workingColor, boxShadow: `0 0 8px ${workingColor}` }
       : undefined;
 
   const railClass = isWaiting || isError
-    ? "bg-[var(--velox-danger)] opacity-100 scale-y-100"
+    ? "bg-[var(--velox-danger)] shadow-[0_0_8px_var(--velox-danger)] opacity-100 scale-y-100"
     : showDone
-      ? "bg-[var(--velox-success)] opacity-100 scale-y-100"
+      ? "bg-[var(--velox-success)] shadow-[0_0_8px_var(--velox-success)] opacity-100 scale-y-100"
       : isWorking
-        ? "opacity-90 scale-y-100"
+        ? "opacity-95 scale-y-100"
         : isActive
-          ? "bg-[var(--velox-accent)] opacity-100 scale-y-100"
+          ? "bg-[var(--velox-accent)] shadow-[0_0_10px_var(--velox-accent)] opacity-100 scale-y-100"
           : "bg-[var(--velox-accent)] opacity-0 scale-y-50";
 
   const rowCard = (
@@ -215,10 +215,10 @@ export const SessionRow = memo(function SessionRow({
           onSelect(session, 0);
         }
       }}
-      className={`group relative flex items-center gap-2 px-2 py-1.5 rounded-[var(--velox-radius-md)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+      className={`group relative flex items-center gap-2.5 pl-2.5 pr-2 py-2 rounded-[10px] transition-[background-color,border-color,transform,box-shadow] duration-[var(--velox-dur-fast)] cursor-pointer ${
         depth > 0 ? "flex-1 min-w-0" : ""
       } ${
-        isDragging ? "opacity-45 scale-[0.98]" : ""
+        isDragging ? "opacity-45 scale-[0.98]" : "active:scale-[0.99]"
       } ${
         isActive
           ? "velox-row-active bg-[var(--velox-active)] border border-[var(--velox-border)]"
@@ -227,11 +227,11 @@ export const SessionRow = memo(function SessionRow({
             : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
       }`}
     >
-      {/* Single left status rail */}
+      {/* Sculpted glowing capsule status rail */}
       <span
         aria-hidden="true"
         style={railStyle}
-        className={`pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full transition-all duration-[var(--velox-dur-base)] ${railClass}`}
+        className={`pointer-events-none absolute left-[3px] top-2 bottom-2 w-[3px] rounded-full transition-[opacity,transform,background-color,box-shadow] duration-[var(--velox-dur-base)] ease-[var(--velox-ease-out)] ${railClass}`}
       />
 
       {dropIndicator === "before" && (
@@ -247,20 +247,28 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
 
-      {/* Agent icon + single clear status indicator */}
-      <div className="relative w-6 h-6 flex items-center justify-center shrink-0">
+      {/* Agent icon framed inside a tactile squircle well + orbital progress ring */}
+      <div
+        className={`velox-icon-well relative w-7 h-7 rounded-[8px] flex items-center justify-center shrink-0 border transition-[background-color,border-color] duration-[var(--velox-dur-fast)] ${
+          isActive
+            ? "bg-[var(--velox-accent)]/12 border-[var(--velox-accent)]/28"
+            : isWaiting
+              ? "bg-[var(--velox-danger-bg)] border-[var(--velox-danger-border)]"
+              : "bg-[var(--velox-tint-subtle)] border-[var(--velox-border-subtle)] group-hover:border-[var(--velox-border)]"
+        }`}
+      >
         {isWorking && (
           <>
             <svg
               aria-hidden="true"
-              viewBox="0 0 24 24"
+              viewBox="0 0 28 28"
               style={{ color: workingColor }}
-              className="pointer-events-none absolute inset-0 w-6 h-6"
+              className="pointer-events-none absolute inset-0 w-7 h-7"
             >
               <circle
-                cx="12"
-                cy="12"
-                r="10.75"
+                cx="14"
+                cy="14"
+                r="12.5"
                 fill="none"
                 stroke="currentColor"
                 strokeOpacity="0.16"
@@ -270,37 +278,37 @@ export const SessionRow = memo(function SessionRow({
             <span
               aria-hidden="true"
               data-anim-orbit
-              className="velox-anim-layer pointer-events-none absolute inset-0 w-6 h-6"
+              className="velox-anim-layer pointer-events-none absolute inset-0 w-7 h-7"
             >
               <svg
-                viewBox="0 0 24 24"
+                viewBox="0 0 28 28"
                 style={{ color: workingColor }}
-                className="w-6 h-6"
+                className="w-7 h-7"
               >
                 <defs>
                   <linearGradient
                     id={`orbit-${orbitGradId}`}
-                    x1="12"
-                    y1="1.25"
-                    x2="22.75"
-                    y2="14"
+                    x1="14"
+                    y1="1.5"
+                    x2="26.5"
+                    y2="16"
                     gradientUnits="userSpaceOnUse"
                   >
                     <stop offset="0%" stopColor="currentColor" stopOpacity="0.06" />
-                    <stop offset="55%" stopColor="currentColor" stopOpacity="0.68" />
+                    <stop offset="55%" stopColor="currentColor" stopOpacity="0.72" />
                     <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
                   </linearGradient>
                 </defs>
                 <circle
-                  cx="12"
-                  cy="12"
-                  r="10.75"
+                  cx="14"
+                  cy="14"
+                  r="12.5"
                   fill="none"
                   stroke={`url(#orbit-${orbitGradId})`}
                   strokeWidth="1.9"
                   strokeLinecap="round"
-                  strokeDasharray="28 40"
-                  transform="rotate(-90 12 12)"
+                  strokeDasharray="32 48"
+                  transform="rotate(-90 14 14)"
                 />
               </svg>
             </span>
@@ -310,7 +318,7 @@ export const SessionRow = memo(function SessionRow({
           // Remounted on every state change, which also drops stale inline animation styles.
           key={displayState}
           data-anim={animation}
-          className={`flex w-[17px] h-[17px] items-center justify-center ${
+          className={`flex w-[16px] h-[16px] items-center justify-center ${
             animation === "spin"
               ? "velox-anim-layer"
               : animation === "float"
@@ -320,7 +328,7 @@ export const SessionRow = memo(function SessionRow({
         >
           <AgentIcon
             kind={effectiveKind}
-            className="w-[17px] h-[17px]"
+            className="w-[16px] h-[16px]"
             active={!isAsleep}
             blocked={isWaiting}
           />
@@ -328,7 +336,7 @@ export const SessionRow = memo(function SessionRow({
         {isWaiting && (
           <span
             aria-hidden="true"
-            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)] animate-pulse"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)] animate-pulse motion-reduce:animate-none"
           />
         )}
         {isError && (
@@ -340,7 +348,7 @@ export const SessionRow = memo(function SessionRow({
         {showDone && (
           <span
             aria-hidden="true"
-            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-success)] ring-2 ring-[var(--velox-surface)]"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-success)] ring-2 ring-[var(--velox-surface)] shadow-[0_0_6px_var(--velox-success)]"
           />
         )}
       </div>
@@ -464,12 +472,13 @@ export const SessionRow = memo(function SessionRow({
         </div>
       )}
 
-      {/* Zero-layout-shift hover & focus-within secondary actions overlay */}
-      <div
-        className={`hidden group-hover:flex group-focus-within:flex items-center gap-0.5 absolute right-1.5 top-1/2 -translate-y-1/2 pl-1.5 pr-0.5 py-0.5 rounded-[var(--velox-radius-sm)] border border-[var(--velox-border)] shadow-sm ${
-          isActive ? "bg-[var(--velox-active)]" : "bg-[var(--velox-elevated)]"
-        }`}
-      >
+      {/* Smooth 144fps GPU-composited hover & focus-within secondary actions dock (invisible at rest so Shift+Tab never lands on hidden Close/Sleep) */}
+      {!isRenaming && (
+        <div
+          className={`velox-row-actions flex items-center gap-0.5 absolute right-1.5 top-1/2 -translate-y-1/2 pl-1.5 pr-1 py-0.5 rounded-[8px] border border-[var(--velox-border)] shadow-[var(--velox-shadow-popover)] invisible opacity-0 translate-x-1.5 pointer-events-none group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 group-focus-within:translate-x-0 group-focus-within:pointer-events-auto transition-[opacity,transform,visibility] duration-150 ease-[var(--velox-ease-out)] ${
+            isActive ? "bg-[var(--velox-active)]" : "bg-[var(--velox-elevated)]"
+          }`}
+        >
         {teamEnabled && (
           <button
             type="button"
@@ -538,6 +547,7 @@ export const SessionRow = memo(function SessionRow({
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
+      )}
     </div>
   );
 

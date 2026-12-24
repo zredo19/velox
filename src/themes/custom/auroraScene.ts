@@ -83,6 +83,19 @@ interface StaticStar {
   y: number;
   size: number;
   alpha: number;
+  colorIdx: number;
+  glint: boolean;
+  twinkle: boolean;
+  phase: number;
+  speed: number;
+}
+
+interface ConstellationLink {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  alpha: number;
 }
 
 interface MoteSeed {
@@ -108,12 +121,35 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
   const state = createAuroraState(mode);
 
   const rand = mulberry32(light ? 317 : 313);
-  const starSeeds = Array.from({ length: light ? 90 : 360 }, () => ({
-    x: rand(),
-    y: Math.pow(rand(), 1.35),
-    big: rand() < 0.18,
-    alpha: light ? 0.12 + rand() * 0.12 : 0.16 + rand() * 0.26,
-  }));
+  const starPalette: readonly string[] = light
+    ? ["#FFFFFF", "#F0F7FF", "#FFF9EE"]
+    : ["#EEF4FF", "#CFE5FF", "#FFF2DA", "#C7F4EC"];
+  const starSeeds = Array.from({ length: light ? 240 : 980 }, () => {
+    const tierRoll = rand();
+    const beacon = !light && tierRoll < 0.06;
+    const big = beacon || tierRoll < 0.22;
+    const tintRoll = rand();
+    const colorIdx = light
+      ? (tintRoll < 0.7 ? 0 : tintRoll < 0.88 ? 1 : 2)
+      : (tintRoll < 0.5 ? 0 : tintRoll < 0.72 ? 1 : tintRoll < 0.88 ? 2 : 3);
+    return {
+      x: rand(),
+      y: tierRoll < 0.74 ? Math.pow(rand(), 1.26) : rand(),
+      big,
+      beacon,
+      alpha: light
+        ? 0.14 + rand() * 0.18
+        : beacon
+          ? 0.5 + rand() * 0.34
+          : big
+            ? 0.28 + rand() * 0.34
+            : 0.16 + rand() * 0.26,
+      colorIdx,
+      twinkle: !light && (beacon ? rand() < 0.6 : rand() < 0.18),
+      phase: rand() * Math.PI * 2,
+      speed: 0.6 + rand() * 1.4,
+    };
+  });
 
   const moteSeeds: MoteSeed[] = Array.from({ length: MOTE_COUNT }, (_, i) => ({
     x0: rand(),
@@ -143,6 +179,8 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
   let cachedTerminalBox: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
   let stars: StaticStar[] = [];
+  let twinklers: StaticStar[] = [];
+  let constellations: ConstellationLink[] = [];
   let starsKey = "";
   let auroraBuf: AnyCanvas | null = null;
   let auroraBufW = 0;
@@ -168,7 +206,7 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
   };
 
   const buildStars = () => {
-    const density = light ? 0.16 : 0.55;
+    const density = light ? 0.42 : 1.75;
     const count = Math.min(
       starSeeds.length,
       Math.round(((width * height) / 10000) * density),
@@ -178,7 +216,38 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
       y: Math.round(s.y * height * dpr) / dpr,
       size: s.big ? 2 : 1,
       alpha: s.alpha,
+      colorIdx: s.colorIdx,
+      glint: s.beacon,
+      twinkle: s.twinkle,
+      phase: s.phase,
+      speed: s.speed,
     }));
+    twinklers = stars.filter((s) => s.twinkle && s.x >= left);
+
+    constellations = [];
+    if (!light && width >= NARROW) {
+      const anchors = stars.filter((s) => (s.glint || s.size >= 2) && s.y < height * 0.62);
+      const used = new Set<number>();
+      for (let i = 0; i < anchors.length && constellations.length < 8; i++) {
+        const a = anchors[i];
+        let bestIdx = -1;
+        let bestDist = 170;
+        for (let j = i + 1; j < anchors.length; j++) {
+          if (used.has(j)) continue;
+          const b = anchors[j];
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d >= 56 && d < bestDist) {
+            bestDist = d;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx >= 0) {
+          used.add(bestIdx);
+          const b = anchors[bestIdx];
+          constellations.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, alpha: 0.045 });
+        }
+      }
+    }
   };
 
   const paintAuroraTo = (ctx: Ctx2D, w: number, h: number) => {
@@ -273,17 +342,39 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
     ctx.restore();
   };
 
-  /* Layer 0: Static celestial stars / daylight flecks painted once per resize. */
+  /* Layer 0: Static celestial stars, beacon glints & subtle constellations painted once per resize. */
   const starfield: SceneLayer = {
     fps: 0,
     box: () => cachedFullBox,
     draw(ctx) {
       if (stars.length === 0) return;
-      ctx.fillStyle = light ? "#FFFFFF" : "#EEF4FF";
+      if (constellations.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "#CFE5FF";
+        ctx.lineWidth = 0.75;
+        for (const link of constellations) {
+          ctx.globalAlpha = link.alpha;
+          ctx.beginPath();
+          ctx.moveTo(link.x1, link.y1);
+          ctx.lineTo(link.x2, link.y2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
       for (const s of stars) {
+        if (s.twinkle && s.x >= left) continue;
         const px = s.size / dpr;
+        ctx.fillStyle = starPalette[s.colorIdx] ?? "#EEF4FF";
         ctx.globalAlpha = s.alpha;
         ctx.fillRect(s.x, s.y, px, px);
+        if (s.glint) {
+          const arm = 3 / dpr;
+          const thin = Math.max(1 / dpr, px * 0.5);
+          const mid = (px - thin) * 0.5;
+          ctx.globalAlpha = Math.min(0.42, s.alpha * 0.55);
+          ctx.fillRect(s.x - arm, s.y + mid, px + arm * 2, thin);
+          ctx.fillRect(s.x + mid, s.y - arm, thin, px + arm * 2);
+        }
       }
       ctx.globalAlpha = 1;
     },
@@ -291,7 +382,7 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
 
   /* Layer 1: Low-res offscreen aurora curtains + warm blocked horizon wash. */
   const auroraVeil: SceneLayer = {
-    fps: 15,
+    fps: 30,
     box: () => cachedFullBox,
     isDirty(timeSec, live) {
       syncSim(timeSec, live);
@@ -320,7 +411,7 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
 
   /* Layer 2: Top-right focal reactive resonance prism (3rd canvas -> respects sceneIntensity). */
   const resonanceCore: SceneLayer = {
-    fps: 24,
+    fps: 36,
     box: () => cachedCoreBox,
     isDirty(timeSec, live) {
       syncSim(timeSec, live);
@@ -458,9 +549,9 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
     },
   };
 
-  /* Layer 3: Drifting energy motes & harmonic sparks over the terminal area. */
+  /* Layer 3: Drifting energy motes, twinkling stars & rare shooting stars over the terminal area. */
   const motes: SceneLayer = {
-    fps: 20,
+    fps: 36,
     box: () => cachedTerminalBox,
     isDirty(timeSec, live) {
       syncSim(timeSec, live);
@@ -476,6 +567,50 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
       const flow = state.flowPhase;
       const maxAlpha = light ? 0.24 : 0.34;
       const shimmerBoost = 1 + visuals.musicBreath * 0.34 + state.energy * 0.18;
+
+      if (!light && twinklers.length > 0) {
+        for (const s of twinklers) {
+          const wave = 0.5 + 0.5 * Math.sin(timeSec * s.speed + s.phase);
+          const alpha = Math.min(0.92, 0.12 + (s.alpha + 0.34) * wave * wave);
+          const px = s.size / dpr;
+          ctx.fillStyle = starPalette[s.colorIdx] ?? "#EEF4FF";
+          ctx.globalAlpha = alpha;
+          ctx.fillRect(s.x, s.y, px, px);
+          if (s.glint && alpha > 0.45) {
+            const arm = 3 / dpr;
+            const thin = Math.max(1 / dpr, px * 0.5);
+            const mid = (px - thin) * 0.5;
+            ctx.globalAlpha = (alpha - 0.42) * 0.7;
+            ctx.fillRect(s.x - arm, s.y + mid, px + arm * 2, thin);
+            ctx.fillRect(s.x + mid, s.y - arm, thin, px + arm * 2);
+          }
+        }
+        // Occasional gentle shooting star gliding across Aurora's night sky
+        const shootPeriod = 11.4;
+        const shootDur = 0.74;
+        const cycle = Math.floor(timeSec / shootPeriod);
+        const local = timeSec - cycle * shootPeriod;
+        if (local <= shootDur && areaWidth >= NARROW * 0.7) {
+          const h1 = ((Math.imul(cycle + 313, 2654435761) >>> 0) % 1000) / 1000;
+          const h2 = ((Math.imul(cycle * 3 + 313, 2246822519) >>> 0) % 1000) / 1000;
+          const p = local / shootDur;
+          const ease = 1 - Math.pow(1 - p, 2.2);
+          const sx0 = left + areaWidth * (0.12 + h1 * 0.55);
+          const sy0 = height * (0.06 + h2 * 0.24);
+          const travel = Math.min(240, areaWidth * 0.28);
+          const hx = sx0 + travel * ease;
+          const hy = sy0 + travel * 0.38 * ease;
+          const fade = Math.sin(p * Math.PI);
+          const px = 2 / dpr;
+          ctx.fillStyle = "#EEF6FF";
+          for (let i = 0; i < 10; i++) {
+            const k = i / 10;
+            ctx.globalAlpha = fade * (1 - k) * (1 - k) * 0.65;
+            ctx.fillRect(hx - k * 42, hy - k * 16, px * (1 - k * 0.4), px * (1 - k * 0.4));
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
 
       for (const m of moteSeeds) {
         const vis = smoothstep(m.threshold - 0.14, m.threshold + 0.1, visuals.activeMoteFactor);
@@ -532,7 +667,7 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
         height: half * 2,
       };
 
-      const nextStarsKey = `${width}x${height}@${dpr}`;
+      const nextStarsKey = `${width}x${height}@${dpr}+${left}`;
       if (nextStarsKey !== starsKey) {
         starsKey = nextStarsKey;
         buildStars();

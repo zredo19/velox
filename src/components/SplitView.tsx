@@ -324,6 +324,7 @@ export const SplitView = memo(function SplitView({
   return (
     <div
       ref={areaRef}
+      data-velox-split=""
       className={count === 0 ? "hidden" : "relative z-10 h-full w-full grid"}
       style={areaStyle}
     >
@@ -426,7 +427,7 @@ export const SplitView = memo(function SplitView({
       {preview && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-[var(--velox-accent)]/70 bg-[var(--velox-accent)]/[0.12] transition-[left,top,width,height] duration-100"
+          className="pointer-events-none absolute z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-[var(--velox-accent)]/70 bg-[var(--velox-accent)]/[0.12] transition-[opacity,transform] duration-[var(--velox-dur-fast)]"
           style={{
             left: preview.left + 3,
             top: preview.top + 3,

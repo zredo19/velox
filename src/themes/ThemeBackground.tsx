@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import cosmicNebulaVeilUrl from "../assets/cosmic-nebula-veil.jpg";
 import { getAmbient, subscribeAmbient } from "../lib/ambient";
 import type { AgentTheme, Rect, SceneAmbientSignals, SceneMode } from "./types";
 import { createThrottledAmbientSender } from "./ambientBridge";
@@ -26,7 +27,7 @@ const CAN_USE_WORKER =
   typeof HTMLCanvasElement !== "undefined" &&
   "transferControlToOffscreen" in HTMLCanvasElement.prototype;
 
-/** Focused: ~60 fps emblem (vsync-aligned), 10 fps sky. Unfocused: 2 fps for 15s then paused. Hidden / minimised: paused. */
+/** Focused: adaptive up to 144 fps for lightweight emblem/mascot layers, 30 fps sky. Unfocused: 2 fps for 15s then paused. Hidden / minimised: paused. */
 function currentMode(): SceneMode {
   if (document.hidden) return "paused";
   return document.hasFocus() ? "live" : "slow";
@@ -308,6 +309,14 @@ export const ThemeBackground = memo(function ThemeBackground({
       }
     >
       <SceneLayers theme={theme} />
+      {theme.mode === "dark" && (
+        <img
+          src={cosmicNebulaVeilUrl}
+          alt=""
+          decoding="async"
+          className="velox-cosmic-veil pointer-events-none absolute inset-0 h-full w-full object-cover select-none"
+        />
+      )}
     </div>
   );
 });

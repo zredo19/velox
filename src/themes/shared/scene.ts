@@ -34,10 +34,12 @@ const HALO_REACH = 1.6;
 const AMBIENT_COUNT = 60;
 const AMBIENT_FONT_PX = 11;
 
-/* Stars: per 10 000 CSS px², and the share of them that twinkles. */
-const STAR_DENSITY = 0.75;
-const STAR_MAX = 520;
-const TWINKLE_SHARE = 0.16;
+/* Stars: multi-depth cosmic density per 10 000 CSS px², and the share that twinkles. */
+const STAR_DENSITY = 2.15;
+const STAR_MAX = 1350;
+const TWINKLE_SHARE = 0.22;
+const LIGHT_FLECK_MAX = 96;
+const CONSTELLATION_MAX_LINKS = 10;
 
 /** Keyframes per second of the emblem; display frames in between are cross-faded. */
 const EMBLEM_KEY_FPS = 15;
@@ -106,7 +108,7 @@ export interface SceneStyle {
   starColor?: string;
   /** Shooting star streak colour (defaults to starColor). */
   shootingStarColor?: string;
-  /** Multiplier applied to star opacity (`0` hides stars completely, e.g. clean daylight). */
+  /** Multiplier applied to night-sky star opacity (`0` switches layer 0 to subtle static daylight flecks). */
   starOpacityScale?: number;
   /** Max opacity of drifting ambient glyphs/pixels (defaults to 0.30). */
   ambientAlphaMax?: number;
@@ -138,11 +140,22 @@ interface Star {
   /** Device px side: 1 or 2. */
   size: number;
   alpha: number;
+  colorIdx: number;
   twinkle: boolean;
   phase: number;
   speed: number;
-  /** A brighter star with a faint 4-point glint while it peaks. */
+  /** A brighter star with a delicate 4-point diffraction glint. */
   glint: boolean;
+  /** Static bright beacon that keeps a whisper-soft cross-glint on layer 0. */
+  beacon: boolean;
+}
+
+interface ConstellationLink {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  alpha: number;
 }
 
 /** Runs `plot` once for every dot-grid cell of an offscreen canvas of the given CSS size. */
@@ -177,17 +190,25 @@ export function createSpriteScene(style: SceneStyle): Scene {
   // Normalised once, so the sky keeps its constellations across resizes.
   const starRand = mulberry32(style.seed * 7919 + 1);
   const starSeeds = Array.from({ length: STAR_MAX }, () => {
-    const twinkle = starRand() < TWINKLE_SHARE;
+    const tierRoll = starRand();
+    const beacon = tierRoll < 0.055;
+    const big = beacon || tierRoll < 0.22;
+    const twinkle = beacon ? starRand() < 0.65 : starRand() < TWINKLE_SHARE;
+    const tintRoll = starRand();
+    // 0: base starlight, 1: cool ice-blue, 2: warm champagne, 3: subtle theme spark tint
+    const colorIdx = tintRoll < 0.52 ? 0 : tintRoll < 0.74 ? 1 : tintRoll < 0.90 ? 2 : 3;
     return {
       x: starRand(),
-      // Denser towards the top, like a night sky over a horizon.
-      y: Math.pow(starRand(), 1.35),
-      big: starRand() < 0.18,
-      alpha: 0.24 + starRand() * 0.36,
+      // Denser towards the upper sky with gentle full-height stardust depth.
+      y: tierRoll < 0.72 ? Math.pow(starRand(), 1.28) : starRand(),
+      big,
+      beacon,
+      alpha: beacon ? 0.54 + starRand() * 0.34 : big ? 0.30 + starRand() * 0.34 : 0.16 + starRand() * 0.28,
+      colorIdx,
       twinkle,
       phase: starRand() * Math.PI * 2,
-      speed: 0.6 + starRand() * 1.4,
-      glint: twinkle && starRand() < 0.22,
+      speed: 0.55 + starRand() * 1.65,
+      glint: beacon || (twinkle && starRand() < 0.30),
     };
   });
   const emblem = style.createEmblem();
@@ -202,6 +223,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   let halo: Sprite | null = null;
   let stars: Star[] = [];
   let twinklers: Star[] = [];
+  let constellations: ConstellationLink[] = [];
   let glyphAtlas: { canvas: AnyCanvas; tile: number } | null = null;
   // Dependency keys so sidebar toggles (contentLeft-only) skip rebuilding identical sprites.
   let atlasDpr = Number.NaN;
@@ -212,13 +234,15 @@ export function createSpriteScene(style: SceneStyle): Scene {
   let emblemKey = "";
   let kfWidth = 0;
   let kfHeight = 0;
-  // Cached layout geometry: avoids per-frame object allocations in the 60fps loop.
+  // Cached layout geometry: avoids per-frame object allocations in the high-refresh loop.
   let cachedCentre = { x: 0, y: 0 };
   let cachedFullBox: Rect = { x: 0, y: 0, width: 0, height: 0 };
   let cachedStarBox: Rect = { x: 0, y: 0, width: 0, height: 0 };
   let cachedWalkerBox: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
   const starColor = style.starColor ?? "#FFFFFF";
+  const themeStarTint = style.sparkColors[0] ?? style.ambientColors[0] ?? "#E8F0FF";
+  const starPalette: readonly string[] = [starColor, "#D6E8FF", "#FFF1D6", themeStarTint];
   const shootingStarColor = style.shootingStarColor ?? starColor;
   const starOpacityScale = style.starOpacityScale ?? 1;
   const ambientAlphaMax = style.ambientAlphaMax ?? 0.3;
@@ -228,35 +252,64 @@ export function createSpriteScene(style: SceneStyle): Scene {
   const sparkAlpha = style.sparkAlpha ?? 0.75;
   const mascotAlpha = style.mascotAlpha ?? 0.9;
 
-  /* Rare pixel shooting star: one brief diagonal streak every ~14 seconds. */
-  const SHOOT_PERIOD_SEC = 14.5;
-  const SHOOT_DURATION_SEC = 0.72;
-  const drawShootingStar = (ctx: Ctx2D, t: number) => {
-    if (starOpacityScale <= 0) return;
-    const cycle = Math.floor(t / SHOOT_PERIOD_SEC);
-    const local = t - cycle * SHOOT_PERIOD_SEC;
-    if (local > SHOOT_DURATION_SEC || width < NARROW) return;
-    // Deterministic per-cycle start position in the upper half of the sky.
-    const h1 = ((Math.imul(cycle + style.seed, 2654435761) >>> 0) % 1000) / 1000;
-    const h2 = ((Math.imul(cycle * 3 + style.seed, 2246822519) >>> 0) % 1000) / 1000;
-    const progress = local / SHOOT_DURATION_SEC;
-    const ease = 1 - (1 - progress) * (1 - progress);
-    const startX = left + (width - left) * (0.15 + h1 * 0.55);
-    const startY = height * (0.06 + h2 * 0.24);
-    const travel = Math.min(220, width * 0.22);
-    const headX = startX + travel * ease;
-    const headY = startY + travel * 0.42 * ease;
-    const fade = Math.sin(progress * Math.PI);
-    const px = 2 / dpr;
+  /* Two staggered celestial shooting-star tracks for graceful, occasional night-sky motion. */
+  const SHOOT_TRACKS = [
+    { period: 8.2, offset: 1.4, duration: 0.78, salt: 1 },
+    { period: 13.7, offset: 5.9, duration: 0.68, salt: 7 },
+  ] as const;
 
-    ctx.fillStyle = shootingStarColor;
-    const steps = 7;
-    for (let i = 0; i < steps; i++) {
-      const k = i / steps;
-      ctx.globalAlpha = fade * (1 - k) * 0.65 * starOpacityScale;
-      const sx = Math.round((headX - k * 34) * dpr) / dpr;
-      const sy = Math.round((headY - k * 14.3) * dpr) / dpr;
-      ctx.fillRect(sx, sy, px, px);
+  const drawShootingStars = (ctx: Ctx2D, t: number) => {
+    if (starOpacityScale <= 0 || width < NARROW) return;
+    const px = 2 / dpr;
+    const headPx = 2.6 / dpr;
+
+    for (const track of SHOOT_TRACKS) {
+      const shifted = t + track.offset;
+      const cycle = Math.floor(shifted / track.period);
+      const local = shifted - cycle * track.period;
+      if (local < 0 || local > track.duration) continue;
+
+      const seedBase = cycle * track.salt + style.seed * 17;
+      const h1 = ((Math.imul(seedBase, 2654435761) >>> 0) % 1000) / 1000;
+      const h2 = ((Math.imul(seedBase * 3 + 11, 2246822519) >>> 0) % 1000) / 1000;
+      const h3 = ((Math.imul(seedBase * 5 + 29, 3266489917) >>> 0) % 1000) / 1000;
+
+      const progress = local / track.duration;
+      const ease = 1 - Math.pow(1 - progress, 2.2);
+      const dir = h3 > 0.78 ? -1 : 1;
+      const startX =
+        dir > 0
+          ? left + (width - left) * (0.12 + h1 * 0.56)
+          : left + (width - left) * (0.36 + h1 * 0.52);
+      const startY = height * (0.05 + h2 * 0.28);
+      const travel = Math.min(270, width * 0.25);
+      const slope = 0.34 + h3 * 0.16;
+      const headX = startX + dir * travel * ease;
+      const headY = startY + travel * slope * ease;
+      const fade = Math.sin(progress * Math.PI);
+
+      // Luminous tapered tail rendered with crisp stepped glints
+      ctx.fillStyle = shootingStarColor;
+      const steps = 12;
+      const tailLen = 48;
+      for (let i = 0; i < steps; i++) {
+        const k = i / steps;
+        const falloff = (1 - k) * (1 - k);
+        ctx.globalAlpha = fade * falloff * 0.72 * starOpacityScale;
+        const size = i === 0 ? headPx : px * (1 - k * 0.45);
+        const sx = headX - dir * k * tailLen;
+        const sy = headY - k * tailLen * slope;
+        ctx.fillRect(sx, sy, size, size);
+      }
+
+      // Crisp 4-point head sparkle while the meteor peaks
+      if (fade > 0.35) {
+        const arm = 3.5 / dpr;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.globalAlpha = fade * 0.55 * starOpacityScale;
+        ctx.fillRect(headX - arm, headY + headPx * 0.25, headPx + arm * 2, px * 0.65);
+        ctx.fillRect(headX + headPx * 0.25, headY - arm, px * 0.65, headPx + arm * 2);
+      }
     }
     ctx.globalAlpha = 1;
   };
@@ -317,30 +370,76 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 
   const buildStars = () => {
-    const count = Math.min(STAR_MAX, Math.round(((width * height) / 10000) * STAR_DENSITY));
-    stars = starSeeds.slice(0, count).map((s) => ({
+    const isDaylight = starOpacityScale <= 0;
+    const targetCount = isDaylight
+      ? Math.min(LIGHT_FLECK_MAX, Math.round(((width * height) / 10000) * 0.32))
+      : Math.min(STAR_MAX, Math.round(((width * height) / 10000) * STAR_DENSITY));
+
+    stars = starSeeds.slice(0, targetCount).map((s) => ({
       // Whole device pixels: a 1-px star that straddles two pixels turns into a grey smudge.
       x: Math.round(s.x * width * dpr) / dpr,
       y: Math.round(s.y * height * dpr) / dpr,
       size: s.big ? 2 : 1,
-      alpha: s.alpha + (s.big ? 0.12 : 0),
-      twinkle: s.twinkle,
+      alpha: isDaylight
+        ? 0.14 + (s.alpha * 0.28)
+        : Math.min(0.95, s.alpha + (s.big ? 0.1 : 0)),
+      colorIdx: isDaylight ? 0 : s.colorIdx,
+      twinkle: isDaylight ? false : s.twinkle,
       phase: s.phase,
       speed: s.speed,
-      glint: s.glint,
+      glint: isDaylight ? s.beacon : s.glint,
+      beacon: s.beacon,
     }));
     twinklers = stars.filter((s) => s.twinkle);
+
+    // Precompute whisper-subtle static constellation filaments between nearby upper-sky beacons.
+    constellations = [];
+    if (!isDaylight && width >= NARROW) {
+      const anchors = stars.filter((s) => (s.beacon || s.size >= 2) && s.y < height * 0.65);
+      const used = new Set<number>();
+      for (let i = 0; i < anchors.length && constellations.length < CONSTELLATION_MAX_LINKS; i++) {
+        const a = anchors[i];
+        let bestIdx = -1;
+        let bestDist = 175;
+        for (let j = i + 1; j < anchors.length; j++) {
+          if (used.has(j)) continue;
+          const b = anchors[j];
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d >= 58 && d < bestDist) {
+            bestDist = d;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx >= 0) {
+          used.add(bestIdx);
+          const b = anchors[bestIdx];
+          constellations.push({
+            x1: a.x,
+            y1: a.y,
+            x2: b.x,
+            y2: b.y,
+            alpha: 0.048 * starOpacityScale,
+          });
+        }
+      }
+    }
   };
 
-  const drawStar = (ctx: Ctx2D, s: Star, alpha: number) => {
+  const drawStar = (ctx: Ctx2D, s: Star, alpha: number, color: string) => {
     const px = s.size / dpr;
+    ctx.fillStyle = color;
     ctx.globalAlpha = alpha;
     ctx.fillRect(s.x, s.y, px, px);
-    if (s.glint && alpha > 0.55) {
-      const arm = 2 / dpr;
-      ctx.globalAlpha = (alpha - 0.55) * 0.9;
-      ctx.fillRect(s.x - arm, s.y, px + arm * 2, px);
-      ctx.fillRect(s.x, s.y - arm, px, px + arm * 2);
+    const daylightBeacon = starOpacityScale <= 0 && s.beacon && alpha > 0.24;
+    if (s.glint && (alpha > 0.44 || daylightBeacon)) {
+      const arm = (s.beacon ? 3.2 : 2.1) / dpr;
+      const thin = Math.max(1 / dpr, px * 0.55);
+      const mid = (px - thin) * 0.5;
+      ctx.globalAlpha = daylightBeacon
+        ? Math.min(0.28, alpha * 0.65)
+        : Math.min(0.65, (alpha - 0.42) * 0.85);
+      ctx.fillRect(s.x - arm, s.y + mid, px + arm * 2, thin);
+      ctx.fillRect(s.x + mid, s.y - arm, thin, px + arm * 2);
     }
   };
 
@@ -404,33 +503,51 @@ export function createSpriteScene(style: SceneStyle): Scene {
     ctx.globalAlpha = 1;
   };
 
-  /* The sky behind everything: painted once, it never moves. */
+  /* The sky behind everything: painted once per resize (0% per-frame CPU/GPU cost). */
   const starfield: SceneLayer = {
     fps: 0,
     box: () => cachedFullBox,
     draw(ctx) {
-      if (starOpacityScale <= 0) return;
-      ctx.fillStyle = starColor;
-      for (const s of stars) if (!s.twinkle) drawStar(ctx, s, s.alpha * starOpacityScale);
+      if (stars.length === 0) return;
+      // Whisper-subtle constellation geometry linking nearby bright stars in dark skies.
+      if (constellations.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = starPalette[1];
+        ctx.lineWidth = 0.75;
+        for (const link of constellations) {
+          ctx.globalAlpha = link.alpha;
+          ctx.beginPath();
+          ctx.moveTo(link.x1, link.y1);
+          ctx.lineTo(link.x2, link.y2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      const scale = starOpacityScale > 0 ? starOpacityScale : 1;
+      for (const s of stars) {
+        if (!s.twinkle) {
+          drawStar(ctx, s, s.alpha * scale, starPalette[s.colorIdx] ?? starColor);
+        }
+      }
       ctx.globalAlpha = 1;
     },
   };
 
-  /* A few stars twinkle, clouds glide (~0.7 CSS px/step), rare shooting stars streak by,
-   * and faint glyphs breathe: 10 fps keeps motion smooth while cutting full-window fills by 33%. */
+  /* Twinkling stars, smooth shooting stars, gliding dither clouds, and breathing glyphs.
+   * 30 fps delivers 3x smoother meteors & starlight while staying light on full-window fill rate. */
   const sky: SceneLayer = {
-    fps: 10,
+    fps: 30,
     box: () => cachedFullBox,
     draw(ctx, t) {
       if (starOpacityScale > 0) {
-        ctx.fillStyle = starColor;
         for (const s of twinklers) {
           const wave = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
-          // Mostly calm, with a soft swell now and then.
-          drawStar(ctx, s, (0.08 + (s.alpha + 0.35) * wave * wave) * starOpacityScale);
+          // Calm baseline with a crystalline swell as the star peaks.
+          const alpha = Math.min(1, (0.1 + (s.alpha + 0.38) * wave * wave) * starOpacityScale);
+          drawStar(ctx, s, alpha, starPalette[s.colorIdx] ?? starColor);
         }
         ctx.globalAlpha = 1;
-        drawShootingStar(ctx, t);
+        drawShootingStars(ctx, t);
       }
       drawClouds(ctx, t);
       drawAmbient(ctx, t);
@@ -463,7 +580,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 
   const star: SceneLayer = {
-    fps: 60,
+    fps: 144,
     box: () => cachedStarBox,
     draw(ctx, t, live) {
       const { a, b } = keyframes;
@@ -534,7 +651,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 
   const walker: SceneLayer = {
-    fps: 30,
+    fps: 144,
     box: () => cachedWalkerBox,
     isDirty(t) {
       if (!mascotSprite) return false;
@@ -614,12 +731,10 @@ export function createSpriteScene(style: SceneStyle): Scene {
         glyphAtlas = buildGlyphAtlas();
       }
 
-      if (starOpacityScale > 0) {
-        const nextStarsKey = `${width}x${height}@${dpr}`;
-        if (nextStarsKey !== starsKey) {
-          starsKey = nextStarsKey;
-          buildStars();
-        }
+      const nextStarsKey = `${width}x${height}@${dpr}`;
+      if (nextStarsKey !== starsKey) {
+        starsKey = nextStarsKey;
+        buildStars();
       }
 
       const nextEmblemKey = `${radius.toFixed(4)}@${dpr}`;

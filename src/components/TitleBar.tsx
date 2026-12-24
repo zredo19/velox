@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Copy,
@@ -15,6 +15,7 @@ import {
   PanelLeft,
   Plug,
   Plus,
+  ScanEye,
   Search,
   Settings,
   ShieldAlert,
@@ -41,7 +42,7 @@ import type {
   UsageSnapshot,
 } from "../types/ipc";
 import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
-import { FlowMusicButton, FlowPanel } from "./FlowMusic";
+import { FlowActiveChip, FlowPanel, SpotifyTitleBarButton, type MusicTab } from "./FlowMusic";
 import { UsageMeters } from "./UsageMeters";
 import { ConnectorsAttentionDot } from "./connectors/ConnectorsAttentionDot"; // == Lane R ==
 
@@ -69,6 +70,8 @@ export interface TitleBarProps {
   onToggleMcpDrawer: () => void;
   graphOpen?: boolean;
   onToggleGraph?: () => void;
+  hudOn?: boolean;
+  onToggleHud?: () => void;
   changesOpen?: boolean;
   onToggleChanges?: () => void;
   onOpenConnectors?: () => void;
@@ -166,6 +169,8 @@ export const TitleBar = memo(function TitleBar({
   onToggleMcpDrawer,
   graphOpen = false,
   onToggleGraph,
+  hudOn = false,
+  onToggleHud,
   changesOpen = false,
   onToggleChanges,
   onOpenConnectors,
@@ -182,10 +187,27 @@ export const TitleBar = memo(function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [flowOpen, setFlowOpen] = useState(false);
+  const [musicPanel, setMusicPanel] = useState<{ open: boolean; tab: MusicTab }>({
+    open: false,
+    tab: "spotify",
+  });
   const teamBtnRef = useRef<HTMLButtonElement | null>(null);
+  const spotifyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const flowChipRef = useRef<HTMLButtonElement | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const musicIgnoreRefs = useMemo(() => [spotifyBtnRef, flowChipRef, moreBtnRef], []);
+
+  const toggleMusicPanel = useCallback((tab: MusicTab) => {
+    setMoreOpen(false);
+    setMusicPanel((cur) =>
+      cur.open && cur.tab === tab ? { ...cur, open: false } : { open: true, tab },
+    );
+  }, []);
+
+  const closeMusicPanel = useCallback(() => {
+    setMusicPanel((cur) => (cur.open ? { ...cur, open: false } : cur));
+  }, []);
 
   const handleCloseTeamPopover = useCallback(() => {
     setTeamPopoverOpen(false);
@@ -310,7 +332,7 @@ export const TitleBar = memo(function TitleBar({
           onClick={onToggleSidebar}
           title={sidebarOpen ? t("titlebar.sidebar.hide") : t("titlebar.sidebar.show")}
           aria-label={t("titlebar.sidebar.aria")}
-          className={`relative h-7 w-7 flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-colors duration-[var(--velox-dur-fast)] active:scale-95 cursor-pointer ${
+          className={`relative h-7 w-7 flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-[color,background-color,transform] duration-[var(--velox-dur-fast)] active:scale-95 cursor-pointer ${
             sidebarOpen
               ? "text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
               : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
@@ -322,7 +344,7 @@ export const TitleBar = memo(function TitleBar({
             <span
               className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
                 blockedCount > 0
-                  ? "bg-[var(--velox-danger)] animate-pulse"
+                  ? "bg-[var(--velox-danger)] animate-pulse motion-reduce:animate-none"
                   : completedCount > 0
                     ? "bg-[var(--velox-success)] shadow-[0_0_6px_var(--velox-success)]"
                     : "bg-[var(--velox-accent)]"
@@ -333,7 +355,7 @@ export const TitleBar = memo(function TitleBar({
 
         <div className="flex items-center gap-1.5 pl-0.5 pr-1">
           <VeloxLogo className="w-[18px] h-[18px]" />
-          <span className="text-[length:var(--velox-text-md)] font-medium tracking-[-0.01em] text-[var(--velox-ink)]">
+          <span className="text-[length:var(--velox-text-md)] font-semibold tracking-[-0.015em] text-[var(--velox-ink)]">
             Velox
           </span>
         </div>
@@ -377,7 +399,7 @@ export const TitleBar = memo(function TitleBar({
         {activeSession ? (
           <div
             data-tauri-drag-region
-            className="flex items-center gap-2 min-w-0 max-w-xl"
+            className="velox-titlebar-crumb flex items-center gap-2 min-w-0 max-w-xl h-7 px-2.5 rounded-full border border-[var(--velox-border-subtle)] bg-[var(--velox-pill-bg)]/70"
           >
             <AgentIcon
               kind={activeSession.activeAgent ?? activeSession.agentKind}
@@ -448,14 +470,25 @@ export const TitleBar = memo(function TitleBar({
               aria-label={fullControlLabel}
               className="h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-warning-bg)] hover:brightness-110 border border-[var(--velox-warning-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-warning-text-strong)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer shrink-0"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--velox-warning)] animate-pulse shrink-0" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--velox-warning)] animate-pulse motion-reduce:animate-none shrink-0" />
               <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)] shrink-0" />
               <span className="max-w-[180px] truncate">{fullControlLabel}</span>
             </button>
           )}
 
-          {/* Flow Music surfaces in the bar only while playing or counting down; idle lives in More */}
-          <FlowMusicButton activeOnly />
+          {/* Flow active chip surfaces only while Flow focus/lofi is running */}
+          <FlowActiveChip
+            buttonRef={flowChipRef}
+            open={musicPanel.open && musicPanel.tab === "flow"}
+            onClick={() => toggleMusicPanel("flow")}
+          />
+
+          {/* Always-visible Spotify trigger (compact icon when idle, live Now Playing pill when playing) */}
+          <SpotifyTitleBarButton
+            buttonRef={spotifyBtnRef}
+            open={musicPanel.open && musicPanel.tab === "spotify"}
+            onClick={() => toggleMusicPanel("spotify")}
+          />
 
           {/* Unified RAM + MCP identity pill (always visible, opens MCP drawer) */}
           <RamMcpPill
@@ -567,6 +600,52 @@ export const TitleBar = memo(function TitleBar({
             </>
           )}
 
+          {/* Always-visible Light / Dark mode toggle (restored top-bar quick switch) */}
+          <button
+            type="button"
+            onClick={onToggleColorMode}
+            title={
+              colorMode === "dark" ? t("titlebar.toLight.tooltip") : t("titlebar.toDark.tooltip")
+            }
+            aria-label={
+              colorMode === "dark" ? t("titlebar.toLight.aria") : t("titlebar.toDark.aria")
+            }
+            aria-pressed={colorMode === "light"}
+            className="velox-mode-toggle relative h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] active:scale-90 transition-[color,background-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer overflow-hidden"
+          >
+            <Sun
+              aria-hidden="true"
+              className={`w-3.5 h-3.5 absolute transition-[transform,opacity] duration-200 ease-[var(--velox-ease-spring)] motion-reduce:transition-none ${
+                colorMode === "dark"
+                  ? "opacity-100 rotate-0 scale-100"
+                  : "opacity-0 -rotate-90 scale-50 pointer-events-none"
+              }`}
+            />
+            <Moon
+              aria-hidden="true"
+              className={`w-3.5 h-3.5 absolute transition-[transform,opacity] duration-200 ease-[var(--velox-ease-spring)] motion-reduce:transition-none ${
+                colorMode === "light"
+                  ? "opacity-100 rotate-0 scale-100"
+                  : "opacity-0 rotate-90 scale-50 pointer-events-none"
+              }`}
+            />
+          </button>
+
+          {onToggleHud && (
+            <button
+              type="button"
+              onClick={onToggleHud}
+              title={hudOn ? t("titlebar.hud.off.tooltip") : t("titlebar.hud.on.tooltip")}
+              aria-label={t("titlebar.hud.aria")}
+              aria-pressed={hudOn}
+              className={`relative h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] hover:text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] active:scale-90 transition-[color,background-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer ${
+                hudOn ? "text-[var(--velox-accent-soft)] bg-[var(--velox-hover)]" : "text-[var(--velox-ink-soft)]"
+              }`}
+            >
+              <ScanEye aria-hidden="true" className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           {/* Primary Settings button */}
           {onOpenSettings && (
             <button
@@ -574,7 +653,7 @@ export const TitleBar = memo(function TitleBar({
               onClick={onOpenSettings}
               title={t("titlebar.settings.tooltip")}
               aria-label={t("titlebar.settings.aria")}
-              className="h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+              className="h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] active:scale-90 transition-[color,background-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer"
             >
               <Settings className="w-3.5 h-3.5" />
             </button>
@@ -586,7 +665,7 @@ export const TitleBar = memo(function TitleBar({
               ref={moreBtnRef}
               type="button"
               onClick={() => {
-                setFlowOpen(false);
+                closeMusicPanel();
                 setMoreOpen((v) => !v);
               }}
               title={t("titlebar.more.tooltip")}
@@ -670,7 +749,7 @@ export const TitleBar = memo(function TitleBar({
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => runMoreAction(() => setFlowOpen(true))}
+                  onClick={() => runMoreAction(() => setMusicPanel({ open: true, tab: "flow" }))}
                   className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                 >
                   <Headphones className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
@@ -737,8 +816,22 @@ export const TitleBar = memo(function TitleBar({
               </div>
             )}
 
-            {flowOpen && (
-              <FlowPanel onClose={() => setFlowOpen(false)} anchorRef={moreBtnRef} />
+            {musicPanel.open && (
+              <FlowPanel
+                onClose={closeMusicPanel}
+                anchorRef={
+                  musicPanel.tab === "spotify"
+                    ? spotifyBtnRef
+                    : flowChipRef.current
+                      ? flowChipRef
+                      : moreBtnRef
+                }
+                ignoreRefs={musicIgnoreRefs}
+                initialTab={musicPanel.tab}
+                onTabChange={(nextTab) =>
+                  setMusicPanel((cur) => (cur.open ? { ...cur, tab: nextTab } : cur))
+                }
+              />
             )}
           </div>
         </div>

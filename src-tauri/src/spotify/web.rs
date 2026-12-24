@@ -100,6 +100,9 @@ impl SpotifyService {
         self.update(|s| {
             s.logged_in = true;
             s.web_mode = true;
+            if s.source == "none" {
+                s.source = "web".to_string();
+            }
             s.error = None;
         });
         if let Ok(me) = self.api_get("/me").await {

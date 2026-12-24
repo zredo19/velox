@@ -7,6 +7,7 @@
 
 mod api;
 mod lyrics;
+mod smtc;
 mod web;
 
 pub use api::{Page, PlaylistItem, SearchResults, TrackItem};
@@ -62,7 +63,7 @@ const LOGIN_DONE_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\
 <body style=\"font-family:system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0\">\
 <div style=\"text-align:center\"><h2>Listo &#10003;</h2><p>Ya puedes cerrar esta pestaña y volver a Velox.</p></div></body></html>";
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NowPlaying {
     pub uri: String,
@@ -96,6 +97,12 @@ pub struct SpotifyState {
     /// App mode: the user's own Spotify app is connected and audio plays through the Web
     /// Playback SDK in the WebView (see `web.rs`).
     pub web_mode: bool,
+    /// Active playback source: "none", "smtc", "librespot", or "web".
+    pub source: String,
+    /// Friendly label when synced via Windows SMTC (e.g. "Spotify Desktop").
+    pub source_name: Option<String>,
+    /// True when Windows SMTC currently detects a Spotify media session.
+    pub desktop_detected: bool,
 }
 
 struct Connection {
@@ -114,8 +121,14 @@ struct Tokens {
     app_user: Option<String>,
 }
 
+struct ServiceInner {
+    state: SpotifyState,
+    /// True while librespot has an active track loaded in Velox.
+    librespot_has_track: bool,
+}
+
 pub struct SpotifyService {
-    state: Mutex<SpotifyState>,
+    inner: Mutex<ServiceInner>,
     conn: tokio::sync::Mutex<Option<Connection>>,
     tokens: tokio::sync::Mutex<Tokens>,
     generation: AtomicU64,
@@ -127,7 +140,27 @@ pub struct SpotifyService {
     web_device: Mutex<Option<String>>,
     /// In-memory LRCLIB cache (hits and confirmed misses).
     lyrics_cache: Mutex<lyrics::LyricsCache>,
+    /// Latest Windows SMTC snapshot (live desktop Spotify sync, zero login required).
+    smtc_snapshot: Mutex<Option<smtc::SmtcSnapshot>>,
+    /// Handle to send transport commands to the Windows SMTC worker thread.
+    smtc: OnceLock<smtc::SmtcHandle>,
     app: OnceLock<AppHandle>,
+}
+
+/// Decide whether a playback command or seek should route to Windows SMTC instead of OAuth/Web.
+fn should_route_to_smtc(
+    st: &SpotifyState,
+    action: Option<&str>,
+    target_smtc: Option<bool>,
+) -> bool {
+    if action == Some("here") {
+        return false;
+    }
+    match target_smtc {
+        Some(true) => true,
+        Some(false) => false,
+        None => !st.web_mode && st.source == "smtc",
+    }
 }
 
 /// Longest `Retry-After` Velox waits out by itself; longer ones are reported to the user.
@@ -207,7 +240,7 @@ fn now_playing(item: &AudioItem) -> NowPlaying {
         name: item.name.clone(),
         artists,
         album,
-        image: pick_cover(item, 64),
+        image: pick_cover(item, 300),
         duration_ms: item.duration_ms,
     }
 }
@@ -233,11 +266,15 @@ impl SpotifyService {
         let web_mode = web::app_mode_ready();
         let logged_in = web_mode || open_cache().is_ok_and(|c| c.credentials().is_some());
         Arc::new(Self {
-            state: Mutex::new(SpotifyState {
-                logged_in,
-                web_mode,
-                volume: 0.5,
-                ..Default::default()
+            inner: Mutex::new(ServiceInner {
+                state: SpotifyState {
+                    logged_in,
+                    web_mode,
+                    volume: 0.5,
+                    source: if web_mode { "web" } else { "none" }.to_string(),
+                    ..Default::default()
+                },
+                librespot_has_track: false,
             }),
             conn: tokio::sync::Mutex::new(None),
             tokens: tokio::sync::Mutex::new(Tokens::default()),
@@ -247,6 +284,8 @@ impl SpotifyService {
             rate_limited_until: Mutex::new(None),
             web_device: Mutex::new(None),
             lyrics_cache: Mutex::new(lyrics::LyricsCache::default()),
+            smtc_snapshot: Mutex::new(None),
+            smtc: OnceLock::new(),
             app: OnceLock::new(),
         })
     }
@@ -255,19 +294,105 @@ impl SpotifyService {
         let _ = self.app.set(app);
     }
 
+    /// Start the background Windows SMTC monitor once so Spotify Desktop syncs with zero login.
+    pub fn start_smtc(self: &Arc<Self>) {
+        if self.smtc.get().is_some() {
+            return;
+        }
+        let svc = Arc::clone(self);
+        let handle = smtc::spawn_monitor(move |snap| {
+            svc.on_smtc_update(snap);
+        });
+        let _ = self.smtc.set(handle);
+    }
+
+    fn on_smtc_update(&self, snap: Option<smtc::SmtcSnapshot>) {
+        if let Ok(mut guard) = self.smtc_snapshot.lock() {
+            *guard = snap.clone();
+        }
+        self.apply_smtc_snapshot(snap);
+    }
+
+    fn apply_smtc_snapshot(&self, snap: Option<smtc::SmtcSnapshot>) {
+        self.update_inner(|inner| {
+            let s = &mut inner.state;
+            s.desktop_detected = snap.is_some();
+            if inner.librespot_has_track && s.connected && !s.web_mode {
+                return;
+            }
+            match snap {
+                Some(snap) => {
+                    s.source = "smtc".to_string();
+                    s.source_name = Some(snap.source_label);
+                    s.track = Some(snap.track);
+                    s.playing = snap.playing;
+                    s.position_ms = snap.position_ms;
+                    s.position_at = snap.position_at;
+                    s.shuffle = snap.shuffle;
+                }
+                None => {
+                    if s.source == "smtc" {
+                        s.source = if s.web_mode {
+                            "web"
+                        } else if s.connected {
+                            "librespot"
+                        } else {
+                            "none"
+                        }
+                        .to_string();
+                        s.source_name = None;
+                        s.track = None;
+                        s.playing = false;
+                        s.position_ms = 0;
+                        s.position_at = 0;
+                    }
+                }
+            }
+        });
+    }
+
+    fn reapply_cached_smtc(&self) {
+        let snap = self.smtc_snapshot.lock().ok().and_then(|g| g.clone());
+        self.apply_smtc_snapshot(snap);
+    }
+
     pub fn state(&self) -> SpotifyState {
-        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+        self.inner
+            .lock()
+            .map(|inner| inner.state.clone())
+            .unwrap_or_default()
     }
 
     fn update(&self, f: impl FnOnce(&mut SpotifyState)) {
+        self.update_inner(|inner| f(&mut inner.state));
+    }
+
+    fn update_inner(&self, f: impl FnOnce(&mut ServiceInner)) {
         let snapshot = {
-            let Ok(mut st) = self.state.lock() else { return };
-            f(&mut st);
-            st.clone()
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            f(&mut guard);
+            guard.state.clone()
         };
         if let Some(app) = self.app.get() {
             let _ = app.emit(STATE_EVENT, snapshot);
         }
+    }
+
+    fn handle_librespot_stopped(&self) {
+        self.update_inner(|inner| {
+            inner.librespot_has_track = false;
+            let s = &mut inner.state;
+            if s.source == "librespot" {
+                s.playing = false;
+                s.position_ms = 0;
+                s.position_at = now_ms();
+                s.track = None;
+                s.source = "none".to_string();
+            }
+        });
+        self.reapply_cached_smtc();
     }
 
     fn fail(&self, message: impl Into<String>) -> String {
@@ -328,7 +453,15 @@ impl SpotifyService {
         }
         self.tokens.lock().await.oauth = Some((token.access_token.clone(), token.expires_at));
 
-        // Drop any old session: the new credentials replace it.
+        // Drop any old session or app-mode state: the new 1-click credentials replace it.
+        self.app_forget();
+        self.set_web_device(None);
+        {
+            let mut tokens = self.tokens.lock().await;
+            tokens.app = None;
+            tokens.app_user = None;
+        }
+        self.update(|s| s.web_mode = false);
         self.disconnect().await;
         self.connect(Some(Credentials::with_access_token(token.access_token)))
             .await
@@ -483,11 +616,17 @@ impl SpotifyService {
         if guard.as_ref().is_some_and(|c| c.generation == generation) {
             *guard = None;
             drop(guard);
-            self.update(|s| {
+            self.update_inner(|inner| {
+                inner.librespot_has_track = false;
+                let s = &mut inner.state;
                 s.connected = false;
                 s.connecting = false;
-                s.playing = false;
+                if s.source == "librespot" {
+                    s.playing = false;
+                    s.source = "none".to_string();
+                }
             });
+            self.reapply_cached_smtc();
         }
     }
 
@@ -497,11 +636,17 @@ impl SpotifyService {
         if let Some(conn) = conn {
             let _ = conn.spirc.shutdown();
         }
-        self.update(|s| {
+        self.update_inner(|inner| {
+            inner.librespot_has_track = false;
+            let s = &mut inner.state;
             s.connected = false;
             s.connecting = false;
-            s.playing = false;
+            if s.source == "librespot" {
+                s.playing = false;
+                s.source = "none".to_string();
+            }
         });
+        self.reapply_cached_smtc();
     }
 
     /// Forget the account: disconnect and delete the saved credentials.
@@ -518,12 +663,16 @@ impl SpotifyService {
         let dir = cache_dir();
         let _ = std::fs::remove_file(dir.join("credentials.json"));
         let _ = std::fs::remove_file(refresh_token_path());
-        self.update(|s| {
-            *s = SpotifyState {
-                volume: s.volume,
+        self.update_inner(|inner| {
+            inner.librespot_has_track = false;
+            let vol = inner.state.volume;
+            inner.state = SpotifyState {
+                volume: vol,
+                source: "none".to_string(),
                 ..Default::default()
-            }
+            };
         });
+        self.reapply_cached_smtc();
     }
 
     async fn event_loop(
@@ -537,7 +686,9 @@ impl SpotifyService {
             let event = tokio::select! {
                 ev = events.recv() => ev,
                 _ = tokio::time::sleep(Duration::from_secs(60)) => {
-                    let idle = !self.state().playing && last_active.elapsed() >= IDLE_DISCONNECT;
+                    let st = self.state();
+                    let librespot_playing = st.source == "librespot" && st.playing;
+                    let idle = !librespot_playing && last_active.elapsed() >= IDLE_DISCONNECT;
                     let current = self.conn.lock().await.as_ref().map(|c| c.generation);
                     if current != Some(generation) {
                         break;
@@ -553,11 +704,21 @@ impl SpotifyService {
             match event {
                 PlayerEvent::TrackChanged { audio_item } => {
                     let track = now_playing(&audio_item);
-                    self.update(|s| s.track = Some(track));
+                    self.update_inner(|inner| {
+                        inner.librespot_has_track = true;
+                        let s = &mut inner.state;
+                        s.source = "librespot".to_string();
+                        s.source_name = None;
+                        s.track = Some(track);
+                    });
                 }
                 PlayerEvent::Playing { position_ms, .. } => {
                     last_active = Instant::now();
-                    self.update(|s| {
+                    self.update_inner(|inner| {
+                        inner.librespot_has_track = true;
+                        let s = &mut inner.state;
+                        s.source = "librespot".to_string();
+                        s.source_name = None;
                         s.playing = true;
                         s.position_ms = position_ms;
                         s.position_at = now_ms();
@@ -566,23 +727,27 @@ impl SpotifyService {
                 }
                 PlayerEvent::Paused { position_ms, .. } => {
                     last_active = Instant::now();
-                    self.update(|s| {
+                    self.update_inner(|inner| {
+                        if !inner.librespot_has_track {
+                            return;
+                        }
+                        let s = &mut inner.state;
                         s.playing = false;
                         s.position_ms = position_ms;
                         s.position_at = now_ms();
                     });
                 }
                 PlayerEvent::Stopped { .. } => {
-                    self.update(|s| {
-                        s.playing = false;
-                        s.position_ms = 0;
-                        s.position_at = now_ms();
-                    });
+                    self.handle_librespot_stopped();
                 }
                 PlayerEvent::Loading { position_ms, .. }
                 | PlayerEvent::Seeked { position_ms, .. }
                 | PlayerEvent::PositionCorrection { position_ms, .. } => {
-                    self.update(|s| {
+                    self.update_inner(|inner| {
+                        if !inner.librespot_has_track {
+                            return;
+                        }
+                        let s = &mut inner.state;
                         s.position_ms = position_ms;
                         s.position_at = now_ms();
                     });
@@ -591,7 +756,13 @@ impl SpotifyService {
                     cache.save_volume(volume);
                     self.update(|s| s.volume = f32::from(volume) / f32::from(u16::MAX));
                 }
-                PlayerEvent::ShuffleChanged { shuffle } => self.update(|s| s.shuffle = shuffle),
+                PlayerEvent::ShuffleChanged { shuffle } => {
+                    self.update_inner(|inner| {
+                        if inner.librespot_has_track {
+                            inner.state.shuffle = shuffle;
+                        }
+                    });
+                }
                 PlayerEvent::Unavailable { .. } => {
                     self.update(|s| s.error = Some("Esa canción no está disponible".into()));
                 }
@@ -655,12 +826,28 @@ impl SpotifyService {
     }
 
     /// `toggle`, `play`, `pause`, `next`, `prev`, `shuffle_on`, `shuffle_off`, `here`.
-    pub async fn control(self: &Arc<Self>, action: &str) -> Result<(), String> {
-        if self.state().web_mode {
+    pub async fn control(
+        self: &Arc<Self>,
+        action: &str,
+        target_smtc: Option<bool>,
+    ) -> Result<(), String> {
+        let st = self.state();
+        if should_route_to_smtc(&st, Some(action), target_smtc) {
+            let smtc = self
+                .smtc
+                .get()
+                .ok_or_else(|| "Windows media sync is unavailable".to_string())?;
+            return smtc.control(action).await;
+        }
+        if st.web_mode {
             return self.web_control(action).await;
         }
         let (spirc, _) = self.spirc().await?;
-        let nothing_loaded = self.state().track.is_none();
+        let nothing_loaded = !self
+            .inner
+            .lock()
+            .map(|inner| inner.librespot_has_track)
+            .unwrap_or(false);
         let result = match action {
             // With nothing loaded here, take over what plays on the phone/PC ("listen here").
             "here" => spirc.transfer(None),
@@ -687,8 +874,20 @@ impl SpotifyService {
         spirc.set_volume(v).map_err(|e| e.to_string())
     }
 
-    pub async fn seek(self: &Arc<Self>, position_ms: u32) -> Result<(), String> {
-        if self.state().web_mode {
+    pub async fn seek(
+        self: &Arc<Self>,
+        position_ms: u32,
+        target_smtc: Option<bool>,
+    ) -> Result<(), String> {
+        let st = self.state();
+        if should_route_to_smtc(&st, None, target_smtc) {
+            let smtc = self
+                .smtc
+                .get()
+                .ok_or_else(|| "Windows media sync is unavailable".to_string())?;
+            return smtc.seek(position_ms).await;
+        }
+        if st.web_mode {
             return self.web_seek(position_ms).await;
         }
         let (spirc, _) = self.spirc().await?;
@@ -843,5 +1042,114 @@ impl SpotifyService {
                 code => return Err(format!("Spotify respondió HTTP {code}")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_smtc_snap(title: &str, playing: bool) -> smtc::SmtcSnapshot {
+        smtc::SmtcSnapshot {
+            track: NowPlaying {
+                uri: smtc::build_smtc_uri("Daft Punk", title),
+                name: title.to_string(),
+                artists: "Daft Punk".to_string(),
+                album: "Discovery".to_string(),
+                image: None,
+                duration_ms: 210_000,
+            },
+            playing,
+            position_ms: 42_000,
+            position_at: 1_700_000_000_000,
+            shuffle: true,
+            source_label: "Spotify Desktop".to_string(),
+        }
+    }
+
+    #[test]
+    fn smtc_updates_state_without_oauth_login_and_clears_when_closed() {
+        let svc = SpotifyService::new();
+        svc.update(|s| {
+            s.logged_in = false;
+            s.web_mode = false;
+            s.connected = false;
+            s.source = "none".to_string();
+        });
+
+        svc.on_smtc_update(Some(test_smtc_snap("Harder, Better, Faster, Stronger", true)));
+        let st = svc.state();
+        assert_eq!(st.source, "smtc");
+        assert_eq!(st.source_name.as_deref(), Some("Spotify Desktop"));
+        assert!(st.desktop_detected);
+        assert!(st.playing);
+        assert!(st.shuffle);
+        assert_eq!(
+            st.track.as_ref().map(|t| t.name.as_str()),
+            Some("Harder, Better, Faster, Stronger")
+        );
+
+        svc.on_smtc_update(None);
+        let cleared = svc.state();
+        assert_eq!(cleared.source, "none");
+        assert!(!cleared.desktop_detected);
+        assert!(!cleared.playing);
+        assert!(cleared.track.is_none());
+    }
+
+    #[test]
+    fn smtc_does_not_clobber_active_librespot_track_and_reclaims_after_stopped() {
+        let svc = SpotifyService::new();
+        svc.update_inner(|inner| {
+            inner.librespot_has_track = true;
+            let s = &mut inner.state;
+            s.logged_in = true;
+            s.web_mode = false;
+            s.connected = true;
+            s.source = "librespot".to_string();
+            s.playing = true;
+            s.track = Some(NowPlaying {
+                uri: "spotify:track:123".to_string(),
+                name: "In Velox".to_string(),
+                artists: "Artist".to_string(),
+                album: "Album".to_string(),
+                image: None,
+                duration_ms: 180_000,
+            });
+        });
+
+        svc.on_smtc_update(Some(test_smtc_snap("Other Song", true)));
+        let st = svc.state();
+        assert!(st.desktop_detected);
+        assert_eq!(st.source, "librespot");
+        assert_eq!(st.track.as_ref().map(|t| t.name.as_str()), Some("In Velox"));
+
+        // When playback stops in librespot, SMTC seamlessly takes over again.
+        svc.handle_librespot_stopped();
+        let after_stop = svc.state();
+        assert_eq!(after_stop.source, "smtc");
+        assert_eq!(
+            after_stop.track.as_ref().map(|t| t.name.as_str()),
+            Some("Other Song")
+        );
+    }
+
+    #[test]
+    fn web_mode_control_routing_never_hijacks_active_web_playback_to_smtc() {
+        let web_with_smtc_bg = SpotifyState {
+            logged_in: true,
+            web_mode: true,
+            source: "smtc".to_string(),
+            desktop_detected: true,
+            ..Default::default()
+        };
+        // Explicit web target or implicit web_mode stays on web API
+        assert!(!should_route_to_smtc(&web_with_smtc_bg, Some("shuffle_on"), Some(false)));
+        assert!(!should_route_to_smtc(&web_with_smtc_bg, Some("shuffle_on"), None));
+        // Transfer "here" never routes to SMTC
+        assert!(!should_route_to_smtc(&web_with_smtc_bg, Some("here"), Some(true)));
+        // Explicit SMTC target (when frontend shows SMTC fallback) routes to SMTC
+        assert!(should_route_to_smtc(&web_with_smtc_bg, Some("toggle"), Some(true)));
+        assert!(should_route_to_smtc(&web_with_smtc_bg, None, Some(true)));
     }
 }

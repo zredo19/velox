@@ -64,6 +64,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Data_Xml_Dom",
     "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
     "UI_Notifications",
 ] }
 windows-registry = "0.6"

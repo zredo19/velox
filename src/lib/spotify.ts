@@ -14,6 +14,8 @@ export interface SpotifyNowPlaying {
   durationMs: number;
 }
 
+export type SpotifySource = "none" | "smtc" | "librespot" | "web";
+
 export interface SpotifyState {
   loggedIn: boolean;
   connected: boolean;
@@ -31,6 +33,12 @@ export interface SpotifyState {
   error: string | null;
   /** App mode: the user's own Spotify app is connected; audio plays through the Web Playback SDK. */
   webMode: boolean;
+  /** Active playback source driving track & transport controls. */
+  source: SpotifySource;
+  /** Friendly label when synced via Windows SMTC (e.g. "Spotify Desktop"). */
+  sourceName: string | null;
+  /** True when Windows SMTC currently detects a Spotify session. */
+  desktopDetected: boolean;
 }
 
 export interface SpotifyTrack {
@@ -96,6 +104,9 @@ export const EMPTY_SPOTIFY_STATE: SpotifyState = {
   volume: 0.5,
   error: null,
   webMode: false,
+  source: "none",
+  sourceName: null,
+  desktopDetected: false,
 };
 
 export const spotifyAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -113,9 +124,16 @@ export const spotifyApi = {
   logout: () => call<void>("spotify_logout"),
   play: (contextUri: string | null, trackUri: string | null, shuffle = false) =>
     call<void>("spotify_play", { contextUri, trackUri, shuffle }),
-  control: (action: SpotifyAction) => call<void>("spotify_control", { action }),
+  control: (action: SpotifyAction, targetSmtc?: boolean) =>
+    call<void>("spotify_control", targetSmtc === undefined ? { action } : { action, targetSmtc }),
   setVolume: (volume: number) => call<void>("spotify_set_volume", { volume }),
-  seek: (positionMs: number) => call<void>("spotify_seek", { positionMs: Math.round(positionMs) }),
+  seek: (positionMs: number, targetSmtc?: boolean) =>
+    call<void>(
+      "spotify_seek",
+      targetSmtc === undefined
+        ? { positionMs: Math.round(positionMs) }
+        : { positionMs: Math.round(positionMs), targetSmtc },
+    ),
   playlists: (offset = 0) => call<SpotifyPage<SpotifyCollection>>("spotify_playlists", { offset }),
   tracks: (kind: SpotifyListKind, id: string | null, offset = 0) =>
     call<SpotifyPage<SpotifyTrack>>("spotify_tracks", { kind, id, offset }),
@@ -125,6 +143,7 @@ export const spotifyApi = {
   webToken: () => call<string>("spotify_web_token"),
   webDevice: (deviceId: string | null) => call<void>("spotify_web_device", { deviceId }),
   openDashboard: () => call<void>("spotify_open_dashboard"),
+  openApp: () => call<void>("spotify_open_app"),
   lyrics: (artist: string, track: string, album: string, durationMs: number) =>
     call<SpotifyLyrics>("spotify_lyrics", {
       artist,

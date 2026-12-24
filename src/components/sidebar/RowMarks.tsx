@@ -11,7 +11,7 @@ export const ProfileMark = memo(function ProfileMark({ profile }: { profile: str
     <span
       title={label}
       aria-label={label}
-      className="shrink-0 inline-flex h-4 w-4 items-center justify-center rounded-[4px] text-[9.5px] font-semibold leading-none"
+      className="shrink-0 inline-flex h-4 w-4 items-center justify-center rounded-[5px] text-[9.5px] font-semibold leading-none ring-1 ring-inset ring-current/15"
       style={{
         color: work ? "var(--velox-profile-work)" : "var(--velox-profile-other)",
         backgroundColor: work ? "var(--velox-profile-work-bg)" : "var(--velox-profile-other-bg)",

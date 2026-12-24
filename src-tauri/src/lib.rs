@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod domain;
+pub mod hud;
 pub mod mcp;
 pub mod mobile; // Lane L
 pub mod pty;
@@ -125,6 +126,7 @@ pub fn run() {
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::notify::notify_attention,
+            commands::hud::get_hud_metrics,
             commands::sessions::list_sessions,
             commands::sessions::create_session,
             commands::sessions::wake_session,
@@ -231,6 +233,7 @@ pub fn run() {
             commands::spotify::spotify_web_token,
             commands::spotify::spotify_web_device,
             commands::spotify::spotify_open_dashboard,
+            commands::spotify::spotify_open_app,
             commands::spotify::spotify_lyrics,
             commands::spotify::spotify_cover_data_url,
             // == Lane V3 ==
@@ -280,6 +283,7 @@ pub fn run() {
                 );
             }
             setup_state.spotify.set_app_handle(handle.clone());
+            setup_state.spotify.start_smtc();
 
             let bootstrap_port = if mcp_enabled { mcp_port } else { 0 };
             let sessions_for_hooks = Arc::clone(&setup_state.sessions);
