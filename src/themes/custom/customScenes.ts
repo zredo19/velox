@@ -68,8 +68,6 @@ export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 109,
     haloColor: light ? "rgba(84, 128, 232, 0.28)" : "rgba(122, 162, 247, 0.36)",
-    cloudLow: light ? "rgba(96, 140, 232, 0.085)" : "rgba(122, 162, 247, 0.09)",
-    cloudHigh: light ? "rgba(138, 118, 228, 0.13)" : "rgba(187, 154, 247, 0.16)",
     glow: light ? "rgba(92, 118, 232, 0.18)" : "rgba(122, 162, 247, 0.09)",
     ...(light
       ? {
@@ -140,8 +138,6 @@ export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 131,
     haloColor: light ? "rgba(168, 118, 242, 0.28)" : "rgba(203, 166, 247, 0.34)",
-    cloudLow: light ? "rgba(168, 128, 238, 0.085)" : "rgba(203, 166, 247, 0.09)",
-    cloudHigh: light ? "rgba(224, 120, 184, 0.13)" : "rgba(245, 194, 231, 0.15)",
     glow: light ? "rgba(168, 118, 242, 0.19)" : "rgba(203, 166, 247, 0.08)",
     ...(light
       ? {
@@ -210,8 +206,6 @@ export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 157,
     haloColor: light ? "rgba(232, 88, 162, 0.28)" : "rgba(255, 46, 151, 0.38)",
-    cloudLow: light ? "rgba(176, 118, 236, 0.085)" : "rgba(189, 147, 249, 0.10)",
-    cloudHigh: light ? "rgba(232, 98, 168, 0.13)" : "rgba(255, 46, 151, 0.16)",
     glow: light ? "rgba(232, 82, 158, 0.18)" : "rgba(255, 46, 151, 0.10)",
     ...(light
       ? {
@@ -282,8 +276,6 @@ export function createNordScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 181,
     haloColor: light ? "rgba(74, 148, 192, 0.28)" : "rgba(136, 192, 208, 0.34)",
-    cloudLow: light ? "rgba(92, 152, 192, 0.085)" : "rgba(129, 161, 193, 0.10)",
-    cloudHigh: light ? "rgba(76, 130, 174, 0.13)" : "rgba(216, 222, 233, 0.16)",
     glow: light ? "rgba(68, 154, 198, 0.18)" : "rgba(136, 192, 208, 0.08)",
     ...(light
       ? {
@@ -376,8 +368,6 @@ export function createDraculaScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 211,
     haloColor: light ? "rgba(146, 108, 240, 0.28)" : "rgba(189, 147, 249, 0.36)",
-    cloudLow: light ? "rgba(154, 122, 236, 0.085)" : "rgba(189, 147, 249, 0.09)",
-    cloudHigh: light ? "rgba(226, 114, 186, 0.13)" : "rgba(255, 121, 198, 0.14)",
     glow: light ? "rgba(138, 100, 238, 0.19)" : "rgba(189, 147, 249, 0.08)",
     ...(light
       ? {
@@ -450,8 +440,6 @@ export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 239,
     haloColor: light ? "rgba(218, 146, 26, 0.28)" : "rgba(250, 189, 47, 0.34)",
-    cloudLow: light ? "rgba(206, 152, 46, 0.08)" : "rgba(213, 196, 161, 0.08)",
-    cloudHigh: light ? "rgba(218, 122, 34, 0.13)" : "rgba(250, 189, 47, 0.14)",
     glow: light ? "rgba(222, 152, 32, 0.18)" : "rgba(254, 128, 25, 0.08)",
     ...(light
       ? {
@@ -521,8 +509,6 @@ export function createMatrixScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 277,
     haloColor: light ? "rgba(32, 178, 108, 0.28)" : "rgba(0, 255, 127, 0.32)",
-    cloudLow: light ? "rgba(44, 174, 112, 0.08)" : "rgba(0, 230, 118, 0.08)",
-    cloudHigh: light ? "rgba(24, 152, 92, 0.13)" : "rgba(57, 255, 20, 0.14)",
     glow: light ? "rgba(28, 174, 104, 0.18)" : "rgba(0, 255, 127, 0.08)",
     ...(light
       ? {
@@ -594,8 +580,6 @@ export function createObsidianScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 311,
     haloColor: light ? "rgba(164, 114, 34, 0.24)" : "rgba(226, 179, 102, 0.30)",
-    cloudLow: light ? "rgba(156, 112, 42, 0.075)" : "rgba(226, 179, 102, 0.065)",
-    cloudHigh: light ? "rgba(184, 136, 56, 0.11)" : "rgba(243, 212, 152, 0.10)",
     glow: light ? "rgba(176, 128, 48, 0.16)" : "rgba(226, 179, 102, 0.08)",
     ...(light
       ? {

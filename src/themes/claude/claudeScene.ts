@@ -152,8 +152,6 @@ export function createClaudeScene(mode: ColorMode = "dark"): Scene {
     return createSpriteScene({
       seed: 37,
       haloColor: "rgba(218, 114, 72, 0.28)",
-      cloudLow: "rgba(212, 132, 96, 0.08)",
-      cloudHigh: "rgba(202, 108, 72, 0.13)",
       glow: "rgba(222, 126, 86, 0.19)",
       secondaryGlow: "rgba(236, 178, 140, 0.16)",
       daylight: true,
@@ -172,8 +170,6 @@ export function createClaudeScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 37,
     haloColor: "rgba(217, 119, 87, 0.38)",
-    cloudLow: "rgba(184, 168, 158, 0.10)",
-    cloudHigh: "rgba(184, 168, 158, 0.17)",
     glow: "rgba(217, 119, 87, 0.07)",
     nebula: ["#D97757", "#A0527A"],
     ambientColors: ["#D97757"],

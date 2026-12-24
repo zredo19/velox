@@ -154,8 +154,6 @@ export function createAgyScene(mode: ColorMode = "dark"): Scene {
     return createSpriteScene({
       seed: 53,
       haloColor: "rgba(78, 138, 240, 0.28)",
-      cloudLow: "rgba(96, 152, 236, 0.085)",
-      cloudHigh: "rgba(118, 132, 232, 0.13)",
       glow: "rgba(72, 136, 240, 0.18)",
       secondaryGlow: "rgba(156, 138, 236, 0.15)",
       daylight: true,
@@ -173,8 +171,6 @@ export function createAgyScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 53,
     haloColor: "rgba(66, 133, 244, 0.38)",
-    cloudLow: "rgba(148, 163, 200, 0.10)",
-    cloudHigh: "rgba(148, 163, 200, 0.17)",
     glow: "rgba(66, 133, 244, 0.09)",
     ambientColors: ["#4285F4", "#8F64B4", "#43AEAB", "#4285F4", "#F6912E"],
     ambientGlyphs: ["{", "<", "^", "+", "%", ".", ":", "}"],

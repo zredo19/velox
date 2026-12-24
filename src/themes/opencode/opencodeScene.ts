@@ -131,8 +131,6 @@ export function createOpencodeScene(mode: ColorMode = "dark"): Scene {
     return createSpriteScene({
       seed: 97,
       haloColor: "rgba(128, 122, 114, 0.24)",
-      cloudLow: "rgba(148, 142, 134, 0.08)",
-      cloudHigh: "rgba(120, 114, 108, 0.13)",
       glow: "rgba(154, 148, 138, 0.16)",
       secondaryGlow: "rgba(176, 170, 162, 0.14)",
       daylight: true,
@@ -151,8 +149,6 @@ export function createOpencodeScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 97,
     haloColor: "rgba(232, 228, 223, 0.24)",
-    cloudLow: "rgba(180, 174, 168, 0.08)",
-    cloudHigh: "rgba(220, 214, 208, 0.14)",
     glow: "rgba(244, 240, 236, 0.06)",
     nebula: ["#8E93AD", "#B09A88"],
     ambientColors: ["#EDEAE6", "#A8A29E", "#78716C"],

@@ -33,6 +33,7 @@ function fakeContext(draws: Draw[] = []): any {
         const [x, y, width] = args.length === 9 ? args.slice(5) : args.slice(1);
         draws.push({ x, y, width, alpha: ctx.globalAlpha });
       },
+      createImageData: (width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) }),
       createRadialGradient() {
         made.gradients++;
         return { addColorStop: (_: number, color: string) => made.stops.push(color) };
@@ -146,8 +147,6 @@ describe("shared scene", () => {
     const scene = createSpriteScene({
       seed: 3,
       haloColor: "rgba(0, 0, 0, 0.1)",
-      cloudLow: "rgba(1, 2, 3, 0.1)",
-      cloudHigh: "rgba(4, 5, 6, 0.1)",
       glow: "rgba(0, 0, 0, 0.1)",
       daylight: true,
       ambientColors: ["#3B82F6"],
@@ -158,8 +157,8 @@ describe("shared scene", () => {
       mascot: makePixelMascot({ bodyMap: ["X"], feet: ["X", "X"], colors: {}, blinkBg: "#000000" }),
     });
     scene.resize(WIDTH, HEIGHT, 1, LEFT);
-    // Halo, glyph atlas, mascot, mote atlas and glow: nothing the size of a cloud.
-    assert.ok(made.canvases <= 6, `unexpected sprites: ${made.canvases}`);
+    // Halo, glyph atlas, mascot, mote atlas, glow, nebula and star atlas: no cloud sprites.
+    assert.ok(made.canvases <= 8, `unexpected sprites: ${made.canvases}`);
     const draws: Draw[] = [];
     scene.layers[1].draw(fakeContext(draws), 12, true);
     assert.ok(motes(draws).length >= 30, `drift missing: ${draws.length} draws`);

@@ -105,8 +105,6 @@ export function createCodexScene(mode: ColorMode = "dark"): Scene {
     return createSpriteScene({
       seed: 71,
       haloColor: "rgba(42, 186, 130, 0.28)",
-      cloudLow: "rgba(56, 178, 128, 0.08)",
-      cloudHigh: "rgba(26, 158, 108, 0.13)",
       glow: "rgba(32, 178, 122, 0.18)",
       secondaryGlow: "rgba(104, 212, 168, 0.16)",
       daylight: true,
@@ -124,8 +122,6 @@ export function createCodexScene(mode: ColorMode = "dark"): Scene {
   return createSpriteScene({
     seed: 71,
     haloColor: "rgba(25, 195, 125, 0.36)",
-    cloudLow: "rgba(116, 198, 166, 0.09)",
-    cloudHigh: "rgba(116, 198, 166, 0.16)",
     glow: "rgba(16, 163, 127, 0.09)",
     ambientColors: ["#19C37D", "#5CF0B8", "#34D399"],
     ambientGlyphs: ["{", "}", "<", ">", "/", "+", ":", ";"],

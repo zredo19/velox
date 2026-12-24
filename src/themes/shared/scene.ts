@@ -66,9 +66,6 @@ export interface Mascot {
 export interface SceneStyle {
   seed: number;
   haloColor: string;
-  /** Unused since the dotted clouds were removed; still set by some themes. */
-  cloudLow?: string;
-  cloudHigh?: string;
   /** Soft wash around the emblem, painted once as the CSS backdrop. */
   glow: string;
   /** Optional opposing soft celestial wash for multi-stop daylight backdrops. */
