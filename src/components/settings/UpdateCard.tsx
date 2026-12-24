@@ -13,10 +13,11 @@ import { getErrorMessage } from "../../lib/errors";
 import {
   checkForUpdate,
   computeProgressPercent,
-  downloadAndInstallUpdate,
+  downloadUpdate,
   formatBytes,
   getActiveUpdateMockMode,
   getUpdaterStatus,
+  onUpdateReady,
   restartForUpdate,
   summarizeReleaseNotes,
   type UpdaterUiState,
@@ -70,7 +71,9 @@ export function UpdateCard({
           setState({ kind: "unconfigured" });
           return;
         }
-        if (mock === "available") {
+        if (info.readyVersion) {
+          setState({ kind: "ready", version: info.readyVersion });
+        } else if (mock === "available") {
           setState({
             kind: "available",
             version: "0.2.0",
@@ -95,8 +98,6 @@ export function UpdateCard({
             downloaded: Math.round(7.8 * 1024 * 1024),
             total: Math.round(18.4 * 1024 * 1024),
           });
-        } else if (mock === "ready") {
-          setState({ kind: "ready", version: "0.2.0" });
         }
       })
       .catch(() => {
@@ -107,6 +108,9 @@ export function UpdateCard({
       mountedRef.current = false;
     };
   }, [onConfigDirResolved, onVersionResolved]);
+
+  // The background download can finish while this card is open.
+  useEffect(() => onUpdateReady((version) => setState({ kind: "ready", version })), []);
 
   const handleCheck = useCallback(async () => {
     setState({ kind: "checking" });
@@ -142,7 +146,7 @@ export function UpdateCard({
     async (version: string) => {
       setState({ kind: "downloading", version, downloaded: 0, total: null });
       try {
-        const res = await downloadAndInstallUpdate((ev) => {
+        const res = await downloadUpdate((ev) => {
           if (!mountedRef.current) return;
           if (ev.phase === "downloading") {
             setState({
@@ -154,7 +158,7 @@ export function UpdateCard({
           }
         });
         if (!mountedRef.current) return;
-        if (res.installed) {
+        if (res.ready) {
           setState({ kind: "ready", version: res.version });
         } else {
           setState({ kind: "upToDate", checkedAt: new Date().toISOString() });

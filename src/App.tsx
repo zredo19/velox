@@ -52,6 +52,7 @@ import {
 } from "./hooks/useFlow";
 import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
+import { onUpdateReady, restartForUpdate } from "./lib/updater";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
@@ -296,6 +297,17 @@ export function App() {
   const closeLeaderPicker = useCallback(() => setLeaderPicker(null), []);
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
+
+  useEffect(
+    () =>
+      onUpdateReady((version) =>
+        showToast(t("app.toast.updateReady", { version }), 15_000, {
+          label: t("updater.action.restart"),
+          run: () => void restartForUpdate(),
+        }),
+      ),
+    [showToast, t],
+  );
 
   const activityRef = useRef<Record<string, AgentActivity | null>>({});
   const sessionsLatestRef = useRef(sessions);

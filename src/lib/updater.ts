@@ -14,6 +14,7 @@ import {
 export * from "./updaterModel";
 
 const EVT_UPDATER_PROGRESS = "updater-progress";
+const EVT_UPDATER_READY = "updater-ready";
 const DEFAULT_ENDPOINT =
   "https://github.com/zredo19/velox/releases/latest/download/latest.json";
 const FALLBACK_VERSION = "0.1.0";
@@ -43,6 +44,7 @@ export async function getUpdaterStatus(): Promise<UpdaterStatusInfo> {
     currentVersion: FALLBACK_VERSION,
     endpoint: DEFAULT_ENDPOINT,
     configDir: "C:\\Users\\dev\\AppData\\Roaming\\velox",
+    readyVersion: mock === "ready" ? "0.2.0" : null,
   };
 }
 
@@ -86,16 +88,25 @@ export async function checkForUpdate(): Promise<UpdateCheckResponse> {
   };
 }
 
-export async function downloadAndInstallUpdate(
+/** Calls `onReady` when an update finished downloading. It installs when Velox closes. */
+export function onUpdateReady(onReady: (version: string) => void): () => void {
+  if (!isTauriRuntime()) return () => {};
+  const unlisten = listen<string>(EVT_UPDATER_READY, (event) => onReady(event.payload));
+  return () => {
+    void unlisten.then((stop) => stop());
+  };
+}
+
+export async function downloadUpdate(
   onProgress: (ev: UpdateProgressPayload) => void,
-): Promise<{ version: string; installed: boolean }> {
+): Promise<{ version: string; ready: boolean }> {
   if (isTauriRuntime()) {
     let unlisten: UnlistenFn | undefined;
     try {
       unlisten = await listen<UpdateProgressPayload>(EVT_UPDATER_PROGRESS, (event) => {
         onProgress(event.payload);
       });
-      return await invoke<{ version: string; installed: boolean }>("download_and_install_update");
+      return await invoke<{ version: string; ready: boolean }>("download_update");
     } finally {
       unlisten?.();
     }
@@ -113,7 +124,7 @@ export async function downloadAndInstallUpdate(
     });
   }
   onProgress({ phase: "finished", downloaded: totalBytes, total: totalBytes });
-  return { version: "0.2.0", installed: true };
+  return { version: "0.2.0", ready: true };
 }
 
 export async function restartForUpdate(): Promise<void> {

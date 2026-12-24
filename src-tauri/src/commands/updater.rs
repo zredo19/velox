@@ -3,13 +3,37 @@
 use crate::domain::config::velox_config_dir;
 use crate::domain::error::{VeloxError, VeloxResult};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/zredo19/velox/releases/latest/download/latest.json";
 pub const EVT_UPDATER_PROGRESS: &str = "updater-progress";
+pub const EVT_UPDATER_READY: &str = "updater-ready";
+
+/// Let startup and session restore settle before the first background check.
+const AUTO_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(20);
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// A verified package waiting to be installed. On Windows installing ends the process (and with
+/// it every session), so it only happens when Velox is already exiting.
+struct StagedUpdate {
+    update: Update,
+    bytes: Vec<u8>,
+}
+
+static STAGED: Mutex<Option<StagedUpdate>> = Mutex::new(None);
+static RESTART_AFTER_INSTALL: AtomicBool = AtomicBool::new(false);
+/// Serializes the background download with the one started from Settings.
+static DOWNLOAD_LOCK: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+
+fn staged_version() -> Option<String> {
+    let staged = STAGED.lock().unwrap_or_else(|e| e.into_inner());
+    staged.as_ref().map(|s| s.update.version.clone())
+}
 
 /// Minimum delta in bytes between consecutive progress IPC events (64 KiB).
 const PROGRESS_EMIT_STEP_BYTES: u64 = 64 * 1024;
@@ -21,6 +45,8 @@ pub struct UpdaterStatus {
     pub current_version: String,
     pub endpoint: String,
     pub config_dir: String,
+    /// Version already downloaded and waiting for Velox to close, if any.
+    pub ready_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,9 +72,10 @@ pub struct UpdaterProgressEvent {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InstallUpdateResult {
+pub struct DownloadUpdateResult {
     pub version: String,
-    pub installed: bool,
+    /// False when there was nothing newer to download.
+    pub ready: bool,
 }
 
 /// Checks whether a minisign public key string looks populated and usable (not blank or placeholder).
@@ -129,6 +156,7 @@ pub fn get_updater_status(app: AppHandle) -> UpdaterStatus {
         current_version: app.package_info().version.to_string(),
         endpoint,
         config_dir: velox_config_dir().to_string_lossy().into_owned(),
+        ready_version: staged_version(),
     }
 }
 
@@ -180,16 +208,16 @@ pub async fn check_for_update(app: AppHandle) -> VeloxResult<UpdateCheckResult> 
     }
 }
 
-#[tauri::command]
-pub async fn download_and_install_update(app: AppHandle) -> VeloxResult<InstallUpdateResult> {
-    let (pubkey, _) = resolved_updater_settings(&app);
-    if !has_valid_pubkey(pubkey.as_deref()) {
+/// Downloads and verifies the newest release, leaving it staged for [`install_staged_on_exit`].
+async fn stage_latest_update(app: &AppHandle) -> VeloxResult<DownloadUpdateResult> {
+    let (pubkey, _) = resolved_updater_settings(app);
+    let Some(pubkey) = pubkey.filter(|k| has_valid_pubkey(Some(k))) else {
         return Err(VeloxError::Config(
             "Automatic updates are not configured in this local build".to_string(),
         ));
-    }
+    };
 
-    let pubkey = pubkey.expect("validated above");
+    let _guard = DOWNLOAD_LOCK.lock().await;
     let updater = app
         .updater_builder()
         .pubkey(pubkey)
@@ -201,20 +229,27 @@ pub async fn download_and_install_update(app: AppHandle) -> VeloxResult<InstallU
         .await
         .map_err(|e| VeloxError::Config(format!("Update check failed: {e}")))?
     else {
-        return Ok(InstallUpdateResult {
+        return Ok(DownloadUpdateResult {
             version: app.package_info().version.to_string(),
-            installed: false,
+            ready: false,
         });
     };
 
-    let target_version = update.version.clone();
+    let version = update.version.clone();
+    if staged_version().as_deref() == Some(version.as_str()) {
+        return Ok(DownloadUpdateResult {
+            version,
+            ready: true,
+        });
+    }
+
     let downloaded_acc = AtomicU64::new(0);
     let last_emitted = AtomicU64::new(0);
     let progress_app = app.clone();
     let finish_app = app.clone();
 
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk_len, content_len| {
                 let prev = downloaded_acc.fetch_add(chunk_len as u64, Ordering::Relaxed);
                 let total_now = prev.saturating_add(chunk_len as u64);
@@ -245,17 +280,56 @@ pub async fn download_and_install_update(app: AppHandle) -> VeloxResult<InstallU
         .await
         .map_err(|e| VeloxError::Config(format!("Update download failed: {e}")))?;
 
-    Ok(InstallUpdateResult {
-        version: target_version,
-        installed: true,
+    *STAGED.lock().unwrap_or_else(|e| e.into_inner()) = Some(StagedUpdate { update, bytes });
+    let _ = app.emit(EVT_UPDATER_READY, version.clone());
+    Ok(DownloadUpdateResult {
+        version,
+        ready: true,
     })
 }
 
 #[tauri::command]
-pub fn restart_for_update(app: AppHandle) {
-    app.restart();
+pub async fn download_update(app: AppHandle) -> VeloxResult<DownloadUpdateResult> {
+    stage_latest_update(&app).await
 }
 
+/// Keeps Velox current without user action: checks shortly after launch and then periodically.
+pub fn spawn_auto_update(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(AUTO_CHECK_INITIAL_DELAY).await;
+        loop {
+            // Being offline or GitHub failing is routine: just try again next time.
+            if let Err(err) = stage_latest_update(&app).await {
+                tracing::warn!(error = %err, "background update check failed");
+            }
+            tokio::time::sleep(AUTO_CHECK_INTERVAL).await;
+        }
+    });
+}
+
+/// Closes Velox through the normal shutdown path, installs the staged update and reopens it.
+#[tauri::command]
+pub fn restart_for_update(app: AppHandle) {
+    if staged_version().is_some() {
+        RESTART_AFTER_INSTALL.store(true, Ordering::SeqCst);
+        app.exit(0);
+    } else {
+        app.restart();
+    }
+}
+
+/// Runs the staged installer, if any. Call last during exit, once sessions are saved and shut
+/// down: on success it never returns on Windows.
+pub fn install_staged_on_exit() {
+    let staged = STAGED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(StagedUpdate { update, bytes }) = staged else {
+        return;
+    };
+    let restart = RESTART_AFTER_INSTALL.load(Ordering::SeqCst);
+    if let Err(err) = update.restart_after_install(restart).install(bytes) {
+        tracing::error!(error = %err, "failed to install staged update");
+    }
+}
 /// Opens Velox's real configuration folder in the OS file manager without invoking a shell.
 #[tauri::command]
 pub fn open_config_dir() -> VeloxResult<String> {

@@ -54,6 +54,14 @@ fn agy_history_path() -> Option<PathBuf> {
     )
 }
 
+/// `history.jsonl` of an isolated AGY account (`~/.gemini/antigravity-cli-<profile>`), if
+/// `profile` is one; other tabs use the default account's file.
+fn agy_isolated_history_path(profile: Option<&str>) -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    crate::domain::agent::agy_isolated_profile_dir(&home, profile?)
+        .map(|dir| dir.join("history.jsonl"))
+}
+
 /// Latest agent action as one short line (max 80 chars), e.g. `Edit src/team/hub.rs`,
 /// `Bash: cargo test`, `winhands: run`, or the first line of the latest assistant text.
 /// `None` when unknown. Must be cheap: reads only the tail of the transcript file.
@@ -69,7 +77,7 @@ pub fn last_action_summary(
             summarize_claude_transcript(&path)
         }
         AgentKind::Agy => {
-            let path = agy_history_path()?;
+            let path = agy_isolated_history_path(profile).or_else(agy_history_path)?;
             summarize_agy_history(&path, session_id)
         }
         AgentKind::Codex | AgentKind::OpenCode | AgentKind::Shell => None,
@@ -86,8 +94,12 @@ fn refresh_summary_batch_with_agy_path(
     items: Vec<SummaryBatchItem>,
     agy_path_opt: Option<PathBuf>,
 ) -> Vec<SummaryBatchResult> {
-    let mut agy_meta_loaded: Option<(Option<PathBuf>, Option<TranscriptFileMeta>)> = None;
-    let mut agy_tail_loaded: Option<Option<String>> = None;
+    // Per AGY history file (default account + isolated accounts): its metadata and, once
+    // needed, its tail, so each file is read at most once for the whole batch.
+    let mut agy_files: std::collections::HashMap<
+        PathBuf,
+        (Option<TranscriptFileMeta>, Option<Option<String>>),
+    > = std::collections::HashMap::new();
 
     items
         .into_iter()
@@ -152,12 +164,9 @@ fn refresh_summary_batch_with_agy_path(
                     }
                 }
                 AgentKind::Agy => {
-                    let (agy_path, agy_meta) = agy_meta_loaded.get_or_insert_with(|| {
-                        let meta = agy_path_opt.as_deref().and_then(file_meta);
-                        (agy_path_opt.clone(), meta)
-                    });
-
-                    let Some(path) = agy_path.as_ref() else {
+                    let agy_path = agy_isolated_history_path(item.profile.as_deref())
+                        .or_else(|| agy_path_opt.clone());
+                    let Some(path) = agy_path else {
                         return SummaryBatchResult {
                             id: item.id,
                             agent_session_id: item.agent_session_id,
@@ -166,6 +175,9 @@ fn refresh_summary_batch_with_agy_path(
                             summary: None,
                         };
                     };
+                    let (agy_meta, agy_tail) = agy_files
+                        .entry(path.clone())
+                        .or_insert_with(|| (file_meta(&path), None));
 
                     if agy_meta.is_some() && &item.cached_meta == agy_meta {
                         return SummaryBatchResult {
@@ -177,8 +189,8 @@ fn refresh_summary_batch_with_agy_path(
                         };
                     }
 
-                    let tail = agy_tail_loaded
-                        .get_or_insert_with(|| read_tail_utf8(path, TAIL_BYTES))
+                    let tail = agy_tail
+                        .get_or_insert_with(|| read_tail_utf8(&path, TAIL_BYTES))
                         .as_deref();
                     let summary = tail.and_then(|t| summarize_agy_history_from_tail(t, &session_id));
 

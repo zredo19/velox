@@ -20,6 +20,8 @@ export interface UpdaterStatusInfo {
   currentVersion: string;
   endpoint: string;
   configDir: string;
+  /** Version already downloaded and waiting for Velox to close. */
+  readyVersion: string | null;
 }
 
 export interface UpdateCheckResponse {

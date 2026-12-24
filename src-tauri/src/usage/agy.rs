@@ -2,7 +2,8 @@
 //! (per model group: a 5-hour and a weekly bucket with `remaining_fraction`).
 //!
 //! AGY profiles share one OS credential that Velox swaps before each launch: with several
-//! profiles each one is measured in turn under the same lock tabs use to swap it.
+//! profiles each one is measured in turn under the same lock tabs use to swap it. Isolated
+//! accounts (`~/.gemini/antigravity-cli-<name>`) keep their own sign-in and are measured directly.
 
 use super::{UsageAccount, UsageStatus, UsageWindow, WindowScope};
 use crate::domain::agent::{find_executable, AgentKind};
@@ -98,9 +99,14 @@ fn windows_from_output(stdout: &str) -> Result<Vec<UsageWindow>, String> {
 }
 
 /// Run `agy usage --json` and wait for it (blocking), killing it after [`COMMAND_TIMEOUT`].
-fn run_usage_blocking(exe: &Path) -> Result<Vec<UsageWindow>, String> {
+/// With `isolated`, measures that isolated account (its own app data dir and sign-in file).
+fn run_usage_blocking(exe: &Path, isolated: Option<&str>) -> Result<Vec<UsageWindow>, String> {
     use std::io::Read;
     let mut cmd = std::process::Command::new(exe);
+    if let Some(profile) = isolated {
+        cmd.arg(crate::domain::agent::agy_isolated_app_data_arg(profile))
+            .envs(crate::domain::agent::agy_isolated_env(profile));
+    }
     cmd.args(["usage", "--json"])
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stdin(std::process::Stdio::null())
@@ -192,7 +198,7 @@ fn collect_profiles(root: &Path, exe: &Path, profiles: &[String]) -> Vec<UsageAc
         let result = match crate::domain::agent::lease_agy_profile(profile) {
             Some(_lease) => {
                 last = Some(profile.clone());
-                run_usage_blocking(exe)
+                run_usage_blocking(exe, None)
             }
             None => Err("No se pudo activar este perfil de agy".to_string()),
         };
@@ -220,15 +226,34 @@ pub(super) async fn collect(home: &Path) -> Vec<UsageAccount> {
     };
 
     let profiles = profile_names(&root);
+    // Isolated accounts (~/.gemini/antigravity-cli-<name>) need no swap: measure each directly.
+    let isolated: Vec<(String, Option<String>)> =
+        crate::domain::agent::agy_isolated_profile_names(home)
+            .into_iter()
+            .filter(|name| !profiles.contains(name))
+            .map(|name| {
+                let email = crate::domain::agent::agy_isolated_profile_email(home, &name);
+                (name, email)
+            })
+            .collect();
     tauri::async_runtime::spawn_blocking(move || {
-        if profiles.is_empty() {
+        let mut accounts = if profiles.is_empty() {
             let mut account =
                 UsageAccount::new("agy:default".to_string(), "agy", AgentKind::Agy, "Antigravity");
-            finish(&mut account, run_usage_blocking(&exe));
+            finish(&mut account, run_usage_blocking(&exe, None));
             vec![account]
         } else {
             collect_profiles(&root, &exe, &profiles)
+        };
+        for (name, email) in isolated {
+            let mut account =
+                UsageAccount::new(format!("agy:{name}"), "agy", AgentKind::Agy, "Antigravity");
+            account.profile = Some(name.clone());
+            account.account = email;
+            finish(&mut account, run_usage_blocking(&exe, Some(&name)));
+            accounts.push(account);
         }
+        accounts
     })
     .await
     .unwrap_or_default()
