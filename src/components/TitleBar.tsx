@@ -15,6 +15,7 @@ import {
   PanelLeft,
   Plug,
   Plus,
+  ScanEye,
   Search,
   Settings,
   ShieldAlert,
@@ -72,6 +73,8 @@ export interface TitleBarProps {
   onToggleMcpDrawer: () => void;
   graphOpen?: boolean;
   onToggleGraph?: () => void;
+  hudOn?: boolean;
+  onToggleHud?: () => void;
   changesOpen?: boolean;
   onToggleChanges?: () => void;
   onOpenConnectors?: () => void;
@@ -171,6 +174,8 @@ export const TitleBar = memo(function TitleBar({
   onToggleMcpDrawer,
   graphOpen = false,
   onToggleGraph,
+  hudOn = false,
+  onToggleHud,
   changesOpen = false,
   onToggleChanges,
   onOpenConnectors,
@@ -648,6 +653,21 @@ export const TitleBar = memo(function TitleBar({
               }`}
             />
           </button>
+
+          {onToggleHud && (
+            <button
+              type="button"
+              onClick={onToggleHud}
+              title={hudOn ? t("titlebar.hud.off.tooltip") : t("titlebar.hud.on.tooltip")}
+              aria-label={t("titlebar.hud.aria")}
+              aria-pressed={hudOn}
+              className={`relative h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] hover:text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] active:scale-90 transition-[color,background-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer ${
+                hudOn ? "text-[var(--velox-accent-soft)] bg-[var(--velox-hover)]" : "text-[var(--velox-ink-soft)]"
+              }`}
+            >
+              <ScanEye aria-hidden="true" className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           {/* Primary Settings button */}
           {onOpenSettings && (

@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod domain;
+pub mod hud;
 pub mod mcp;
 pub mod mobile; // Lane L
 pub mod pty;
@@ -125,6 +126,7 @@ pub fn run() {
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::notify::notify_attention,
+            commands::hud::get_hud_metrics,
             commands::sessions::list_sessions,
             commands::sessions::create_session,
             commands::sessions::wake_session,
@@ -237,7 +239,7 @@ pub fn run() {
             // == Lane V3 ==
             commands::updater::get_updater_status,
             commands::updater::check_for_update,
-            commands::updater::download_and_install_update,
+            commands::updater::download_update,
             commands::updater::restart_for_update,
             commands::updater::open_config_dir,
         ])
@@ -247,6 +249,8 @@ pub fn run() {
             if commands::updater::is_updater_configured(&handle) {
                 if let Err(err) = handle.plugin(tauri_plugin_updater::Builder::new().build()) {
                     tracing::warn!(error = %err, "failed to register updater plugin");
+                } else {
+                    commands::updater::spawn_auto_update(handle.clone());
                 }
             }
             commands::notify::init(&handle);
@@ -389,13 +393,17 @@ pub fn run() {
     };
 
     app.run(move |_app_handle, event| {
-        if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+        let exiting = matches!(event, RunEvent::Exit);
+        if exiting || matches!(event, RunEvent::ExitRequested { .. }) {
             state_for_exit.sessions.shutdown();
             tauri::async_runtime::block_on(async {
                 state_for_exit.team.shutdown().await;
                 state_for_exit.mobile.shutdown().await; // Lane L
                 state_for_exit.mcp.shutdown().await;
             });
+        }
+        if exiting {
+            commands::updater::install_staged_on_exit();
         }
     });
 }

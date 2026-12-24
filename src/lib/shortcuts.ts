@@ -1,5 +1,5 @@
-// "f" (flow music), "d" (changes panel), "k" (connectors) and "y" (Your day stats) must be here too: otherwise xterm sends them to the agent.
-const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "g", "d", "k", "y", "tab"]);
+// "f" (flow music), "d" (changes panel), "k" (connectors), "y" (Your day stats) and "e" (HUD mode) must be here too: otherwise xterm sends them to the agent.
+const VELOX_CTRL_SHIFT_KEYS = new Set(["n", "b", "m", "h", "p", "t", "l", "f", "s", "g", "d", "k", "y", "e", "tab"]);
 const VELOX_CTRL_KEYS = new Set([
   "tab",
   "n",
@@ -25,6 +25,8 @@ const VELOX_CTRL_KEYS = new Set([
 export const FIND_IN_TERMINAL_SHORTCUT = "Ctrl+Alt+F";
 /** Toggle between the single view and the split view. */
 export const TOGGLE_SPLIT_SHORTCUT = "Ctrl+Shift+S";
+/** Toggle the HUD show-off mode. */
+export const TOGGLE_HUD_SHORTCUT = "Ctrl+Shift+E";
 /** Toggle the interactive session graph view. */
 export const TOGGLE_GRAPH_SHORTCUT = "Ctrl+Shift+G";
 // == Lane I ==

@@ -272,6 +272,92 @@ pub fn claude_profile_names(home: &Path) -> Vec<String> {
     names
 }
 
+/// Folder-name prefix of an isolated AGY account: `~/.gemini/antigravity-cli-<name>`.
+const AGY_ISOLATED_PREFIX: &str = "antigravity-cli-";
+/// File AGY keeps its sign-in in when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is set.
+pub const AGY_FILE_TOKEN: &str = "antigravity-oauth-token-unified";
+/// Env var naming the isolated AGY account a process runs as (read by the session hook).
+pub const VELOX_AGY_PROFILE_ENV: &str = "VELOX_AGY_PROFILE";
+
+/// An AGY app data dir the CLI has actually used (not some unrelated folder).
+fn looks_like_agy_app_data(dir: &Path) -> bool {
+    dir.is_dir()
+        && [AGY_FILE_TOKEN, "installation_id", "conversations"]
+            .iter()
+            .any(|marker| dir.join(marker).exists())
+}
+
+/// Isolated AGY accounts in `home`: the `<name>` of every `~/.gemini/antigravity-cli-<name>`
+/// app data dir, sorted. Each runs as `agy --app_data_dir=antigravity-cli-<name>` with its
+/// sign-in in a file of that dir (not the shared Windows credential), so it has its own
+/// account, conversations and quota and can run at the same time as the default account.
+/// MCPs, skills, hooks and GEMINI.md (`~/.gemini/config`, `~/.gemini`) stay shared.
+pub fn agy_isolated_profile_names(home: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(home.join(".gemini"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let os_name = e.file_name();
+            let name = os_name.to_str()?.strip_prefix(AGY_ISOLATED_PREFIX)?;
+            if !is_profile_name(name) {
+                return None;
+            }
+            looks_like_agy_app_data(&e.path()).then(|| name.to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// App data dir of the isolated AGY account `profile`, when it exists.
+pub fn agy_isolated_profile_dir(home: &Path, profile: &str) -> Option<PathBuf> {
+    if !is_profile_name(profile) {
+        return None;
+    }
+    let dir = home
+        .join(".gemini")
+        .join(format!("{AGY_ISOLATED_PREFIX}{profile}"));
+    looks_like_agy_app_data(&dir).then_some(dir)
+}
+
+/// Every AGY app data dir: the default `~/.gemini/antigravity-cli` first, then each isolated
+/// account. Conversation ids are UUIDs, so lookups by id can search all of them.
+pub fn agy_app_data_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![home.join(".gemini").join("antigravity-cli")];
+    dirs.extend(
+        agy_isolated_profile_names(home)
+            .into_iter()
+            .map(|name| home.join(".gemini").join(format!("{AGY_ISOLATED_PREFIX}{name}"))),
+    );
+    dirs
+}
+
+/// `--app_data_dir` value (relative to `~/.gemini`, as AGY requires) of an isolated account.
+pub fn agy_isolated_app_data_arg(profile: &str) -> String {
+    format!("--app_data_dir={AGY_ISOLATED_PREFIX}{profile}")
+}
+
+/// Env that keeps an AGY process on an isolated account's own sign-in file.
+pub fn agy_isolated_env(profile: &str) -> HashMap<String, String> {
+    HashMap::from([
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_string(), "1".to_string()),
+        (VELOX_AGY_PROFILE_ENV.to_string(), profile.to_string()),
+    ])
+}
+
+/// Whether an AGY preset runs an isolated account (its own `--app_data_dir`), which needs no
+/// credential swap.
+pub fn is_isolated_agy_preset(preset: &AgentPreset) -> bool {
+    preset.kind == AgentKind::Agy && preset.args.iter().any(|a| a.starts_with("--app_data_dir="))
+}
+
+/// E-mail of the account an isolated AGY profile is signed in as (from its sign-in file).
+pub fn agy_isolated_profile_email(home: &Path, profile: &str) -> Option<String> {
+    let dir = agy_isolated_profile_dir(home, profile)?;
+    agy_token_email(&dir.join(AGY_FILE_TOKEN))
+}
+
 fn find_executables_batch(specs: &[(&[&str], &[PathBuf])]) -> Vec<Option<PathBuf>> {
     let mut results: Vec<Option<PathBuf>> = vec![None; specs.len()];
     let mut remaining = specs.len();
@@ -405,7 +491,8 @@ pub fn build_default_presets() -> Vec<AgentPreset> {
         .join("profiles");
     // Every credential profile the Antigravity CLI knows about, whatever its name.
     let mut agy_profiles_added = false;
-    for profile_name in sorted_subdir_names(&agy_profiles_dir) {
+    let swap_profiles = sorted_subdir_names(&agy_profiles_dir);
+    for profile_name in swap_profiles.clone() {
         presets.push(AgentPreset {
             id: format!("agy-{profile_name}"),
             kind: AgentKind::Agy,
@@ -429,9 +516,39 @@ pub fn build_default_presets() -> Vec<AgentPreset> {
             profile: None,
             description: "Google Antigravity CLI (auto-update off)".to_string(),
             accent_color: AgentKind::Agy.accent_color().to_string(),
-            command: agy_cmd,
+            command: agy_cmd.clone(),
             args: vec!["--dangerously-skip-permissions".to_string()],
-            env: agy_env,
+            env: agy_env.clone(),
+            installed: agy_installed,
+        });
+    }
+
+    // Isolated accounts (~/.gemini/antigravity-cli-<name>): own app data dir and sign-in file,
+    // so they run alongside the default account without touching its credential.
+    for profile_name in agy_isolated_profile_names(&home) {
+        if swap_profiles.contains(&profile_name) {
+            continue;
+        }
+        let mut env = agy_env.clone();
+        env.extend(agy_isolated_env(&profile_name));
+        let account = agy_isolated_profile_email(&home, &profile_name)
+            .map(|email| format!(" — {email}"))
+            .unwrap_or_default();
+        presets.push(AgentPreset {
+            id: format!("agy-{profile_name}"),
+            kind: AgentKind::Agy,
+            label: "Antigravity".to_string(),
+            profile: Some(profile_name.clone()),
+            description: format!(
+                "Antigravity account '{profile_name}'{account} (own login & history, shared MCPs)"
+            ),
+            accent_color: AgentKind::Agy.accent_color().to_string(),
+            command: agy_cmd.clone(),
+            args: vec![
+                agy_isolated_app_data_arg(&profile_name),
+                "--dangerously-skip-permissions".to_string(),
+            ],
+            env,
             installed: agy_installed,
         });
     }
@@ -769,7 +886,11 @@ pub fn apply_launch_options(preset: &mut AgentPreset, options: &LaunchOptions) {
 
 /// Per-tab AGY log (`--log-file`) for presets bound to a credential profile.
 pub fn agy_auth_log_path(preset: &AgentPreset, session_id: &str) -> Option<PathBuf> {
-    if preset.kind != AgentKind::Agy || preset.profile.is_none() || !is_profile_name(session_id) {
+    if preset.kind != AgentKind::Agy
+        || preset.profile.is_none()
+        || is_isolated_agy_preset(preset)
+        || !is_profile_name(session_id)
+    {
         return None;
     }
     Some(
@@ -915,7 +1036,8 @@ impl AgyProfileLease {
 /// Swap the active credential to the preset's profile before spawning, when supported.
 /// Returns a lease to hold across the spawn (AGY profiles only).
 pub fn prepare_agent_profile(preset: &AgentPreset) -> Option<AgyProfileLease> {
-    if preset.kind != AgentKind::Agy {
+    // Isolated accounts never touch the shared credential: nothing to swap or wait for.
+    if preset.kind != AgentKind::Agy || is_isolated_agy_preset(preset) {
         return None;
     }
     lease_agy_profile(preset.profile.as_deref()?)
@@ -1088,6 +1210,65 @@ mod tests {
         let log = agy_auth_log_path(&agy, "abc-123").unwrap();
         assert!(log.ends_with("velox-abc-123.log"));
         assert!(agy_auth_log_path(&agy, "../evil").is_none());
+    }
+
+    #[test]
+    fn isolated_agy_profiles_need_a_used_app_data_dir() {
+        let home = std::env::temp_dir().join(format!("velox-agy-iso-{}", uuid::Uuid::new_v4()));
+        let gemini = home.join(".gemini");
+        std::fs::create_dir_all(gemini.join("antigravity-cli")).unwrap();
+        std::fs::create_dir_all(gemini.join("antigravity-cli-cuenta2")).unwrap();
+        std::fs::write(
+            gemini.join("antigravity-cli-cuenta2").join(AGY_FILE_TOKEN),
+            r#"{"token":"x","id_token_email":"Dos@Example.com"}"#,
+        )
+        .unwrap();
+        // Empty, oddly named or unrelated folders are not accounts.
+        std::fs::create_dir_all(gemini.join("antigravity-cli-vacio")).unwrap();
+        std::fs::create_dir_all(gemini.join("antigravity-cli-mal nombre").join("conversations"))
+            .unwrap();
+        std::fs::create_dir_all(gemini.join("antigravity-ide").join("conversations")).unwrap();
+
+        assert_eq!(agy_isolated_profile_names(&home), vec!["cuenta2".to_string()]);
+        assert_eq!(
+            agy_app_data_dirs(&home),
+            vec![gemini.join("antigravity-cli"), gemini.join("antigravity-cli-cuenta2")]
+        );
+        assert_eq!(
+            agy_isolated_profile_email(&home, "cuenta2").as_deref(),
+            Some("dos@example.com")
+        );
+        assert!(agy_isolated_profile_dir(&home, "vacio").is_none());
+        assert!(agy_isolated_profile_dir(&home, "../antigravity-cli").is_none());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn isolated_agy_preset_launches_with_own_dir_and_no_swap() {
+        let mut agy = sample_preset(AgentKind::Agy, "agy.exe");
+        agy.profile = Some("cuenta2".to_string());
+        agy.args = vec![
+            agy_isolated_app_data_arg("cuenta2"),
+            "--dangerously-skip-permissions".to_string(),
+        ];
+        agy.env = agy_isolated_env("cuenta2");
+        assert!(is_isolated_agy_preset(&agy));
+        assert!(agy_auth_log_path(&agy, "abc-123").is_none());
+        assert!(prepare_agent_profile(&agy).is_none());
+
+        let spec = resolve_spawn_spec(&agy, Path::new("."), Some("conv-9"));
+        assert_eq!(
+            decoded_ps_script(&spec),
+            "& 'agy.exe' '--app_data_dir=antigravity-cli-cuenta2' '--dangerously-skip-permissions' '--conversation' 'conv-9'"
+        );
+        assert_eq!(
+            spec.env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            spec.env.get(VELOX_AGY_PROFILE_ENV).map(String::as_str),
+            Some("cuenta2")
+        );
     }
 
     #[test]

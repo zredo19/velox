@@ -118,10 +118,19 @@ if ($AgentKind -eq "claude") {
     }
     $source = "pre-invocation"
 
+    # Isolated AGY account (Velox preset or agy2-style launcher): its own app data dir
+    # ~/.gemini/antigravity-cli-<name>, named by VELOX_AGY_PROFILE.
+    $isolatedProfile = $null
+    $agyDataDir = "antigravity-cli"
+    if ($env:VELOX_AGY_PROFILE -and $env:VELOX_AGY_PROFILE.Trim() -match '^[A-Za-z0-9_-]+$') {
+        $isolatedProfile = $env:VELOX_AGY_PROFILE.Trim()
+        $agyDataDir = "antigravity-cli-$isolatedProfile"
+    }
+
     # Defense-in-depth: AGY subagent transcripts start at step 0 with a SYSTEM_MESSAGE instead of USER_INPUT.
     $probePath = $transcriptPath
     if (-not $probePath -or -not (Test-Path -LiteralPath $probePath -PathType Leaf)) {
-        $probePath = Join-Path $HOME ".gemini\antigravity-cli\brain\$agentSessionId\.system_generated\logs\transcript.jsonl"
+        $probePath = Join-Path $HOME ".gemini\$agyDataDir\brain\$agentSessionId\.system_generated\logs\transcript.jsonl"
     }
     if ($probePath -and (Test-Path -LiteralPath $probePath -PathType Leaf)) {
         try {
@@ -138,7 +147,9 @@ if ($AgentKind -eq "claude") {
     }
 
     $activeProfilePath = Join-Path $HOME ".gemini\antigravity-cli\profiles\.active"
-    if (Test-Path -LiteralPath $activeProfilePath -PathType Leaf) {
+    if ($isolatedProfile) {
+        $profile = $isolatedProfile
+    } elseif (Test-Path -LiteralPath $activeProfilePath -PathType Leaf) {
         try {
             $active = (Get-Content -LiteralPath $activeProfilePath -Raw -ErrorAction SilentlyContinue).Trim()
             if ($active -match '^[A-Za-z0-9_-]+$') {

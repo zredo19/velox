@@ -23,6 +23,7 @@ const GROUPS: ShortcutGroup[] = [
       { keys: ["Ctrl+Tab", "Ctrl+Shift+Tab"], labelKey: "shortcuts.item.cycleSession" },
       { keys: ["Ctrl", "Shift", "S"], labelKey: "shortcuts.item.toggleSplit" },
       { keys: ["Ctrl", "Shift", "G"], labelKey: "shortcuts.item.sessionGraph" },
+      { keys: ["Ctrl", "Shift", "E"], labelKey: "shortcuts.item.hudMode" },
       // == Lane I ==
       { keys: ["Ctrl", "Shift", "D"], labelKey: "shortcuts.item.changesPanel" },
       { keys: ["Ctrl", "Shift", "Y"], labelKey: "shortcuts.item.dailyStats" },

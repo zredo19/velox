@@ -11,6 +11,7 @@ import {
   Timer,
   Moon,
   Network,
+  ScanEye,
   Palette,
   PanelLeft,
   Play,
@@ -53,6 +54,7 @@ import {
   FIND_IN_TERMINAL_SHORTCUT,
   TOGGLE_CHANGES_SHORTCUT,
   TOGGLE_GRAPH_SHORTCUT,
+  TOGGLE_HUD_SHORTCUT,
   TOGGLE_SPLIT_SHORTCUT,
 } from "../lib/shortcuts";
 
@@ -91,6 +93,8 @@ export interface CommandPaletteProps {
   onToggleSplit?: () => void;
   graphOpen?: boolean;
   onToggleGraph?: () => void;
+  hudOn?: boolean;
+  onToggleHud?: () => void;
   // == Lane I ==
   changesOpen?: boolean;
   onToggleChanges?: () => void;
@@ -180,6 +184,8 @@ export function CommandPalette({
   onToggleSplit,
   graphOpen = false,
   onToggleGraph,
+  hudOn = false,
+  onToggleHud,
   // == Lane I ==
   changesOpen = false,
   onToggleChanges,
@@ -352,6 +358,19 @@ export function CommandPalette({
         shortcut: TOGGLE_GRAPH_SHORTCUT,
         icon: <Network className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: onToggleGraph,
+      });
+    }
+
+    if (onToggleHud) {
+      out.push({
+        id: "action:hud",
+        section: "views",
+        label: hudOn ? t("palette.action.hudOff") : t("palette.action.hudOn"),
+        subtitle: t("palette.action.hud.sub"),
+        keywords: "hud sci-fi scifi mission control dashboard epic modo mando vista epica",
+        shortcut: TOGGLE_HUD_SHORTCUT,
+        icon: <ScanEye className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: onToggleHud,
       });
     }
 
@@ -653,6 +672,8 @@ export function CommandPalette({
     onToggleSplit,
     graphOpen,
     onToggleGraph,
+    hudOn,
+    onToggleHud,
     changesOpen,
     onToggleChanges,
     onZoomIn,
