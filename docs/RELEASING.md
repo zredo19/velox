@@ -25,7 +25,7 @@ La primera vez hay que instalar a mano `Velox_<versión>_x64-setup.exe` desde Gi
 
 La app solo instala paquetes firmados con esta llave. Está configurada así:
 
-- **Clave pública:** `VELOX_UPDATER_PUBKEY` en `release.yml`.
+- **Clave pública:** `UPDATER_PUBKEY` en `release.yml`.
 - **Clave privada:** secret `TAURI_SIGNING_PRIVATE_KEY` del repositorio. Si la llave tiene contraseña, va en `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 Guarda una copia de la clave privada fuera de GitHub y nunca la subas al repo. Si se pierde, las copias instaladas no aceptarán más actualizaciones y habrá que reinstalarlas a mano.

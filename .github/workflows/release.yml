@@ -70,13 +70,17 @@ jobs:
           }
 
       # major.minor comes from tauri.conf.json; the patch is the run number, so it always grows.
-      - name: Set release version
+      # The public key is set only here, so local builds never replace themselves.
+      - name: Set release version and public key
         id: version
+        env:
+          UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQzRTlCMTQ2MUM1NEI3MTYKUldRV3QxUWNSckhwUTNqMjVIWTNMMHZ5bzFxVzczU0xSeGY0TXB3bUl3TFpNTDRlMyt4bFk1Q0QK
         run: |
           $path = "src-tauri/tauri.conf.json"
           $conf = Get-Content $path -Raw | ConvertFrom-Json
           $major, $minor, $null = $conf.version -split '\.'
           $conf.version = "$major.$minor.${{ github.run_number }}"
+          $conf.plugins.updater.pubkey = $env:UPDATER_PUBKEY
           $conf | ConvertTo-Json -Depth 20 | Set-Content $path
           "tag=v$($conf.version)" >> $env:GITHUB_OUTPUT
 
@@ -86,8 +90,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Public key. Only release builds carry it, so local builds never replace themselves.
-          VELOX_UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQzRTlCMTQ2MUM1NEI3MTYKUldRV3QxUWNSckhwUTNqMjVIWTNMMHZ5bzFxVzczU0xSeGY0TXB3bUl3TFpNTDRlMyt4bFk1Q0QK
         with:
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: "Velox ${{ steps.version.outputs.tag }}"
