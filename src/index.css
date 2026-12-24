@@ -802,16 +802,16 @@ body,
 
 /* Arc / Linear-inspired framed pastel reading sheet in Light Mode (Dark Mode stays full-bleed) */
 [data-color-mode="light"] .velox-term-frame {
-  padding: 7px 10px 10px 8px;
+  padding: 7px 10px 10px 6px;
 }
 
 [data-color-mode="light"] .velox-term-sheet {
   border-radius: 13px;
-  border: 1px solid color-mix(in srgb, var(--velox-accent) 26%, rgba(15, 23, 42, 0.16));
+  border: 1px solid color-mix(in srgb, var(--velox-accent) 18%, var(--velox-border));
   box-shadow:
-    0 6px 20px -8px rgba(15, 23, 42, 0.14),
-    0 1px 3px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    0 6px 22px -10px color-mix(in srgb, var(--velox-accent) 14%, rgba(15, 23, 42, 0.12)),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 
 .xterm-viewport {
@@ -908,10 +908,12 @@ main[data-velox-scene-main] {
 }
 
 [data-color-mode="light"] [data-velox-scene] .velox-sidebar {
+  background-color: transparent;
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--velox-surface) 92%, transparent) 0%,
-    color-mix(in srgb, var(--velox-surface) 72%, transparent) 100%
+    color-mix(in srgb, var(--velox-surface) 74%, transparent) 0%,
+    color-mix(in srgb, var(--velox-surface) 58%, transparent) 62%,
+    color-mix(in srgb, var(--velox-surface) 30%, transparent) 100%
   );
 }
 
@@ -940,6 +942,11 @@ main[data-velox-scene-main] {
 
 .velox-icon-well {
   background-color: color-mix(in srgb, var(--velox-ink) 6%, transparent);
+}
+
+[data-color-mode="light"] .velox-icon-well {
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 52%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 8%, transparent);
 }
 
 /* Working: a comet in the agent's colour runs around the edge of the icon tile. The ring is
@@ -1021,48 +1028,67 @@ main[data-velox-scene-main] {
     inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-/* Calm Pastel Light Chrome: distinct deeper chrome + crisp floating cards & framed terminal */
+/* Calm Pastel Light Chrome: translucent theme-tinted veil, hairline rings & framed terminal */
 [data-color-mode="light"] .velox-titlebar {
-  background-color: var(--velox-surface);
-  background-image: linear-gradient(180deg,
-      color-mix(in srgb, var(--velox-surface) 96%, #FFFFFF) 0%,
-      color-mix(in srgb, var(--velox-surface) 94%, var(--velox-elevated)) 100%);
-  border-bottom-color: var(--velox-border-strong);
+  background-color: color-mix(in srgb, var(--velox-surface) 88%, var(--velox-canvas));
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--velox-modal-bg) 56%, transparent) 0%,
+    color-mix(in srgb, var(--velox-surface) 64%, transparent) 100%
+  );
+  border-bottom-color: color-mix(in srgb, var(--velox-accent) 16%, var(--velox-border));
   box-shadow:
-    0 1px 4px rgba(15, 23, 42, 0.07),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    0 1px 3px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.62);
 }
 
 [data-color-mode="light"] .velox-titlebar-crumb {
-  background-color: rgba(255, 255, 255, 0.72);
-  border-color: var(--velox-border);
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 72%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.42) 0%,
+    transparent 100%
+  );
+  border-color: color-mix(in srgb, var(--velox-accent) 16%, var(--velox-border));
   box-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 2px 8px -4px rgba(15, 23, 42, 0.12);
 }
 
-[data-color-mode="light"] .velox-row-active {
-  background-color: rgba(255, 255, 255, 0.82);
+[data-color-mode="light"] .velox-row-active,
+[data-color-mode="light"] .velox-row-active:hover {
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 68%, transparent);
+  background-image: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--velox-accent) 20%, transparent) 0%,
+    color-mix(in srgb, var(--velox-accent) 6%, transparent) 72%
+  );
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--velox-accent) 34%, transparent),
-    0 2px 8px -3px rgba(15, 23, 42, 0.16);
+    inset 0 0 0 1px color-mix(in srgb, var(--velox-accent) 32%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px -3px color-mix(in srgb, var(--velox-accent) 18%, rgba(15, 23, 42, 0.12));
 }
 
 [data-color-mode="light"] .velox-accent-btn {
-  background-image: linear-gradient(180deg,
-      color-mix(in srgb, var(--velox-accent) 10%, #FFFFFF) 0%,
-      color-mix(in srgb, var(--velox-accent) 18%, #FFFFFF) 100%);
-  border-color: color-mix(in srgb, var(--velox-accent) 38%, rgba(15, 23, 42, 0.10));
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 56%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--velox-accent) 14%, transparent) 0%,
+    color-mix(in srgb, var(--velox-accent) 22%, transparent) 100%
+  );
+  border-color: color-mix(in srgb, var(--velox-accent) 38%, var(--velox-border));
   box-shadow:
-    0 1px 3px -1px color-mix(in srgb, var(--velox-accent) 26%, rgba(15, 23, 42, 0.10)),
-    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    0 1px 3px -1px color-mix(in srgb, var(--velox-accent) 22%, rgba(15, 23, 42, 0.08)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
 }
 
 [data-color-mode="light"] .velox-accent-btn:hover {
-  background-image: linear-gradient(180deg,
-      color-mix(in srgb, var(--velox-accent) 15%, #FFFFFF) 0%,
-      color-mix(in srgb, var(--velox-accent) 24%, #FFFFFF) 100%);
-  border-color: color-mix(in srgb, var(--velox-accent) 48%, rgba(15, 23, 42, 0.12));
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--velox-accent) 20%, transparent) 0%,
+    color-mix(in srgb, var(--velox-accent) 28%, transparent) 100%
+  );
+  border-color: color-mix(in srgb, var(--velox-accent) 48%, var(--velox-border));
 }
 
 [data-color-mode="light"] .velox-card-porcelain {
@@ -1178,14 +1204,23 @@ main[data-velox-scene-main] {
   opacity: 0.56;
 }
 
+/* Keep sleeping rows and icons readable over the translucent sky in light mode. */
+[data-color-mode="light"] .velox-row-asleep {
+  opacity: 0.84;
+}
+
+[data-color-mode="light"] .velox-row-asleep:hover {
+  opacity: 1;
+}
+
 [data-color-mode="light"] .velox-agent-asleep {
-  filter: grayscale(1);
-  opacity: 0.56;
+  filter: grayscale(1) brightness(0.76) contrast(1.14);
+  opacity: 0.78;
 }
 
 [data-color-mode="light"] .velox-agent-asleep-agy {
-  filter: grayscale(1) brightness(0.68) contrast(1.22);
-  opacity: 0.62;
+  filter: grayscale(1) brightness(0.64) contrast(1.24);
+  opacity: 0.82;
 }
 
 /* == Lane T: compact sidebar footer on short viewports (<= 800px tall) == */
@@ -1309,7 +1344,10 @@ main[data-velox-scene-main] {
 }
 
 [data-color-mode="light"] .velox-empty-veil {
-  display: none;
+  opacity: 0.16;
+  filter: invert(1) saturate(0.7) contrast(0.92);
+  mix-blend-mode: multiply;
+  transform: translateZ(0);
 }
 
 .velox-empty-stars {
@@ -1317,7 +1355,9 @@ main[data-velox-scene-main] {
 }
 
 [data-color-mode="light"] .velox-empty-stars {
-  opacity: 0.22;
+  opacity: 0.28;
+  filter: invert(0.85) hue-rotate(180deg);
+  mix-blend-mode: multiply;
 }
 
 .velox-empty-card {
@@ -1331,6 +1371,20 @@ main[data-velox-scene-main] {
   box-shadow:
     0 10px 24px -10px color-mix(in srgb, var(--velox-accent) 26%, rgba(0, 0, 0, 0.55)),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+[data-color-mode="light"] .velox-empty-card {
+  box-shadow:
+    0 4px 16px -8px color-mix(in srgb, var(--velox-accent) 16%, rgba(15, 23, 42, 0.12)),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+[data-color-mode="light"] .velox-empty-card:hover {
+  border-color: color-mix(in srgb, var(--velox-accent) 34%, var(--velox-border-strong));
+  box-shadow:
+    0 10px 24px -10px color-mix(in srgb, var(--velox-accent) 24%, rgba(15, 23, 42, 0.16)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
 
 /* Keyboard keycap styling */

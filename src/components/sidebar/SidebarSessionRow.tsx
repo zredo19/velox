@@ -205,7 +205,7 @@ export const SessionRow = memo(function SessionRow({
       className={`velox-row group relative flex items-center gap-2.5 px-2 py-[7px] rounded-[12px] transition-[background-color,box-shadow,transform,opacity] duration-[var(--velox-dur-fast)] cursor-pointer ${
         depth > 0 ? "flex-1 min-w-0" : ""
       } ${
-        isDragging ? "opacity-45 scale-[0.98]" : isAsleep && !isActive ? "opacity-65 hover:opacity-100 active:scale-[0.99]" : "active:scale-[0.99]"
+        isDragging ? "opacity-45 scale-[0.98]" : isAsleep && !isActive ? "velox-row-asleep opacity-65 hover:opacity-100 active:scale-[0.99]" : "active:scale-[0.99]"
       } ${isActive ? "velox-row-active" : ""} ${isWaiting ? "velox-row-waiting" : ""}`}
     >
       {dropIndicator === "before" && (
