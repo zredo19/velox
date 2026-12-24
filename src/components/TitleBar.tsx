@@ -22,6 +22,7 @@ import {
   Square,
   Sun,
   Users,
+  Workflow,
   X,
 } from "lucide-react";
 import {
@@ -59,6 +60,8 @@ export interface TitleBarProps {
   onOpenThemes: () => void;
   colorMode: ColorMode;
   onToggleColorMode: () => void;
+  autoOrchestrate?: boolean;
+  onToggleAutoOrchestrate?: () => void;
   onOpenShortcuts: () => void;
   onCopyPath?: (path: string) => void;
   activeSession: SessionRecord | null;
@@ -156,6 +159,8 @@ export const TitleBar = memo(function TitleBar({
   onOpenThemes,
   colorMode,
   onToggleColorMode,
+  autoOrchestrate = false,
+  onToggleAutoOrchestrate,
   onOpenShortcuts,
   onCopyPath,
   activeSession,
@@ -595,6 +600,24 @@ export const TitleBar = memo(function TitleBar({
             </>
           )}
 
+          {onToggleAutoOrchestrate && (
+            <button
+              type="button"
+              onClick={onToggleAutoOrchestrate}
+              title={autoOrchestrate ? t("titlebar.auto.on") : t("titlebar.auto.off")}
+              aria-label={t("titlebar.auto.aria")}
+              aria-pressed={autoOrchestrate}
+              className={`h-6 px-1.5 flex items-center gap-1 rounded-[var(--velox-radius-sm)] border text-[length:var(--velox-text-xs)] font-medium active:scale-95 transition-[color,background-color,border-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer ${
+                autoOrchestrate
+                  ? "text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 border-[var(--velox-accent)]/45"
+                  : "text-[var(--velox-ink-soft)] border-transparent hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+              }`}
+            >
+              <Workflow className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Auto</span>
+            </button>
+          )}
+
           {/* Always-visible Light / Dark mode toggle (restored top-bar quick switch) */}
           <button
             type="button"
@@ -606,7 +629,7 @@ export const TitleBar = memo(function TitleBar({
               colorMode === "dark" ? t("titlebar.toLight.aria") : t("titlebar.toDark.aria")
             }
             aria-pressed={colorMode === "light"}
-            className="velox-mode-toggle relative h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-accent-soft)] hover:bg-[var(--velox-hover)] active:scale-90 transition-[color,background-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer overflow-hidden"
+            className="velox-mode-toggle relative h-6 w-6 flex items-center justify-center rounded-[7px] border border-[var(--velox-border-subtle)] bg-[var(--velox-tint-subtle)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-accent-soft)] hover:border-[var(--velox-accent)]/40 hover:bg-[var(--velox-hover)] active:scale-90 transition-[color,background-color,border-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer overflow-hidden"
           >
             <Sun
               aria-hidden="true"

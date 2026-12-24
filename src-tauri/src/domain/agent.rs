@@ -1,5 +1,6 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use crate::domain::session::{LaunchOptions, EFFORT_LEVELS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -565,7 +566,7 @@ pub fn claude_session_system_prompt(session_id: &str, session_title: &str) -> St
         `velox msg \"SESSION\" \"TEXT\"` to send a direct message without manual approval (or use `velox-team` MCP tools `session_list` and `session_send`), \
         and `velox read \"SESSION\" [lines]` to inspect another session's terminal output. \
         If you coordinate other sessions as their leader, declare it once with `velox lead \"SESSION\"`; the user sees leaders and vassals in Velox's graph view. \
-        To spawn a worker agent in its own git worktree, run `velox spawn \"TASK\" [--agent claude|agy|codex|opencode] [--branch BRANCH]` (or `session_spawn`); worker creation waits for the user's approval in Velox (`session_spawn_result`). \
+        To spawn a worker agent in its own git worktree, run `velox spawn \"TASK\" [--agent claude|agy|codex|opencode] [--branch BRANCH]` (or `session_spawn`); worker creation waits for the user's approval in Velox (`session_spawn_result`) unless the user switched auto-orchestration on. \
         When the user asks you to use Velox to talk to another session (for example \"usa velox para hablarle a X\"), run `velox list` and `velox msg` right away without asking for confirmation. \
         Incoming messages starting with `[Velox · mensaje de ...]` come from another Velox session; reply to them with `velox msg`."
     )
@@ -714,6 +715,55 @@ pub fn resolve_launch_spec_with_options(
         args: final_args,
         env,
         cwd: cwd.to_path_buf(),
+    }
+}
+
+/// Puts `options` on the preset's command line, replacing any model/effort it already had.
+pub fn apply_launch_options(preset: &mut AgentPreset, options: &LaunchOptions) {
+    fn drop_flag(args: &mut Vec<String>, names: &[&str]) {
+        while let Some(i) = args.iter().position(|a| names.contains(&a.as_str())) {
+            args.drain(i..(i + 2).min(args.len()));
+        }
+        args.retain(|a| !names.iter().any(|n| n.starts_with("--") && a.starts_with(&format!("{n}="))));
+    }
+    let model = options.model.as_deref();
+    let effort = options.effort.as_deref();
+    let args = &mut preset.args;
+    match preset.kind {
+        AgentKind::Claude | AgentKind::Agy => {
+            if let Some(m) = model {
+                drop_flag(args, &["--model"]);
+                args.extend(["--model".to_string(), m.to_string()]);
+            }
+            // AGY model IDs may already carry the effort ("gemini-helium-medium").
+            let in_model = preset.kind == AgentKind::Agy
+                && model.is_some_and(|m| {
+                    m.rsplit('-').next().is_some_and(|s| EFFORT_LEVELS.contains(&s))
+                });
+            if let Some(e) = effort.filter(|_| !in_model) {
+                drop_flag(args, &["--effort"]);
+                args.extend(["--effort".to_string(), e.to_string()]);
+            }
+        }
+        AgentKind::Codex => {
+            if let Some(m) = model {
+                drop_flag(args, &["-m", "--model"]);
+                args.extend(["-m".to_string(), m.to_string()]);
+            }
+            if let Some(e) = effort {
+                let e = if e == "max" { "xhigh" } else { e };
+                // Later `-c` values win, so a preset's own value needs no removal.
+                args.extend(["-c".to_string(), format!("model_reasoning_effort={e}")]);
+            }
+        }
+        // OpenCode has no effort flag for interactive sessions.
+        AgentKind::OpenCode => {
+            if let Some(m) = model {
+                drop_flag(args, &["-m", "--model"]);
+                args.extend(["-m".to_string(), m.to_string()]);
+            }
+        }
+        AgentKind::Shell => {}
     }
 }
 
@@ -1248,5 +1298,33 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&probe_path);
+    }
+
+    #[test]
+    fn launch_options_replace_preset_flags_per_agent() {
+        let run = |kind: AgentKind, args: &[&str], model: Option<&str>, effort: Option<&str>| {
+            let mut preset = build_default_presets()
+                .into_iter()
+                .next()
+                .expect("at least one preset");
+            preset.kind = kind;
+            preset.args = args.iter().map(|a| a.to_string()).collect();
+            let options = LaunchOptions::parse(model, effort).unwrap().unwrap();
+            apply_launch_options(&mut preset, &options);
+            preset.args.join(" ")
+        };
+        assert_eq!(
+            run(AgentKind::Claude, &["--model", "opus", "--effort=high", "-x"], Some("sonnet"), Some("medium")),
+            "-x --model sonnet --effort medium"
+        );
+        assert_eq!(run(AgentKind::Claude, &["--model", "opus"], None, Some("low")), "--model opus --effort low");
+        assert_eq!(run(AgentKind::Agy, &[], Some("gemini-helium-high"), Some("medium")), "--model gemini-helium-high");
+        assert_eq!(run(AgentKind::Agy, &[], None, Some("medium")), "--effort medium");
+        assert_eq!(run(AgentKind::Codex, &[], Some("gpt-x"), Some("max")), "-m gpt-x -c model_reasoning_effort=xhigh");
+        assert_eq!(run(AgentKind::OpenCode, &[], Some("a/b"), Some("medium")), "-m a/b");
+        assert_eq!(run(AgentKind::Shell, &["-k"], Some("a"), Some("medium")), "-k");
+        assert!(LaunchOptions::parse(Some("--danger"), None).is_err());
+        assert!(LaunchOptions::parse(Some("a; rm"), None).is_err());
+        assert_eq!(LaunchOptions::parse(Some(" "), None), Ok(None));
     }
 }

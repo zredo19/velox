@@ -361,6 +361,9 @@ mod tests {
             shared: false,
             keep_awake: false,
             worktree: None,
+            spawned_by: None,
+            relayed_to: None,
+            launch_options: None,
         }
     }
 

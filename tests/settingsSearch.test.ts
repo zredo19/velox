@@ -97,6 +97,9 @@ function sampleConfig(): VeloxConfig {
     orchestration: {
       maxSpawned: 6,
       autoApproveSpawn: false,
+      autoOrchestrate: true,
+      maxWorkersPerTask: 5,
+      relayTokens: 0,
     },
   };
 }

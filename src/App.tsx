@@ -13,6 +13,7 @@ import {
 } from "./lib/workspaces";
 import { getOrderedVisibleSessionsWithHierarchy } from "./lib/sessionHierarchy";
 import { TitleBar } from "./components/TitleBar";
+import { DEFAULT_ORCHESTRATION_CONFIG } from "./components/changes/OrchestrationSettingsSection";
 import { Sidebar } from "./components/Sidebar";
 import { SplitView } from "./components/SplitView";
 import { useSplitLayout } from "./hooks/useSplitLayout";
@@ -348,6 +349,33 @@ export function App() {
   });
 
   useEffect(() => unlockCompletionSound(), []);
+
+  // A session whose context filled up now continues in a fresh one: follow it if it was on screen.
+  const relayStateRef = useRef({ activeSessionId, sessions, selectSession });
+  relayStateRef.current = { activeSessionId, sessions, selectSession };
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void veloxApi
+      .onSessionRelayed(({ oldSessionId, newSessionId }) => {
+        if (disposed) return;
+        const current = relayStateRef.current;
+        const title = current.sessions.find((s) => s.id === newSessionId)?.title ?? "";
+        if (current.activeSessionId === oldSessionId) void current.selectSession(newSessionId);
+        showToast(t("app.toast.relayed", { title }));
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Running outside Tauri
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [showToast, t]);
 
   // Clear a tab's green "finished" indicator as soon as the user views it.
   useEffect(() => {
@@ -881,6 +909,18 @@ export function App() {
     showToast(next ? t("app.toast.animatedOn") : t("app.toast.animatedOff"));
   }, [config, recentDirs, updateConfig, showToast, t]);
 
+  const handleToggleAutoOrchestrate = useCallback(() => {
+    if (!config) return;
+    const current = { ...DEFAULT_ORCHESTRATION_CONFIG, ...config.orchestration };
+    const next = !current.autoOrchestrate;
+    void updateConfig({
+      ...config,
+      recentDirs,
+      orchestration: { ...current, autoOrchestrate: next },
+    });
+    showToast(next ? t("app.toast.autoOn") : t("app.toast.autoOff"));
+  }, [config, recentDirs, updateConfig, showToast, t]);
+
   const handleSetCompletionSound = useCallback(
     async (enabled: boolean) => {
       if (!config) return;
@@ -1139,6 +1179,8 @@ export function App() {
         onOpenThemes={handleOpenThemes}
         colorMode={colorMode}
         onToggleColorMode={handleToggleColorMode}
+        autoOrchestrate={config?.orchestration?.autoOrchestrate ?? false}
+        onToggleAutoOrchestrate={handleToggleAutoOrchestrate}
         onOpenShortcuts={handleOpenShortcuts}
         onCopyPath={handleCopyPath}
         activeSession={selectedRemote ? null : activeSession}
@@ -1179,11 +1221,11 @@ export function App() {
         </div>
       )}
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden bg-[var(--velox-canvas)]">
         <div
           className="velox-sidebar-shell"
           style={{
-            width: sidebarOpen ? 256 : 0,
+            width: sidebarOpen ? 276 : 0,
             opacity: sidebarOpen ? 1 : 0,
             pointerEvents: sidebarOpen ? "auto" : "none",
           }}

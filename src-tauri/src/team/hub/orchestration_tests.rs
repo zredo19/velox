@@ -1,0 +1,333 @@
+use super::*;
+
+const PROMPT_READY: &str = "────────────────────\r\n❯ \r\n────────────────────\r\n";
+
+struct FakeSessions {
+    sessions: Mutex<Vec<SessionRecord>>,
+    writes: Mutex<HashMap<String, Vec<u8>>>,
+    cfg: Mutex<OrchestrationConfig>,
+    dir: PathBuf,
+}
+
+fn record(id: &str, title: &str) -> SessionRecord {
+    serde_json::from_value(json!({
+        "id": id, "title": title, "agentKind": "claude", "presetId": "claude-default",
+        "profile": null, "cwd": "C:\\repo", "status": "running", "agentSessionId": null,
+        "pid": 1, "memoryMb": 0.0, "createdAt": "", "lastActiveAt": "", "exitCode": null
+    }))
+    .expect("record")
+}
+
+impl LocalSessions for FakeSessions {
+    fn list_sessions(&self) -> Vec<SessionRecord> {
+        self.sessions.lock().unwrap().clone()
+    }
+    fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
+        Some((120, 30))
+    }
+    fn get_scrollback_with_pos(&self, _: &str) -> (Vec<u8>, StreamPos) {
+        let bytes = PROMPT_READY.as_bytes().to_vec();
+        let end_offset = bytes.len() as u64;
+        (bytes, StreamPos { generation: 1, end_offset })
+    }
+    fn write_pty_bytes(&self, id: &str, data: &[u8]) -> VeloxResult<()> {
+        self.writes
+            .lock()
+            .unwrap()
+            .entry(id.to_string())
+            .or_default()
+            .extend_from_slice(data);
+        Ok(())
+    }
+    fn is_pty_alive(&self, _: &str) -> bool {
+        true
+    }
+    fn wake_session(&self, id: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+        Err(VeloxError::SessionNotFound(id.to_string()))
+    }
+    fn orchestration(&self) -> OrchestrationConfig {
+        self.cfg.lock().unwrap().clone()
+    }
+    fn create_successor(&self, id: &str, title: String, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+        let old = self.list_sessions().into_iter().find(|s| s.id == id).unwrap();
+        let mut new = record("fresh-1", &title);
+        new.spawned_by = old.spawned_by;
+        new.launch_options = old.launch_options;
+        self.sessions.lock().unwrap().push(new.clone());
+        Ok(new)
+    }
+    fn sleep_session(&self, id: &str) -> VeloxResult<SessionRecord> {
+        self.update_session(id, &mut |s| s.status = SessionStatus::Sleeping)
+    }
+    fn update_session(
+        &self,
+        id: &str,
+        update: &mut dyn FnMut(&mut SessionRecord),
+    ) -> VeloxResult<SessionRecord> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let s = sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| VeloxError::SessionNotFound(id.to_string()))?;
+        update(s);
+        Ok(s.clone())
+    }
+    fn handoffs_dir(&self) -> PathBuf {
+        self.dir.clone()
+    }
+}
+
+/// "boss" leads "w1"; the switch is on.
+fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
+    let mut worker = record("w1", "Worker");
+    worker.spawned_by = Some("boss".to_string());
+    let fake = Arc::new(FakeSessions {
+        sessions: Mutex::new(vec![record("boss", "Boss"), worker]),
+        writes: Mutex::new(HashMap::new()),
+        cfg: Mutex::new(OrchestrationConfig {
+            auto_orchestrate: true,
+            relay_tokens: 1000,
+            ..OrchestrationConfig::default()
+        }),
+        dir: std::env::temp_dir().join(format!("velox-relay-test-{}", Uuid::new_v4())),
+    });
+    let hub = TeamHub::new_with_backends(fake.clone(), None, TeamConfig::default());
+    hub.set_session_leader("w1", Some("boss")).unwrap();
+    (fake, hub)
+}
+
+fn written(fake: &FakeSessions, id: &str) -> String {
+    String::from_utf8_lossy(fake.writes.lock().unwrap().get(id).map_or(&[][..], |v| v)).into_owned()
+}
+
+fn session(fake: &FakeSessions, id: &str) -> SessionRecord {
+    fake.list_sessions().into_iter().find(|s| s.id == id).unwrap()
+}
+
+async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn prompt_event(prompt: &str) -> Value {
+    json!({ "hook_event_name": "UserPromptSubmit", "prompt": prompt })
+}
+
+#[tokio::test]
+async fn policy_reaches_leaders_only_for_real_requests_and_only_while_on() {
+    let (fake, hub) = setup();
+    let reply = hub
+        .handle_hook_event("boss", "claude", &prompt_event("Rediseña la app"))
+        .expect("policy");
+    let text = reply["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert_eq!(reply["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    assert!(text.contains("At most 3 live workers (1 now)"));
+    assert!(text.contains("Ask for permission to push"));
+
+    for prompt in ["/clear", "[Velox · mensaje de \"Worker\" (w1)]\nlisto", "  "] {
+        assert_eq!(hub.handle_hook_event("boss", "claude", &prompt_event(prompt)), None, "{prompt}");
+    }
+    assert_eq!(hub.handle_hook_event("w1", "claude", &prompt_event("hola")), None);
+    assert_eq!(hub.handle_hook_event("ghost", "claude", &prompt_event("hola")), None);
+
+    fake.cfg.lock().unwrap().auto_orchestrate = false;
+    assert_eq!(hub.handle_hook_event("boss", "claude", &prompt_event("hola")), None);
+}
+
+#[tokio::test]
+async fn agy_gets_the_policy_once_per_prompt() {
+    let (_, hub) = setup();
+    let event = |p: &str| json!({ "hookEventName": "PreInvocation", "lastUserInput": p });
+    let first = hub.handle_hook_event("boss", "agy", &event("uno")).expect("policy");
+    assert!(first["injectSteps"][0]["systemMessage"]["systemMessage"].is_string());
+    assert_eq!(hub.handle_hook_event("boss", "agy", &event("uno")), None);
+    assert!(hub.handle_hook_event("boss", "agy", &event("dos")).is_some());
+}
+
+#[test]
+fn context_tokens_reads_claude_and_agy_and_resets_on_compaction() {
+    let claude = r#"{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":4,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":6}}}"#;
+    let side = r#"{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":9,"output_tokens":9}}}"#;
+    assert_eq!(context_tokens(&format!("{claude}\n{side}\n")), Some(1110));
+    let boundary = r#"{"type":"system","subtype":"compact_boundary"}"#;
+    assert_eq!(context_tokens(&format!("{claude}\n{boundary}\n")), None);
+    let agy = r#"{"type":"PLANNER_RESPONSE","input_tokens":2,"cache_read_tokens":50,"output_tokens":7}"#;
+    assert_eq!(context_tokens(agy), Some(59));
+    assert_eq!(context_tokens(""), None);
+}
+
+#[tokio::test]
+async fn stop_asks_for_a_relay_only_over_the_limit() {
+    let (fake, hub) = setup();
+    std::fs::create_dir_all(&fake.dir).unwrap();
+    let path = fake.dir.join("t.jsonl");
+    let usage = |n: u64| {
+        json!({ "type": "assistant", "message": { "usage": { "input_tokens": n, "output_tokens": 1 } } })
+            .to_string()
+    };
+    let stop = |extra: Value| {
+        let mut e = json!({ "hook_event_name": "Stop", "transcript_path": path });
+        e.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        e
+    };
+    std::fs::write(&path, usage(500)).unwrap();
+    assert_eq!(hub.handle_hook_event("boss", "claude", &stop(json!({}))), None);
+
+    std::fs::write(&path, usage(1500)).unwrap();
+    let ask = hub.handle_hook_event("boss", "claude", &stop(json!({}))).expect("relay request");
+    assert_eq!(ask["decision"], "block");
+    assert!(ask["reason"].as_str().unwrap().contains("velox relay --file"));
+    let agy = hub.handle_hook_event("boss", "agy", &stop(json!({"terminationReason": "NO_TOOL_CALL"})));
+    assert_eq!(agy.unwrap()["decision"], "continue");
+
+    for quiet in [
+        json!({ "stop_hook_active": true }),
+        json!({ "terminationReason": "USER_CANCELED" }),
+        json!({ "fullyIdle": false }),
+        json!({ "background_tasks": [{ "id": "x" }] }),
+    ] {
+        assert_eq!(hub.handle_hook_event("boss", "claude", &stop(quiet.clone())), None, "{quiet}");
+    }
+    fake.cfg.lock().unwrap().relay_tokens = 0;
+    assert_eq!(hub.handle_hook_event("boss", "claude", &stop(json!({}))), None);
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn relaying_a_leader_moves_workers_and_redirects_messages() {
+    let (fake, hub) = setup();
+    hub.start_relay("boss", "# Estado\nseguir con T2").expect("relay");
+    assert!(hub.start_relay("boss", "otra vez").is_err(), "only one relay at a time");
+    // The old session ends its turn while the fresh one is starting.
+    let stop = json!({ "hook_event_name": "Stop" });
+    assert_eq!(hub.handle_hook_event("boss", "claude", &stop), None);
+
+    wait_for("old session asleep", || {
+        session(&fake, "boss").status == SessionStatus::Sleeping
+    })
+    .await;
+
+    let (old, new) = (session(&fake, "boss"), session(&fake, "fresh-1"));
+    assert_eq!(old.relayed_to.as_deref(), Some("fresh-1"));
+    assert_eq!((old.title.as_str(), new.title.as_str()), ("Boss (anterior)", "Boss"));
+    assert_eq!(session(&fake, "w1").spawned_by.as_deref(), Some("fresh-1"));
+    let graph = hub.session_graph_snapshot();
+    let worker = graph.nodes.iter().find(|n| n.session_id == "w1").unwrap();
+    assert_eq!(worker.leader_id.as_deref(), Some("fresh-1"));
+
+    let prompt = written(&fake, "fresh-1");
+    assert!(prompt.contains("relevo de contexto") && prompt.contains("\"Worker\" (id w1"));
+    let handoff = std::fs::read_dir(&fake.dir).unwrap().next().unwrap().unwrap().path();
+    assert!(prompt.contains(&*handoff.to_string_lossy()));
+    assert!(std::fs::read_to_string(handoff).unwrap().contains("seguir con T2"));
+
+    // The worker still knows its leader by the old ID.
+    let receipt = hub
+        .send_local_message_inner(SendLocalMessageRequest {
+            to: "boss".to_string(),
+            text: "terminé".to_string(),
+            from_session_id: Some("w1".to_string()),
+            from_session_query: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt.to_session_id, "fresh-1");
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn relaying_a_worker_keeps_its_role_and_tells_the_leader() {
+    let (fake, hub) = setup();
+    hub.start_relay("w1", "resumen").expect("relay");
+    wait_for("leader notice", || written(&fake, "boss").contains("Aviso de relevo")).await;
+
+    let new = session(&fake, "fresh-1");
+    assert_eq!(new.spawned_by.as_deref(), Some("boss"));
+    assert_eq!(session(&fake, "w1").spawned_by, None);
+    assert_eq!(hub.handle_hook_event("fresh-1", "claude", &prompt_event("hola")), None);
+    let prompt = written(&fake, "fresh-1");
+    assert!(prompt.contains("velox msg \"boss\"") && !prompt.contains("auto-orchestration]"));
+
+    // Still in its turn: it sleeps when that ends, once.
+    assert!(is_live_status(session(&fake, "w1").status));
+    hub.handle_hook_event("w1", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("worker asleep", || session(&fake, "w1").status == SessionStatus::Sleeping).await;
+    assert_eq!(hub.relay_phase("w1"), None);
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn relay_is_refused_while_off() {
+    let (fake, hub) = setup();
+    fake.cfg.lock().unwrap().auto_orchestrate = false;
+    assert!(hub.start_relay("boss", "x").is_err());
+    assert_eq!(fake.list_sessions().len(), 2);
+}
+
+#[tokio::test]
+async fn limits_are_per_leader_and_configurable_and_workers_cannot_spawn() {
+    let (fake, hub) = setup();
+    let add = |id: &str| {
+        let mut w = record(id, id);
+        w.spawned_by = Some("boss".to_string());
+        fake.sessions.lock().unwrap().push(w);
+    };
+    let check = |spawner: &str| {
+        let tracker = hub.spawn_tracker.lock().unwrap();
+        hub.spawn_limit_error(&tracker, &fake.list_sessions(), spawner)
+    };
+    add("w2");
+    assert_eq!(check("boss"), None);
+    *hub.spawn_tracker.lock().unwrap().in_flight.entry("boss".into()).or_default() += 1;
+    assert!(check("boss").unwrap().contains("(3/3)"), "a spawn in progress counts");
+    assert_eq!(check("other"), None);
+
+    // Raising it past the global maximum works too.
+    for i in 3..8 {
+        add(&format!("w{i}"));
+    }
+    fake.cfg.lock().unwrap().max_workers_per_task = 10;
+    assert_eq!(check("boss"), None);
+
+    let req = |from: &str, effort: Option<&str>| SpawnSessionRequest {
+        task: "x".to_string(),
+        preset: None,
+        branch: None,
+        base_branch: None,
+        model: None,
+        effort: effort.map(str::to_string),
+        title: None,
+        from_session_id: Some(from.to_string()),
+        from_session_query: None,
+    };
+    let err = hub.spawn_session_inner(req("w1", None)).await.unwrap_err();
+    assert!(err.to_string().contains("Workers cannot spawn"));
+    let err = hub.spawn_session_inner(req("boss", Some("turbo"))).await.unwrap_err();
+    assert!(err.to_string().contains("Invalid effort"));
+}
+
+#[tokio::test]
+async fn a_leader_only_puts_its_own_workers_to_sleep() {
+    let (fake, hub) = setup();
+    fake.sessions.lock().unwrap().push(record("mine", "Personal"));
+    assert!(hub.sleep_worker("boss", "Personal").await.is_err());
+    assert_eq!(hub.sleep_worker("boss", "Worker").await.unwrap(), "Worker");
+    assert_eq!(session(&fake, "w1").status, SessionStatus::Sleeping);
+    assert!(is_live_status(session(&fake, "mine").status));
+}
+
+#[tokio::test]
+async fn closing_a_relay_never_loses_the_old_session_stop() {
+    let (_, hub) = setup();
+    // Turn already over: sleep now, nothing left to wait for.
+    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: true }));
+    assert!(hub.close_relay("s1"));
+    assert_eq!(hub.relay_phase("s1"), None);
+    // Still working: sleep when its turn ends.
+    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: false }));
+    assert!(!hub.close_relay("s1"));
+    assert_eq!(hub.relay_phase("s1"), Some(RelayPhase::SleepOnStop));
+}

@@ -86,27 +86,66 @@ pub fn claude_hook_command(script_path: &Path) -> String {
     )
 }
 
-/// Build the Claude Code `--settings` JSON payload that registers Velox's `SessionStart` hook.
-/// Claude Code merges `--settings` hooks with the user's own `settings.json` hooks.
-pub fn build_claude_settings_json(script_path: &Path) -> String {
+/// Build the Claude Code `--settings` JSON payload that registers Velox's hooks: `SessionStart`
+/// (unless the profile already has it) and, when the gateway is up, the orchestration events as
+/// HTTP hooks so no process starts on every prompt. Claude Code merges `--settings` hooks with the
+/// user's own `settings.json` hooks.
+pub fn build_claude_settings_json(
+    script_path: &Path,
+    with_session_start: bool,
+    gateway_url: Option<&str>,
+) -> String {
     let cmd = claude_hook_command(script_path);
-    let doc = json!({
-        "hooks": {
-            "SessionStart": [
-                {
-                    "matcher": "*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": cmd,
-                            "timeout": 15
-                        }
-                    ]
-                }
-            ]
+    let mut events = Map::new();
+    if with_session_start {
+        events.insert(
+            "SessionStart".to_string(),
+            json!([{
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": cmd, "timeout": 15 }]
+            }]),
+        );
+    }
+    if let Some(url) = gateway_url {
+        for event in ["UserPromptSubmit", "Stop"] {
+            events.insert(
+                event.to_string(),
+                json!([{ "hooks": [{
+                    "type": "http",
+                    "url": format!("{}/hooks/claude", url.trim_end_matches('/')),
+                    "headers": { "X-Velox-Session": "$VELOX_SESSION_ID" },
+                    "allowedEnvVars": ["VELOX_SESSION_ID"],
+                    "timeout": 5
+                }] }]),
+            );
         }
-    });
+    }
+    let doc = json!({ "hooks": events });
     serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+/// Writes the `--settings` file for a Claude tab launched by Velox, or returns `None` when there is
+/// nothing to add.
+pub fn write_claude_launch_settings(
+    with_session_start: bool,
+    gateway_url: Option<&str>,
+) -> Option<PathBuf> {
+    if !with_session_start && gateway_url.is_none() {
+        return None;
+    }
+    let path = hooks_dir().join(if with_session_start {
+        "claude-launch-full.json"
+    } else {
+        "claude-launch.json"
+    });
+    let json = build_claude_settings_json(&hook_script_path(), with_session_start, gateway_url);
+    match write_if_changed(&path, &json) {
+        Ok(()) => Some(path),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), %err, "Failed to write Velox Claude launch settings");
+            None
+        }
+    }
 }
 
 fn is_velox_claude_session_hook_cmd(cmd: &str) -> bool {
@@ -294,6 +333,13 @@ pub fn upsert_agy_hooks_json(hooks_path: &Path) -> Result<(), String> {
                 "command": cmd,
                 "timeout": 10
             }
+        ],
+        "Stop": [
+            {
+                "type": "command",
+                "command": cmd,
+                "timeout": 10
+            }
         ]
     });
 
@@ -323,7 +369,7 @@ pub fn ensure_agent_hooks() -> Option<PathBuf> {
     }
 
     let settings = claude_settings_path();
-    let claude_json = build_claude_settings_json(&script);
+    let claude_json = build_claude_settings_json(&script, true, None);
     let claude_ready = match write_if_changed(&settings, &claude_json) {
         Ok(()) => true,
         Err(err) => {
@@ -395,6 +441,24 @@ mod tests {
             Some("evilpath".to_string())
         );
         assert_eq!(sanitize_session_id("..."), None);
+    }
+
+    #[test]
+    fn claude_settings_add_http_events_only_with_a_gateway() {
+        let script = Path::new("C:\\velox\\session-link.ps1");
+        let events = |start: bool, url: Option<&str>| -> Value {
+            serde_json::from_str::<Value>(&build_claude_settings_json(script, start, url)).unwrap()["hooks"]
+                .clone()
+        };
+        let all = events(true, Some("http://127.0.0.1:43111/"));
+        assert_eq!(all["SessionStart"][0]["hooks"][0]["type"], "command");
+        for event in ["UserPromptSubmit", "Stop"] {
+            let hook = &all[event][0]["hooks"][0];
+            assert_eq!(hook["url"], "http://127.0.0.1:43111/hooks/claude");
+            assert_eq!(hook["allowedEnvVars"][0], "VELOX_SESSION_ID");
+        }
+        assert!(events(false, Some("http://x"))["SessionStart"].is_null());
+        assert!(events(true, None)["Stop"].is_null());
     }
 
     #[test]

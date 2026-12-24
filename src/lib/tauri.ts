@@ -44,6 +44,7 @@ import type {
   GitRepoInfo,
   RemoveWorktreeMode,
   RemoveWorktreeResult,
+  SessionRelayedEvent,
   SpawnRequestTicket,
   WorktreeRemovalPreview,
 } from "../types/ipc";
@@ -228,6 +229,9 @@ function createDevMockApi() {
     orchestration: {
       maxSpawned: 6,
       autoApproveSpawn: false,
+      autoOrchestrate: false,
+      maxWorkersPerTask: 3,
+      relayTokens: 150_000,
     },
   };
 
@@ -1028,6 +1032,7 @@ function createDevMockApi() {
         updatedAt: new Date().toISOString(),
       })),
     onSpawnRequestsUpdated: async (): Promise<UnlistenFn> => () => {},
+    onSessionRelayed: async (): Promise<UnlistenFn> => () => {},
     // == Lane K ==
     ...createConnectorsMock(),
   };
@@ -1266,6 +1271,8 @@ const tauriApi = {
     cb: (tickets: SpawnRequestTicket[]) => void,
   ): Promise<UnlistenFn> =>
     listen<SpawnRequestTicket[]>("orchestration-spawns-updated", (e) => cb(e.payload)),
+  onSessionRelayed: (cb: (event: SessionRelayedEvent) => void): Promise<UnlistenFn> =>
+    listen<SessionRelayedEvent>("session-relayed", (e) => cb(e.payload)),
   // == Lane K ==
   ...connectorsTauriApi,
 };

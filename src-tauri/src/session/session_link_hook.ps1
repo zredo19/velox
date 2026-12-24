@@ -37,6 +37,37 @@ try {
 }
 if ($null -eq $payload) { Exit-Hook }
 
+# AGY prompt and stop events: Velox decides what the agent is told (nothing unless
+# auto-orchestration is on). Any failure stays silent so it never gets in the agent's way.
+# Claude Code calls the same endpoint directly through an HTTP hook.
+function Invoke-Orchestration {
+    if ([string]::IsNullOrWhiteSpace($env:VELOX_GATEWAY_URL)) { return $null }
+    try {
+        $bytes = $utf8NoBom.GetBytes($inputText)
+        $req = [System.Net.HttpWebRequest]::Create($env:VELOX_GATEWAY_URL.TrimEnd("/") + "/hooks/agy")
+        $req.Method = "POST"
+        $req.ContentType = "application/json; charset=utf-8"
+        $req.Accept = "application/json"
+        $req.Headers.Add("X-Velox-Session", $safeVeloxId)
+        $req.Timeout = 3000
+        $req.ReadWriteTimeout = 3000
+        $req.Proxy = $null
+        $stream = $req.GetRequestStream()
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        $resp = $req.GetResponse()
+        try {
+            $reader = [System.IO.StreamReader]::new($resp.GetResponseStream(), $utf8NoBom)
+            $text = $reader.ReadToEnd()
+        } finally {
+            $resp.Dispose()
+        }
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        return $text
+    } catch {
+        return $null
+    }
+}
+
 $agentSessionId = $null
 $transcriptPath = $null
 $cwd = $null
@@ -153,6 +184,14 @@ try {
 } catch {
     if ($tmpPath -and (Test-Path -LiteralPath $tmpPath -PathType Leaf)) {
         Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($AgentKind -eq "agy") {
+    $text = Invoke-Orchestration
+    if ($text) {
+        Write-Output $text
+        exit 0
     }
 }
 

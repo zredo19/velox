@@ -446,6 +446,9 @@ mod tests {
                 shared: false,
                 keep_awake: false,
                 worktree: None,
+                spawned_by: None,
+                relayed_to: None,
+                launch_options: None,
             },
             SessionRecord {
                 id: "asleep".to_string(),
@@ -467,6 +470,9 @@ mod tests {
                 shared: false,
                 keep_awake: false,
                 worktree: None,
+                spawned_by: None,
+                relayed_to: None,
+                launch_options: None,
             },
         ];
 
@@ -606,6 +612,9 @@ mod tests {
             shared: false,
             keep_awake: false,
             worktree: None,
+            spawned_by: None,
+            relayed_to: None,
+            launch_options: None,
         };
 
         let sample = monitor.sample_with_agents(&[sleeping], 12.0);

@@ -51,6 +51,61 @@ pub struct SessionRecord {
     /// Git worktree Velox created for this session (None: plain folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeInfo>,
+    /// Session that spawned this one as a worker (None: opened by the user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<String>,
+    /// Fresh session that took over this one's work; messages addressed here go there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relayed_to: Option<String>,
+    /// Model/effort chosen at spawn time, reapplied on every wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_options: Option<LaunchOptions>,
+}
+
+/// Model and reasoning effort for a session, on top of its preset.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+impl LaunchOptions {
+    /// Trims, validates, and drops empty values. Values end up on a command line, so a model may
+    /// not start with `-` and only uses characters found in real model IDs.
+    pub fn parse(model: Option<&str>, effort: Option<&str>) -> Result<Option<Self>, String> {
+        let clean = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let model = clean(model);
+        let effort = clean(effort).map(|e| e.to_ascii_lowercase());
+        if let Some(m) = &model {
+            let ok = m.len() <= 100
+                && !m.starts_with('-')
+                && m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/-[]".contains(c));
+            if !ok {
+                return Err(format!("Invalid model name: {m}"));
+            }
+        }
+        if let Some(e) = &effort {
+            if !EFFORT_LEVELS.contains(&e.as_str()) {
+                return Err(format!(
+                    "Invalid effort '{e}'. Use one of: {}",
+                    EFFORT_LEVELS.join(", ")
+                ));
+            }
+        }
+        Ok((model.is_some() || effort.is_some()).then_some(Self { model, effort }))
+    }
+}
+
+/// Optional attributes for a session created by orchestration instead of the launcher.
+#[derive(Debug, Clone, Default)]
+pub struct NewSessionExtras {
+    pub spawned_by: Option<String>,
+    pub launch_options: Option<LaunchOptions>,
 }
 
 // == Lane I ==

@@ -45,6 +45,10 @@ export interface SessionRecord {
   // == Round 5 (lane S) ==
   /** Pinned awake: never auto-hibernated nor put to sleep in bulk; woken on startup. */
   keepAwake?: boolean;
+  /** Session that spawned this one as a worker. */
+  spawnedBy?: string | null;
+  /** Fresh session that took over this one's work. */
+  relayedTo?: string | null;
 }
 
 // == Lane I ==
@@ -530,6 +534,18 @@ export interface OrchestrationConfig {
   maxSpawned: number;
   /** Allow agents to create worker sessions without asking the user first (off by default). */
   autoApproveSpawn: boolean;
+  /** Master switch: sessions split work into workers and relay full contexts on their own. */
+  autoOrchestrate: boolean;
+  /** Live workers one leader may have at once while autoOrchestrate is on (default: 3). */
+  maxWorkersPerTask: number;
+  /** Context tokens at which a session hands over to a fresh one; 0 disables it. */
+  relayTokens: number;
+}
+
+/** A fresh session took over the work of one whose context was full. */
+export interface SessionRelayedEvent {
+  oldSessionId: string;
+  newSessionId: string;
 }
 
 export type SpawnRequestState = "pending" | "approved" | "rejected" | "expired";

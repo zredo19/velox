@@ -20,4 +20,14 @@ pub trait BuiltinMcp: Send + Sync {
     ) -> BoxFuture<'_, Option<Value>> {
         self.handle_jsonrpc(request)
     }
+
+    /// Answers an agent lifecycle hook with its JSON output, if there is anything to say.
+    fn handle_agent_hook(
+        &self,
+        _session_id: &str,
+        _agent: &str,
+        _payload: Value,
+    ) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async { None })
+    }
 }

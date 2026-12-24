@@ -77,6 +77,8 @@ pub async fn spawn_graph_worker(
             preset,
             branch,
             base_branch: None,
+            model: None,
+            effort: None,
             title,
             from_session_id: Some(leader_session_id),
             from_session_query: None,

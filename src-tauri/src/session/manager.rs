@@ -1,12 +1,12 @@
 use crate::domain::agent::{
-    agy_auth_log_path, build_default_presets, prepare_agent_profile,
+    agy_auth_log_path, apply_launch_options, build_default_presets, prepare_agent_profile,
     resolve_launch_spec_with_options, AgentKind, AgyProfileLease,
     AgentLaunch, AgentPreset, AgentSpawnSpec, SessionLaunchContext,
 };
 use crate::domain::config::VeloxConfig;
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{
-    PtyOutputEvent, SessionRecord, SessionStatus, SessionUpdatedEvent, WorktreeInfo,
+    NewSessionExtras, PtyOutputEvent, SessionRecord, SessionStatus, SessionUpdatedEvent, WorktreeInfo,
 };
 use crate::pty::manager::{ExitCallback, OutputCallback, PtyManager, StreamPos};
 use crate::session::bootstrap::velox_cli_bin_dir;
@@ -19,7 +19,7 @@ use crate::session::detector::{
 };
 use crate::session::links::{
     agent_links_dir, claude_profile_has_velox_hook, ensure_agent_hooks, read_agent_link_from,
-    remove_agent_link, AgentLinkRecord,
+    remove_agent_link, write_claude_launch_settings, AgentLinkRecord,
 };
 use crate::session::frame::encode_frame;
 use crate::session::store::{awake_session_ids, load_sessions, save_sessions};
@@ -192,6 +192,7 @@ impl SessionManager {
         title: Option<String>,
         cols: u16,
         rows: u16,
+        extras: NewSessionExtras,
     ) -> VeloxResult<SessionRecord> {
         let app = self
             .app_handle
@@ -210,6 +211,7 @@ impl SessionManager {
             cols,
             rows,
             Some(worktree),
+            extras,
         )?;
         let _ = app.emit(
             "session-updated",
@@ -218,6 +220,82 @@ impl SessionManager {
             },
         );
         Ok(record)
+    }
+
+    fn stored_app_handle(&self) -> VeloxResult<AppHandle> {
+        self.app_handle
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                VeloxError::InvalidInput("Application handle is not initialized yet".to_string())
+            })
+    }
+
+    /// Opens a fresh conversation with the same agent, folder, and options as `session_id`. The
+    /// worktree metadata stays with the original until the handover is confirmed.
+    pub fn create_successor_headless(
+        &self,
+        session_id: &str,
+        title: String,
+        cols: u16,
+        rows: u16,
+    ) -> VeloxResult<SessionRecord> {
+        let app = self.stored_app_handle()?;
+        let old = self
+            .get_session(session_id)
+            .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
+        let record = self.create_session_with_worktree(
+            &app,
+            &old.preset_id,
+            Some(old.cwd),
+            Some(title),
+            cols,
+            rows,
+            None,
+            NewSessionExtras {
+                spawned_by: old.spawned_by,
+                launch_options: old.launch_options,
+            },
+        )?;
+        let _ = app.emit(
+            "session-updated",
+            SessionUpdatedEvent {
+                session: record.clone(),
+            },
+        );
+        Ok(record)
+    }
+
+    pub fn sleep_session_headless(&self, session_id: &str) -> VeloxResult<SessionRecord> {
+        self.sleep_session(&self.stored_app_handle()?, session_id)
+    }
+
+    /// Edits a session's metadata, then persists it and notifies the UI.
+    pub fn update_session_headless(
+        &self,
+        session_id: &str,
+        update: &mut dyn FnMut(&mut SessionRecord),
+    ) -> VeloxResult<SessionRecord> {
+        let updated = {
+            let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let record = guard
+                .iter_mut()
+                .find(|s| s.id == session_id)
+                .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
+            update(record);
+            record.clone()
+        };
+        self.persist_current_sessions();
+        if let Ok(app) = self.stored_app_handle() {
+            let _ = app.emit(
+                "session-updated",
+                SessionUpdatedEvent {
+                    session: updated.clone(),
+                },
+            );
+        }
+        Ok(updated)
     }
 
     fn bump_spawn_token(&self, session_id: &str) -> u64 {
@@ -323,11 +401,9 @@ impl SessionManager {
         };
         let claude_settings = if preset.kind == AgentKind::Claude {
             let fallback = self.ensure_claude_settings_path();
-            if claude_profile_has_velox_hook(preset.profile.as_deref()) {
-                None
-            } else {
-                fallback
-            }
+            let has_hook = claude_profile_has_velox_hook(preset.profile.as_deref());
+            write_claude_launch_settings(!has_hook, gateway_url.as_deref())
+                .or_else(|| fallback.filter(|_| !has_hook))
         } else {
             if preset.kind == AgentKind::Agy {
                 let _ = self.ensure_claude_settings_path();
@@ -632,7 +708,16 @@ impl SessionManager {
         cols: u16,
         rows: u16,
     ) -> VeloxResult<SessionRecord> {
-        self.create_session_with_worktree(app, preset_id, cwd, title, cols, rows, None)
+        self.create_session_with_worktree(
+            app,
+            preset_id,
+            cwd,
+            title,
+            cols,
+            rows,
+            None,
+            NewSessionExtras::default(),
+        )
     }
 
     // == Lane I ==
@@ -646,9 +731,13 @@ impl SessionManager {
         cols: u16,
         rows: u16,
         worktree: Option<WorktreeInfo>,
+        extras: NewSessionExtras,
     ) -> VeloxResult<SessionRecord> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let preset = self.find_preset(preset_id)?.clone();
+        let mut preset = self.find_preset(preset_id)?.clone();
+        if let Some(options) = &extras.launch_options {
+            apply_launch_options(&mut preset, options);
+        }
 
         // Resolve working directory and persist in recent_dirs without holding config lock across sync_all
         let (resolved_cwd, cfg_to_save) = {
@@ -703,6 +792,9 @@ impl SessionManager {
             shared: false,
             keep_awake: false,
             worktree,
+            spawned_by: extras.spawned_by,
+            relayed_to: None,
+            launch_options: extras.launch_options,
         };
 
         // Insert record before spawn so early PTY output callbacks find the session
@@ -1007,6 +1099,12 @@ impl SessionManager {
                         }
                     }
                 }
+            }
+        }
+
+        if let Some(options) = &existing.launch_options {
+            if preset.kind == existing.agent_kind {
+                apply_launch_options(&mut preset, options);
             }
         }
 
@@ -2634,6 +2732,9 @@ mod tests {
             shared: false,
             keep_awake: false,
             worktree: None,
+            spawned_by: None,
+            relayed_to: None,
+            launch_options: None,
         }
     }
 

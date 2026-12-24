@@ -114,7 +114,7 @@ export const SETTINGS_INDEX: readonly SettingIndexEntry[] = [
     section: "sessions",
     titleKey: "settings.orchestration.title",
     descKey: "settings.orchestration.autoApproveHint",
-    keywords: "orchestration spawn workers worktree auto approve max orquestacion trabajadores",
+    keywords: "orchestration spawn workers worktree auto approve max orquestacion trabajadores automatica subagentes relevo contexto tokens relay",
   },
 
   // MCP
@@ -343,6 +343,9 @@ export interface PortableVeloxSettings {
   orchestration?: {
     maxSpawned: number;
     autoApproveSpawn: boolean;
+    autoOrchestrate?: boolean;
+    maxWorkersPerTask?: number;
+    relayTokens?: number;
   };
 }
 
@@ -397,6 +400,9 @@ export function buildSettingsExport(
     settings.orchestration = {
       maxSpawned: config.orchestration.maxSpawned,
       autoApproveSpawn: config.orchestration.autoApproveSpawn,
+      autoOrchestrate: config.orchestration.autoOrchestrate,
+      maxWorkersPerTask: config.orchestration.maxWorkersPerTask,
+      relayTokens: config.orchestration.relayTokens,
     };
   }
   const payload: SettingsExportPayload = {
@@ -564,7 +570,16 @@ export function parseSettingsImport(rawJson: string): SettingsImportResult {
         : undefined;
     const autoApproveSpawn = typeof o.autoApproveSpawn === "boolean" ? o.autoApproveSpawn : undefined;
     if (maxSpawned !== undefined && autoApproveSpawn !== undefined) {
-      configPatch.orchestration = { maxSpawned, autoApproveSpawn };
+      // Files exported before these settings existed get the defaults.
+      const intIn = (v: unknown, min: number, max: number, fallback: number) =>
+        typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : fallback;
+      configPatch.orchestration = {
+        maxSpawned,
+        autoApproveSpawn,
+        autoOrchestrate: o.autoOrchestrate === true,
+        maxWorkersPerTask: intIn(o.maxWorkersPerTask, 1, 20, 3),
+        relayTokens: intIn(o.relayTokens, 0, 2_000_000, 150_000),
+      };
       appliedCount++;
     }
   }

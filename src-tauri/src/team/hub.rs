@@ -2,9 +2,11 @@
 //! `TeamApi` implementation.
 
 use crate::domain::agent::{AgentKind, AgentPreset};
-use crate::domain::config::{default_max_spawned, PeerConfig, TeamConfig};
+use crate::domain::config::{default_max_spawned, OrchestrationConfig, PeerConfig, TeamConfig};
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::domain::session::{SessionRecord, SessionStatus, WorktreeInfo};
+use crate::domain::session::{
+    LaunchOptions, NewSessionExtras, SessionRecord, SessionStatus, WorktreeInfo,
+};
 use crate::git::ops as git_ops;
 use crate::git::slug as git_slug;
 use crate::git::RemoveWorktreeMode;
@@ -54,6 +56,9 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+
+mod orchestration;
+use orchestration::RelayPhase;
 
 const DEFAULT_PTY_COLS: u16 = 120;
 const DEFAULT_PTY_ROWS: u16 = 30;
@@ -116,6 +121,7 @@ pub trait LocalSessions: Send + Sync {
         _title: Option<String>,
         _cols: u16,
         _rows: u16,
+        _extras: NewSessionExtras,
     ) -> VeloxResult<SessionRecord> {
         Err(VeloxError::InvalidInput(
             "Creating worktree sessions is not supported by this backend".to_string(),
@@ -136,6 +142,45 @@ pub trait LocalSessions: Send + Sync {
 
     fn list_presets(&self) -> Vec<AgentPreset> {
         Vec::new()
+    }
+
+    fn orchestration(&self) -> OrchestrationConfig {
+        OrchestrationConfig {
+            max_spawned: self.orchestration_max_spawned(),
+            auto_approve_spawn: self.orchestration_auto_approve_spawn(),
+            ..OrchestrationConfig::default()
+        }
+    }
+
+    /// Opens a fresh conversation with the same agent, folder, and options as `session_id`.
+    fn create_successor(
+        &self,
+        _session_id: &str,
+        _title: String,
+        _cols: u16,
+        _rows: u16,
+    ) -> VeloxResult<SessionRecord> {
+        Err(VeloxError::InvalidInput(
+            "Relaying sessions is not supported by this backend".to_string(),
+        ))
+    }
+
+    fn sleep_session(&self, _session_id: &str) -> VeloxResult<SessionRecord> {
+        Err(VeloxError::InvalidInput(
+            "Putting sessions to sleep is not supported by this backend".to_string(),
+        ))
+    }
+
+    fn update_session(
+        &self,
+        session_id: &str,
+        _update: &mut dyn FnMut(&mut SessionRecord),
+    ) -> VeloxResult<SessionRecord> {
+        Err(VeloxError::SessionNotFound(session_id.to_string()))
+    }
+
+    fn handoffs_dir(&self) -> PathBuf {
+        crate::domain::config::velox_config_dir().join("handoffs")
     }
 }
 
@@ -185,8 +230,37 @@ impl LocalSessions for SessionManager {
         title: Option<String>,
         cols: u16,
         rows: u16,
+        extras: NewSessionExtras,
     ) -> VeloxResult<SessionRecord> {
-        SessionManager::create_worktree_session_headless(self, preset_id, worktree, title, cols, rows)
+        SessionManager::create_worktree_session_headless(
+            self, preset_id, worktree, title, cols, rows, extras,
+        )
+    }
+
+    fn orchestration(&self) -> OrchestrationConfig {
+        SessionManager::get_config(self).orchestration
+    }
+
+    fn create_successor(
+        &self,
+        session_id: &str,
+        title: String,
+        cols: u16,
+        rows: u16,
+    ) -> VeloxResult<SessionRecord> {
+        SessionManager::create_successor_headless(self, session_id, title, cols, rows)
+    }
+
+    fn sleep_session(&self, session_id: &str) -> VeloxResult<SessionRecord> {
+        SessionManager::sleep_session_headless(self, session_id)
+    }
+
+    fn update_session(
+        &self,
+        session_id: &str,
+        update: &mut dyn FnMut(&mut SessionRecord),
+    ) -> VeloxResult<SessionRecord> {
+        SessionManager::update_session_headless(self, session_id, update)
     }
 
     fn git_worktree_root(&self) -> String {
@@ -443,6 +517,10 @@ pub struct TeamHub {
     spawn_tracker: Mutex<SpawnTracker>,
     /// Approval queue and history for `session_spawn` requests (30-min expiry while pending).
     spawn_requests: Mutex<Vec<SpawnRequestEntry>>,
+    /// Sessions being replaced by a fresh one, keyed by the old session.
+    relays: Mutex<HashMap<String, RelayPhase>>,
+    /// Last prompt each AGY session was given the orchestration policy for.
+    agy_prompts: Mutex<HashMap<String, String>>,
     tick_notify: Notify,
     shutting_down: AtomicBool,
     lifecycle: tokio::sync::Mutex<LifecycleHandles>,
@@ -541,6 +619,8 @@ impl TeamHub {
             // == Lane I ==
             spawn_tracker: Mutex::new(SpawnTracker::default()),
             spawn_requests: Mutex::new(Vec::new()),
+            relays: Mutex::new(HashMap::new()),
+            agy_prompts: Mutex::new(HashMap::new()),
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
@@ -3198,22 +3278,13 @@ impl TeamHub {
             )));
         }
 
+        let target = self.resolve_message_target(&req.to).await?;
         let all_sessions = self.sessions.list_sessions();
         let candidates: Vec<SessionRecord> = all_sessions
             .iter()
             .filter(|s| s.status != SessionStatus::Exited)
             .cloned()
             .collect();
-
-        let target = resolve_session_by_query(
-            &candidates,
-            &req.to,
-            "this machine",
-            |s| &s.id,
-            |s| &s.title,
-        )
-        .map_err(VeloxError::InvalidInput)?
-        .clone();
 
         let has_explicit_sender = req
             .from_session_id
@@ -3884,6 +3955,23 @@ impl TeamApi for TeamHub {
             .collect()
     }
 
+    fn agent_hook_event(&self, session_id: &str, agent: &str, payload: &Value) -> Option<Value> {
+        self.handle_hook_event(session_id, agent, payload)
+    }
+
+    fn relay_session(&self, session_id: &str, handoff: &str) -> VeloxResult<String> {
+        self.start_relay(session_id, handoff)
+    }
+
+    fn sleep_worker_session(
+        &self,
+        caller_id: &str,
+        worker: &str,
+    ) -> BoxFuture<'_, VeloxResult<String>> {
+        let (caller_id, worker) = (caller_id.to_string(), worker.to_string());
+        Box::pin(async move { self.sleep_worker(&caller_id, &worker).await })
+    }
+
     // == Lane I ==
     fn spawn_session(
         &self,
@@ -3925,20 +4013,32 @@ struct SpawnRequestEntry {
 struct SpawnTracker {
     /// `worker_session_id -> spawner_session_id`
     workers: HashMap<String, String>,
-    /// Number of spawns currently creating a worktree / session.
-    in_flight: usize,
+    /// Spawns currently creating a worktree / session, per spawner.
+    in_flight: HashMap<String, usize>,
+}
+
+impl SpawnTracker {
+    fn release(&mut self, spawner_id: &str) {
+        if let Some(n) = self.in_flight.get_mut(spawner_id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.in_flight.remove(spawner_id);
+            }
+        }
+    }
 }
 
 struct InFlightSpawnGuard<'a> {
     tracker: &'a Mutex<SpawnTracker>,
+    spawner_id: String,
     committed: bool,
 }
 
 impl<'a> InFlightSpawnGuard<'a> {
-    fn commit(mut self, worker_id: String, spawner_id: String) {
+    fn commit(mut self, worker_id: String) {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        guard.in_flight = guard.in_flight.saturating_sub(1);
-        guard.workers.insert(worker_id, spawner_id);
+        guard.release(&self.spawner_id);
+        guard.workers.insert(worker_id, self.spawner_id.clone());
         self.committed = true;
     }
 }
@@ -3947,7 +4047,7 @@ impl Drop for InFlightSpawnGuard<'_> {
     fn drop(&mut self) {
         if !self.committed {
             let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-            guard.in_flight = guard.in_flight.saturating_sub(1);
+            guard.release(&self.spawner_id);
         }
     }
 }
@@ -4141,28 +4241,6 @@ impl TeamHub {
         }
     }
 
-    fn count_live_spawned(&self, all_sessions: &[SessionRecord]) -> (usize, usize) {
-        let max_spawned = self.sessions.orchestration_max_spawned();
-        let live_ids: HashSet<&str> = all_sessions
-            .iter()
-            .filter(|s| is_live_status(s.status))
-            .map(|s| s.id.as_str())
-            .collect();
-        let known_ids: HashSet<&str> = all_sessions.iter().map(|s| s.id.as_str()).collect();
-        let mut tracker = self
-            .spawn_tracker
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        tracker.workers.retain(|wid, _| known_ids.contains(wid.as_str()));
-        let live_spawned = tracker
-            .workers
-            .keys()
-            .filter(|wid| live_ids.contains(wid.as_str()))
-            .count()
-            + tracker.in_flight;
-        (live_spawned, max_spawned)
-    }
-
     fn requester_leader_title_for(
         &self,
         caller_id: &str,
@@ -4209,11 +4287,25 @@ impl TeamHub {
             req.from_session_query.as_deref(),
         )?;
 
-        let (live_spawned, max_spawned) = self.count_live_spawned(&all_sessions);
-        if live_spawned >= max_spawned {
-            return Err(VeloxError::InvalidInput(format!(
-                "Spawn limit reached ({live_spawned}/{max_spawned} live agent-spawned workers). Wait for existing workers to finish or raise [orchestration] maxSpawned."
-            )));
+        let orchestration = self.sessions.orchestration();
+        if orchestration.auto_orchestrate && self.is_spawned_worker(&caller) {
+            return Err(VeloxError::InvalidInput(
+                "Workers cannot spawn workers. Do the task yourself, or tell your leader if it needs splitting."
+                    .to_string(),
+            ));
+        }
+        let default_effort = orchestration.auto_orchestrate.then_some("medium");
+        let launch_options = LaunchOptions::parse(
+            req.model.as_deref(),
+            req.effort.as_deref().filter(|e| !e.trim().is_empty()).or(default_effort),
+        )
+        .map_err(VeloxError::InvalidInput)?;
+
+        {
+            let tracker = self.spawn_tracker.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(err) = self.spawn_limit_error(&tracker, &all_sessions, &caller.id) {
+                return Err(VeloxError::InvalidInput(err));
+            }
         }
 
         let presets = self.sessions.list_presets();
@@ -4306,6 +4398,7 @@ impl TeamHub {
             base_branch,
             title,
             task: trimmed_task.to_string(),
+            launch_options,
             session_id: None,
             worktree_path: None,
             message: None,
@@ -4315,7 +4408,7 @@ impl TeamHub {
 
         // By default (`autoApproveSpawn == false`), NO worktree or session is created until the
         // human approves. Queue the request and answer `pending` immediately.
-        if !self.sessions.orchestration_auto_approve_spawn() {
+        if !(orchestration.auto_approve_spawn || orchestration.auto_orchestrate) {
             {
                 let mut guard = self
                     .spawn_requests
@@ -4480,33 +4573,24 @@ impl TeamHub {
         let all_sessions = self.sessions.list_sessions();
 
         // Atomically check and reserve a live spawned worker slot under `[orchestration] maxSpawned`.
-        let max_spawned = self.sessions.orchestration_max_spawned();
         let reservation = {
-            let live_ids: HashSet<&str> = all_sessions
-                .iter()
-                .filter(|s| is_live_status(s.status))
-                .map(|s| s.id.as_str())
-                .collect();
             let known_ids: HashSet<&str> = all_sessions.iter().map(|s| s.id.as_str()).collect();
             let mut tracker = self
                 .spawn_tracker
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             tracker.workers.retain(|wid, _| known_ids.contains(wid.as_str()));
-            let live_spawned = tracker
-                .workers
-                .keys()
-                .filter(|wid| live_ids.contains(wid.as_str()))
-                .count()
-                + tracker.in_flight;
-            if live_spawned >= max_spawned {
-                return Err(VeloxError::InvalidInput(format!(
-                    "Spawn limit reached ({live_spawned}/{max_spawned} live agent-spawned workers). Wait for existing workers to finish or raise [orchestration] maxSpawned."
-                )));
+            if let Some(err) = self.spawn_limit_error(&tracker, &all_sessions, &ticket.from_session_id)
+            {
+                return Err(VeloxError::InvalidInput(err));
             }
-            tracker.in_flight += 1;
+            *tracker
+                .in_flight
+                .entry(ticket.from_session_id.clone())
+                .or_default() += 1;
             InFlightSpawnGuard {
                 tracker: &self.spawn_tracker,
+                spawner_id: ticket.from_session_id.clone(),
                 committed: false,
             }
         };
@@ -4555,6 +4639,10 @@ impl TeamHub {
             Some(title.clone()),
             DEFAULT_PTY_COLS,
             DEFAULT_PTY_ROWS,
+            NewSessionExtras {
+                spawned_by: Some(ticket.from_session_id.clone()),
+                launch_options: ticket.launch_options.clone(),
+            },
         ) {
             Ok(rec) => rec,
             Err(err) => {
@@ -4567,7 +4655,7 @@ impl TeamHub {
             }
         };
 
-        reservation.commit(created.id.clone(), ticket.from_session_id.clone());
+        reservation.commit(created.id.clone());
 
         if let Some(hub) = self.self_weak.upgrade() {
             hub.sync_local_sessions_now();
@@ -5299,6 +5387,9 @@ mod render_tests {
                 shared: true,
                 keep_awake: false,
                 worktree: None,
+                spawned_by: None,
+                relayed_to: None,
+                launch_options: None,
             },
             writes: Mutex::new(Vec::new()),
         });
@@ -5354,6 +5445,9 @@ mod render_tests {
                     shared: true,
                     keep_awake: false,
                     worktree: None,
+                    spawned_by: None,
+                    relayed_to: None,
+                    launch_options: None,
                 }]
             }
             fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
@@ -5486,6 +5580,9 @@ mod render_tests {
             shared: false,
             keep_awake: false,
             worktree: None,
+            spawned_by: None,
+            relayed_to: None,
+            launch_options: None,
         };
 
         let sessions = Arc::new(StaticSessions(vec![
@@ -5632,6 +5729,7 @@ mod render_tests {
                 title: Option<String>,
                 _: u16,
                 _: u16,
+                _: NewSessionExtras,
             ) -> VeloxResult<SessionRecord> {
                 let id = format!("worker-{}", &Uuid::new_v4().to_string()[..8]);
                 let rec = SessionRecord {
@@ -5654,6 +5752,9 @@ mod render_tests {
                     shared: false,
                     keep_awake: false,
                     worktree: Some(worktree),
+                    spawned_by: None,
+                    relayed_to: None,
+                    launch_options: None,
                 };
                 self.sessions.lock().unwrap().push(rec.clone());
                 Ok(rec)
@@ -5692,6 +5793,9 @@ mod render_tests {
             shared: false,
             keep_awake: false,
             worktree: None,
+            spawned_by: None,
+            relayed_to: None,
+            launch_options: None,
         };
 
         let presets = vec![AgentPreset {
@@ -5728,6 +5832,8 @@ mod render_tests {
                 preset: None,
                 branch: None,
                 base_branch: None,
+                model: None,
+                effort: None,
                 title: Some("Arreglar Login".to_string()),
                 from_session_id: Some("leader-1111".to_string()),
                 from_session_query: None,
@@ -5757,6 +5863,8 @@ mod render_tests {
                 preset: None,
                 branch: None,
                 base_branch: None,
+                model: None,
+                effort: None,
                 title: None,
                 from_session_id: Some("leader-1111".to_string()),
                 from_session_query: None,
@@ -5777,6 +5885,8 @@ mod render_tests {
                 preset: None,
                 branch: None,
                 base_branch: None,
+                model: None,
+                effort: None,
                 title: None,
                 from_session_id: Some("leader-1111".to_string()),
                 from_session_query: None,
@@ -5904,6 +6014,8 @@ mod render_tests {
                 preset: None,
                 branch: None,
                 base_branch: None,
+                model: None,
+                effort: None,
                 title: None,
                 from_session_id: Some(spawned_session_id.clone()),
                 from_session_query: None,
@@ -5927,6 +6039,8 @@ mod render_tests {
                 preset: None,
                 branch: None,
                 base_branch: None,
+                model: None,
+                effort: None,
                 title: None,
                 from_session_id: Some("leader-1111".to_string()),
                 from_session_query: None,
@@ -5952,6 +6066,8 @@ mod render_tests {
                 preset: Some("claude".to_string()),
                 branch: None,
                 base_branch: None,
+                model: None,
+                effort: None,
                 title: None,
                 from_session_id: Some("leader-1111".to_string()),
                 from_session_query: None,
@@ -5969,6 +6085,8 @@ mod render_tests {
                 preset: None,
                 branch: None,
                 base_branch: None,
+                model: None,
+                effort: None,
                 title: None,
                 from_session_id: Some("leader-1111".to_string()),
                 from_session_query: None,

@@ -6,10 +6,12 @@ use crate::mcp::backend::{
 use crate::mcp::config::load_backends_config;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use crate::mcp::builtin::BuiltinMcp;
+use crate::team::mcp::TEAM_MCP_NAME;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -226,6 +228,7 @@ impl McpGatewayManager {
                     .route("/health", get(health_route))
                     .route("/status", get(status_route))
                     .route("/mcp/{name}", post(mcp_rpc_route))
+                    .route("/hooks/{agent}", post(agent_hook_route))
                     .route("/mcp/{name}", delete(mcp_delete_route))
                     .route("/admin/sleep/{name}", post(sleep_backend_route))
                     .route("/admin/sleep-all", post(sleep_all_route))
@@ -438,6 +441,26 @@ async fn mcp_rpc_route(
                 "error": { "code": -32000, "message": err.to_string() }
             })),
         ),
+    }
+}
+
+/// Agent lifecycle hooks (Claude Code HTTP hooks, AGY hook script). The body is the hook's input;
+/// the answer is its JSON output, or empty when the agent should carry on undisturbed.
+async fn agent_hook_route(
+    AxumPath(agent): AxumPath<String>,
+    State(mgr): State<McpGatewayManager>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let session_id = extract_velox_session_id(&headers);
+    let handler = mgr.inner.builtins.read().await.get(TEAM_MCP_NAME).cloned();
+    let reply = match (handler, session_id) {
+        (Some(handler), Some(sid)) => handler.handle_agent_hook(&sid, &agent, payload).await,
+        _ => None,
+    };
+    match reply {
+        Some(json) => Json(json).into_response(),
+        None => StatusCode::OK.into_response(),
     }
 }
 
@@ -686,6 +709,56 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             self.seen.lock().unwrap().push(session_id);
             Box::pin(async { Some(json!({ "ok": true })) })
         }
+    }
+
+    struct HookBuiltin;
+
+    impl BuiltinMcp for HookBuiltin {
+        fn handle_jsonrpc(&self, _request: Value) -> crate::team::api::BoxFuture<'_, Option<Value>> {
+            Box::pin(async { None })
+        }
+
+        fn handle_agent_hook(
+            &self,
+            session_id: &str,
+            agent: &str,
+            payload: Value,
+        ) -> crate::team::api::BoxFuture<'_, Option<Value>> {
+            let reply = (payload["say"] == true).then(|| json!({ "sid": session_id, "agent": agent }));
+            Box::pin(async move { reply })
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_hook_route_answers_json_or_an_empty_ok() {
+        let dir = std::env::temp_dir().join(format!("velox-mcp-hook-{}", uuid::Uuid::new_v4()));
+        let mgr = McpGatewayManager::with_schema_cache_path(dir.join("backends.json"), 0, None);
+        mgr.register_builtin(TEAM_MCP_NAME, Arc::new(HookBuiltin)).await;
+        let call = |sid: Option<&str>, payload: Value| {
+            let mut headers = HeaderMap::new();
+            if let Some(sid) = sid {
+                headers.insert("X-Velox-Session", sid.parse().unwrap());
+            }
+            let route = agent_hook_route(
+                AxumPath("claude".to_string()),
+                State(mgr.clone()),
+                headers,
+                Json(payload),
+            );
+            async move {
+                let response = route.await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+                String::from_utf8(body.to_vec()).unwrap()
+            }
+        };
+        let spoken = call(Some("s1"), json!({ "say": true })).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&spoken).unwrap(),
+            json!({ "sid": "s1", "agent": "claude" })
+        );
+        assert_eq!(call(Some("s1"), json!({})).await, "");
+        assert_eq!(call(None, json!({ "say": true })).await, "");
     }
 
     #[tokio::test]

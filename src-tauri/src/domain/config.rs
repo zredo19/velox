@@ -743,6 +743,9 @@ fullControl = true
         assert!(reloaded.orchestration.auto_approve_spawn);
         assert_eq!(legacy.orchestration.max_spawned, default_max_spawned());
         assert!(!legacy.orchestration.auto_approve_spawn);
+        assert!(!legacy.orchestration.auto_orchestrate);
+        assert_eq!(legacy.orchestration.max_workers_per_task, 3);
+        assert_eq!(legacy.orchestration.relay_tokens, 150_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -761,6 +764,14 @@ pub fn default_max_spawned() -> usize {
     6
 }
 
+pub fn default_max_workers_per_task() -> usize {
+    3
+}
+
+pub fn default_relay_tokens() -> u64 {
+    150_000
+}
+
 /// Agent orchestration settings (`[orchestration]` table in config.toml).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -772,6 +783,19 @@ pub struct OrchestrationConfig {
     /// Allow agents to spawn worker sessions without asking the user first (off by default).
     #[serde(default)]
     pub auto_approve_spawn: bool,
+
+    /// Master switch: sessions size each prompt, split work into workers without asking, and hand
+    /// over to a fresh session when their context fills up.
+    #[serde(default)]
+    pub auto_orchestrate: bool,
+
+    /// Live workers one leader may have at once while `auto_orchestrate` is on.
+    #[serde(default = "default_max_workers_per_task")]
+    pub max_workers_per_task: usize,
+
+    /// Context size (tokens) at which a session hands over to a fresh one. `0` disables it.
+    #[serde(default = "default_relay_tokens")]
+    pub relay_tokens: u64,
 }
 
 impl Default for OrchestrationConfig {
@@ -779,6 +803,9 @@ impl Default for OrchestrationConfig {
         Self {
             max_spawned: default_max_spawned(),
             auto_approve_spawn: false,
+            auto_orchestrate: false,
+            max_workers_per_task: default_max_workers_per_task(),
+            relay_tokens: default_relay_tokens(),
         }
     }
 }

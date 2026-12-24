@@ -319,7 +319,10 @@ Usage:
   velox lead [--leader <session>] <session> [<s...>]   Set leader for one or more vassal sessions
   velox unlead [--auto] <session>                      Pin session as independent (--auto: infer again)
   velox spawn "<task>" [--agent <kind>] [--branch <b>] Request a worker session in a new worktree (awaits approval)
+              [--model <m>] [--effort low|medium|high|xhigh|max] [--title <t>]; --file <path> reads the task from a file
   velox spawn --status <requestId> [--json]            Check approval status of a spawn request
+  velox sleep "<worker>"                               Put one of your workers to sleep (branch and conversation are kept)
+  velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context
 "@
 }
 
@@ -377,6 +380,16 @@ function Invoke-VeloxMcp {
     }
 
     return $resp.result
+}
+
+function Read-TextFile {
+    param([string]$Path)
+    try {
+        $full = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
+        return [System.IO.File]::ReadAllText($full, [System.Text.Encoding]::UTF8)
+    } catch {
+        Fail "Could not read file: $Path" 1
+    }
 }
 
 function Write-ToolResult {
@@ -667,6 +680,9 @@ switch ($cmd.ToLowerInvariant()) {
         $baseOpt = $null
         $titleOpt = $null
         $fromOpt = $null
+        $modelOpt = $null
+        $effortOpt = $null
+        $fileOpt = $null
         $positional = New-Object System.Collections.Generic.List[string]
         $i = 0
         while ($i -lt $rest.Count) {
@@ -697,6 +713,24 @@ switch ($cmd.ToLowerInvariant()) {
             if ($a -eq "--base") {
                 if ($i + 1 -ge $rest.Count) { Fail "Missing value after --base" 2 }
                 $baseOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--model" -or $a -eq "-m") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after $a" 2 }
+                $modelOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--effort") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after --effort" 2 }
+                $effortOpt = [string]$rest[$i + 1]
+                $i += 2
+                continue
+            }
+            if ($a -eq "--file" -or $a -eq "-f") {
+                if ($i + 1 -ge $rest.Count) { Fail "Missing value after $a" 2 }
+                $fileOpt = [string]$rest[$i + 1]
                 $i += 2
                 continue
             }
@@ -737,11 +771,15 @@ switch ($cmd.ToLowerInvariant()) {
             exit 0
         }
 
-        if ($positional.Count -lt 1) {
-            Fail "Usage: velox spawn `"<task>`" [--agent claude|agy|codex|opencode] [--branch <branch>]" 2
+        if ($positional.Count -lt 1 -and [string]::IsNullOrWhiteSpace($fileOpt)) {
+            Fail "Usage: velox spawn `"<task>`" [--agent claude|agy|codex|opencode] [--branch <branch>] [--model <model>] [--effort <level>]" 2
         }
 
-        $taskText = ($positional -join " ")
+        $taskText = if (-not [string]::IsNullOrWhiteSpace($fileOpt)) {
+            Read-TextFile $fileOpt
+        } else {
+            ($positional -join " ")
+        }
         $toolArgs = @{ task = $taskText }
         if (-not [string]::IsNullOrWhiteSpace($agentOpt)) {
             $toolArgs["preset"] = $agentOpt
@@ -752,6 +790,12 @@ switch ($cmd.ToLowerInvariant()) {
         if (-not [string]::IsNullOrWhiteSpace($baseOpt)) {
             $toolArgs["baseBranch"] = $baseOpt
         }
+        if (-not [string]::IsNullOrWhiteSpace($modelOpt)) {
+            $toolArgs["model"] = $modelOpt
+        }
+        if (-not [string]::IsNullOrWhiteSpace($effortOpt)) {
+            $toolArgs["effort"] = $effortOpt
+        }
         if (-not [string]::IsNullOrWhiteSpace($titleOpt)) {
             $toolArgs["title"] = $titleOpt
         }
@@ -760,6 +804,22 @@ switch ($cmd.ToLowerInvariant()) {
         }
         $res = Invoke-VeloxMcp -ToolName "session_spawn" -Arguments $toolArgs
         Write-ToolResult -Result $res -JsonOutput $jsonOut
+        exit 0
+    }
+    "sleep" {
+        if ($rest.Count -ne 1 -or $rest[0] -in @("-h", "--help")) {
+            Fail "Usage: velox sleep `"<worker>`"" 2
+        }
+        $res = Invoke-VeloxMcp -ToolName "session_sleep" -Arguments @{ session = [string]$rest[0] }
+        Write-ToolResult -Result $res -JsonOutput $false
+        exit 0
+    }
+    "relay" {
+        if ($rest.Count -ne 2 -or $rest[0] -notin @("--file", "-f")) {
+            Fail "Usage: velox relay --file <handoff.md>" 2
+        }
+        $res = Invoke-VeloxMcp -ToolName "session_relay" -Arguments @{ handoff = (Read-TextFile ([string]$rest[1])) }
+        Write-ToolResult -Result $res -JsonOutput $false
         exit 0
     }
     default {

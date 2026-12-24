@@ -2,7 +2,7 @@
 //! Owned by Lane I.
 
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::domain::session::{SessionRecord, SessionStatus};
+use crate::domain::session::{NewSessionExtras, SessionRecord, SessionStatus};
 use crate::git::ops;
 use crate::git::{
     GitChangesSnapshot, GitCommitResult, GitFileDiff, GitMergeResult, GitPrInfo, GitPrResult,
@@ -58,6 +58,7 @@ pub fn create_worktree_session(
         cols,
         rows,
         Some(worktree.clone()),
+        NewSessionExtras::default(),
     ) {
         Ok(record) => {
             state.team.sync_local_sessions_now();

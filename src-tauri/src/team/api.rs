@@ -210,6 +210,8 @@ pub struct SpawnSessionRequest {
     pub preset: Option<String>,
     pub branch: Option<String>,
     pub base_branch: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub title: Option<String>,
     pub from_session_id: Option<String>,
     pub from_session_query: Option<String>,
@@ -257,6 +259,8 @@ pub struct SpawnRequestTicket {
     pub base_branch: String,
     pub title: String,
     pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_options: Option<crate::domain::session::LaunchOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +452,36 @@ pub trait TeamApi: Send + Sync {
             .into_iter()
             .map(|s| (s.info.id, s.info.title))
             .collect()
+    }
+
+    /// JSON an agent hook should print for `payload`, or `None` to leave the agent alone.
+    fn agent_hook_event(
+        &self,
+        _session_id: &str,
+        _agent: &str,
+        _payload: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Starts handing `session_id` over to a fresh session. Returns the title it keeps.
+    fn relay_session(&self, _session_id: &str, _handoff: &str) -> VeloxResult<String> {
+        Err(crate::domain::error::VeloxError::InvalidInput(
+            "Relaying sessions is not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Puts a worker spawned by `caller_id` to sleep. Returns its title.
+    fn sleep_worker_session(
+        &self,
+        _caller_id: &str,
+        _worker: &str,
+    ) -> BoxFuture<'_, VeloxResult<String>> {
+        Box::pin(async {
+            Err(crate::domain::error::VeloxError::InvalidInput(
+                "Putting sessions to sleep is not supported by this backend".to_string(),
+            ))
+        })
     }
 
     // == Lane I ==

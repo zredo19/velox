@@ -109,6 +109,8 @@ impl TeamMcp {
             // == Lane I ==
             "session_spawn" => self.tool_session_spawn(&args, caller_session_id).await,
             "session_spawn_result" => self.tool_session_spawn_result(&args),
+            "session_sleep" => self.tool_session_sleep(&args, caller_session_id).await,
+            "session_relay" => self.tool_session_relay(&args, caller_session_id),
             "team_list" => self.tool_list(),
             "team_send_task" => self.tool_send_task(&args, caller_session_id).await,
             "team_task_status" => self.tool_task_status(&args),
@@ -462,6 +464,14 @@ impl TeamMcp {
             Ok(v) => v,
             Err(msg) => return tool_error(msg),
         };
+        let model = match optional_string_arg(args, "model") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
+        let effort = match optional_string_arg(args, "effort") {
+            Ok(v) => v,
+            Err(msg) => return tool_error(msg),
+        };
         let from_session = match optional_string_arg(args, "from_session") {
             Ok(v) => v,
             Err(msg) => return tool_error(msg),
@@ -472,6 +482,8 @@ impl TeamMcp {
             preset,
             branch,
             base_branch,
+            model,
+            effort,
             title,
             from_session_id: caller_session_id
                 .map(str::trim)
@@ -506,6 +518,44 @@ impl TeamMcp {
                 })
             }
             Err(err) => tool_error(format!("Failed to spawn worker session: {err}")),
+        }
+    }
+
+    async fn tool_session_sleep(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        caller_session_id: Option<&str>,
+    ) -> Value {
+        let Some(caller) = caller_session_id else {
+            return tool_error("Could not identify calling session (missing X-Velox-Session header)");
+        };
+        let Some(worker) = args.get("session").and_then(Value::as_str) else {
+            return tool_error("Missing required string argument: session");
+        };
+        match self.api.sleep_worker_session(caller, worker).await {
+            Ok(title) => tool_text(format!(
+                "Worker \"{title}\" is asleep. Its branch and conversation are kept; a message wakes it."
+            )),
+            Err(err) => tool_error(format!("Failed to put worker to sleep: {err}")),
+        }
+    }
+
+    fn tool_session_relay(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        caller_session_id: Option<&str>,
+    ) -> Value {
+        let Some(caller) = caller_session_id else {
+            return tool_error("Could not identify calling session (missing X-Velox-Session header)");
+        };
+        let Some(handoff) = args.get("handoff").and_then(Value::as_str) else {
+            return tool_error("Missing required string argument: handoff");
+        };
+        match self.api.relay_session(caller, handoff) {
+            Ok(title) => tool_text(format!(
+                "Relay started: a fresh session is taking over \"{title}\". End your turn now and do no more work here."
+            )),
+            Err(err) => tool_error(format!("Failed to relay session: {err}")),
         }
     }
 
@@ -748,6 +798,23 @@ impl TeamMcp {
 }
 
 impl BuiltinMcp for TeamMcp {
+    fn handle_agent_hook(
+        &self,
+        session_id: &str,
+        agent: &str,
+        payload: Value,
+    ) -> BoxFuture<'_, Option<Value>> {
+        let (api, session_id, agent) =
+            (Arc::clone(&self.api), session_id.to_string(), agent.to_string());
+        // Reads a transcript from disk, so keep it off the async workers.
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || api.agent_hook_event(&session_id, &agent, &payload))
+                .await
+                .ok()
+                .flatten()
+        })
+    }
+
     fn handle_jsonrpc(&self, request: Value) -> BoxFuture<'_, Option<Value>> {
         self.handle_jsonrpc_with_session(request, None)
     }
@@ -837,6 +904,13 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
             "code": code,
             "message": message.into()
         }
+    })
+}
+
+fn tool_text(message: impl Into<String>) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": message.into() }],
+        "isError": false
     })
 }
 
@@ -1429,6 +1503,15 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "description": "Optional tab title for the spawned worker session."
                     },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional model for the worker, as its CLI expects it (e.g. sonnet, opus). Defaults to the agent's own default."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh", "max"],
+                        "description": "Optional reasoning effort. Defaults to medium while auto-orchestration is on. Ignored by opencode."
+                    },
                     "from_session": {
                         "type": "string",
                         "description": "Optional fallback caller session ID or title when X-Velox-Session header is absent."
@@ -1449,6 +1532,34 @@ fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["requestId"]
+            }
+        },
+        {
+            "name": "session_sleep",
+            "description": "Put a worker you spawned to sleep once its work is integrated, freeing a worker slot. Its branch, worktree, and conversation are kept; sending it a message wakes it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": {
+                        "type": "string",
+                        "description": "Title or ID of one of your workers."
+                    }
+                },
+                "required": ["session"]
+            }
+        },
+        {
+            "name": "session_relay",
+            "description": "Hand your session over to a fresh one with empty context, which takes your title, role, leader, and workers. Use it when Velox asks for a context relay or the user requests it. End your turn after it succeeds.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "handoff": {
+                        "type": "string",
+                        "description": "Markdown handoff: original request, decisions, current state, checks, next step, pending questions (max 65536 bytes)."
+                    }
+                },
+                "required": ["handoff"]
             }
         }
     ])
@@ -1766,6 +1877,7 @@ mod tests {
                 preset_id: req.preset.clone().unwrap_or_else(|| "claude".to_string()),
                 preset_label: "Claude Code".to_string(),
                 repo_root: r"C:\tmp\repo".to_string(),
+                launch_options: None,
                 branch: branch.clone(),
                 base_branch: req.base_branch.clone().unwrap_or_else(|| "main".to_string()),
                 title: title.clone(),
@@ -1856,14 +1968,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_exposes_eight_tools_with_approval_direct_messaging_and_graph() {
+    async fn tools_list_exposes_tools_with_approval_direct_messaging_and_graph() {
         let (mcp, _) = make_mcp();
         let resp = mcp
             .handle_jsonrpc(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}))
             .await
             .expect("tools/list");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 12);
 
         let names: Vec<&str> = tools
             .iter()
@@ -1881,7 +1993,9 @@ mod tests {
                 "session_graph",
                 "session_set_leader",
                 "session_spawn",
-                "session_spawn_result"
+                "session_spawn_result",
+                "session_sleep",
+                "session_relay"
             ]
         );
         for tool in tools {
