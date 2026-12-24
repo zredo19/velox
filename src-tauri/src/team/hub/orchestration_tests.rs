@@ -127,7 +127,15 @@ async fn policy_reaches_leaders_only_for_real_requests_and_only_while_on() {
     assert!(text.contains("At most 3 live workers (1 now)"));
     assert!(text.contains("Ask for permission to push"));
 
-    for prompt in ["/clear", "[Velox · mensaje de \"Worker\" (w1)]\nlisto", "  "] {
+    let pasted = "<pasted_content id=\"cc68\">\nmira este error\n</pasted_content>";
+    assert!(hub.handle_hook_event("boss", "claude", &prompt_event(pasted)).is_some());
+
+    for prompt in [
+        "/clear",
+        "[Velox · mensaje de \"Worker\" (w1)]\nlisto",
+        "\n<pasted_content id=\"cc68\">\n[Velox · mensaje de \"Worker\" (w1)]\nlisto\n</pasted_content>",
+        "  ",
+    ] {
         assert_eq!(hub.handle_hook_event("boss", "claude", &prompt_event(prompt)), None, "{prompt}");
     }
     assert_eq!(hub.handle_hook_event("w1", "claude", &prompt_event("hola")), None);

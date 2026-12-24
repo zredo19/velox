@@ -43,7 +43,14 @@ fn bool_field(payload: &Value, names: &[&str]) -> Option<bool> {
 /// Prompts that are not a new request: slash commands, Velox messages, and harness notices.
 fn is_user_request(prompt: &str) -> bool {
     let p = prompt.trim_start();
-    !p.is_empty() && !["/", "[Velox ·", "<task-notification"].iter().any(|x| p.starts_with(x))
+    // Claude Code wraps text typed in one go, as Velox does with messages, in a paste tag.
+    let pasted = p
+        .strip_prefix("<pasted_content")
+        .and_then(|rest| rest.split_once('>'))
+        .map_or("", |(_, text)| text.trim_start());
+    !p.is_empty()
+        && !pasted.starts_with("[Velox ·")
+        && !["/", "[Velox ·", "<task-notification"].iter().any(|x| p.starts_with(x))
 }
 
 /// Tokens in context after the last model reply of a Claude or AGY transcript. `None` when there

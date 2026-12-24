@@ -433,7 +433,8 @@ if ($rawArgs.Count -eq 0) {
 }
 
 $cmd = [string]$rawArgs[0]
-$rest = if ($rawArgs.Count -gt 1) { @($rawArgs[1..($rawArgs.Count - 1)]) } else { @() }
+# The outer @() keeps a single argument as an array; without it $rest[0] is its first letter.
+$rest = @(if ($rawArgs.Count -gt 1) { $rawArgs[1..($rawArgs.Count - 1)] })
 
 switch ($cmd.ToLowerInvariant()) {
     { $_ -in @("-h", "--help", "help") } {
@@ -920,6 +921,15 @@ mod tests {
             .expect("run velox spawn without task");
         assert_eq!(usage_out.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&usage_out.stderr).contains("velox spawn"));
+
+        // A single argument arrives whole, not as its first letter.
+        let single_arg = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .args([ps1_path.to_str().unwrap(), "sleep", "--help"])
+            .output()
+            .expect("run velox sleep --help");
+        assert_eq!(single_arg.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&single_arg.stderr).contains("velox sleep"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

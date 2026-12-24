@@ -1,5 +1,6 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{LaunchOptions, EFFORT_LEVELS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -88,7 +89,7 @@ pub fn find_executable(candidates: &[&str], fallback_paths: &[PathBuf]) -> Optio
     None
 }
 
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -350,6 +351,38 @@ pub fn agy_isolated_env(profile: &str) -> HashMap<String, String> {
 /// credential swap.
 pub fn is_isolated_agy_preset(preset: &AgentPreset) -> bool {
     preset.kind == AgentKind::Agy && preset.args.iter().any(|a| a.starts_with("--app_data_dir="))
+}
+
+/// Adds `workspace` to the folders AGY trusts, so it does not stop at its trust question. AGY
+/// compares exact paths: trusting a parent folder is not enough. Only for folders Velox itself
+/// creates for a worker. `false` when it was already there.
+pub fn trust_agy_workspace(app_data_dir: &Path, workspace: &str) -> VeloxResult<bool> {
+    const KEY: &str = "trustedWorkspaces";
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let path = app_data_dir.join("settings.json");
+    let mut settings: serde_json::Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}'))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(err) => return Err(err.into()),
+    };
+    let trusted = settings
+        .as_object_mut()
+        .map(|s| s.entry(KEY).or_insert_with(|| serde_json::json!([])))
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| {
+            VeloxError::InvalidInput(format!("Unexpected {KEY} in {}", path.display()))
+        })?;
+    if trusted
+        .iter()
+        .any(|t| t.as_str().is_some_and(|t| t.eq_ignore_ascii_case(workspace)))
+    {
+        return Ok(false);
+    }
+    trusted.push(workspace.into());
+    crate::mcp::share::write_json_atomic(&path, &settings, false)?;
+    Ok(true)
 }
 
 /// E-mail of the account an isolated AGY profile is signed in as (from its sign-in file).
@@ -1479,6 +1512,34 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&probe_path);
+    }
+
+    #[test]
+    fn trusting_an_agy_workspace_keeps_other_settings_and_never_touches_a_broken_file() {
+        let dir = std::env::temp_dir().join(format!("velox-agy-trust-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let read = || std::fs::read_to_string(&file).unwrap();
+
+        std::fs::write(&file, r#"{"model":"m","trustedWorkspaces":["C:\\"],"verbosity":"low"}"#).unwrap();
+        assert!(trust_agy_workspace(&dir, "C:\\wt\\w1").unwrap());
+        assert!(!trust_agy_workspace(&dir, "c:\\WT\\w1").unwrap());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&read()).unwrap(),
+            serde_json::json!({
+                "model": "m", "trustedWorkspaces": ["C:\\", "C:\\wt\\w1"], "verbosity": "low"
+            })
+        );
+
+        for broken in ["{ not json", r#"{"trustedWorkspaces":"all"}"#] {
+            std::fs::write(&file, broken).unwrap();
+            assert!(trust_agy_workspace(&dir, "C:\\wt\\w2").is_err());
+            assert_eq!(read(), broken);
+        }
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(trust_agy_workspace(&dir, "C:\\wt\\w1").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

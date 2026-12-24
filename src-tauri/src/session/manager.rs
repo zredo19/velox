@@ -1,6 +1,7 @@
 use crate::domain::agent::{
-    agy_auth_log_path, apply_launch_options, build_default_presets, prepare_agent_profile,
-    resolve_launch_spec_with_options, AgentKind, AgyProfileLease,
+    agy_auth_log_path, agy_isolated_profile_dir, apply_launch_options, build_default_presets,
+    home_dir, is_isolated_agy_preset, prepare_agent_profile, resolve_launch_spec_with_options,
+    trust_agy_workspace, AgentKind, AgyProfileLease,
     AgentLaunch, AgentPreset, AgentSpawnSpec, SessionLaunchContext,
 };
 use crate::domain::config::{velox_config_dir, VeloxConfig};
@@ -823,6 +824,20 @@ impl SessionManager {
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| preset.label.clone())
         });
+
+        // Nobody is watching a worker's terminal to answer AGY's trust question.
+        if preset.kind == AgentKind::Agy && extras.spawned_by.is_some() && worktree.is_some() {
+            let home = home_dir();
+            let data_dir = preset
+                .profile
+                .as_deref()
+                .filter(|_| is_isolated_agy_preset(&preset))
+                .and_then(|p| agy_isolated_profile_dir(&home, p))
+                .unwrap_or_else(|| home.join(".gemini").join("antigravity-cli"));
+            if let Err(err) = trust_agy_workspace(&data_dir, &resolved_cwd) {
+                tracing::warn!(%err, cwd = %resolved_cwd, "Could not mark worker folder as trusted for AGY");
+            }
+        }
 
         let session_id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
