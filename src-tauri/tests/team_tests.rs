@@ -233,6 +233,9 @@ fn make_session(id: &str, title: &str, shared: bool, status: SessionStatus) -> S
         shared,
         keep_awake: false,
         worktree: None,
+        spawned_by: None,
+        relayed_to: None,
+        launch_options: None,
     }
 }
 
