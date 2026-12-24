@@ -1,5 +1,6 @@
 /**
- * The animated wallpaper shared by every agent: a night sky (see nightSky.ts), a glyph-tile
+ * The animated wallpaper shared by every agent: a night sky (see nightSky.ts) with drifting
+ * motes (see skyDrift.ts), a glyph-tile
  * "emblem" top right (see tileEmblem.ts) and a strolling pixel mascot. Each agent only
  * supplies colours, an emblem and a mascot.
  *
@@ -17,8 +18,9 @@ import type { Rect, Scene, SceneLayer } from "../types";
 import { decorBeat } from "../../lib/decorClock";
 import { context2d, createCanvas as makeCanvas, type AnyCanvas, type Ctx2D } from "./canvas";
 import { hexToRgb } from "./color";
-import { bayer, mulberry32, smoothstep } from "./dither";
+import { mulberry32 } from "./dither";
 import { createNightSky } from "./nightSky";
+import { createSkyDrift } from "./skyDrift";
 import type { Emblem } from "./tileEmblem";
 
 /* Emblem placement, as fractions of the terminal area. */
@@ -27,14 +29,10 @@ const EMBLEM_Y = 0.29;
 const NARROW = 640;
 const SPARKS = 7;
 
-/** Dot grid of the daylight clouds. */
-const DOT_CELL = 6;
-const DOT = 3;
 const HALO_REACH = 1.6;
 
-const AMBIENT_COUNT = 60;
-/** The night sky is busy enough: only a few glyphs float in it. */
-const AMBIENT_COUNT_NIGHT = 24;
+/** The sky is busy enough: only a few glyphs float in it. */
+const AMBIENT_COUNT = 24;
 const AMBIENT_FONT_PX = 11;
 
 /** Updates per second of the emblem's light and glyphs; its hover runs on every decorative beat. */
@@ -46,22 +44,6 @@ const MASCOT_RIGHT = 48;
 const MASCOT_BOTTOM = 96;
 const MASCOT_STROLL = 40;
 const MASCOT_STROLL_SPEED = 0.18;
-
-const CLOUDS = [
-  { x: 0.06, y: 0.12, s: 1.0, speed: 0.0055 },
-  { x: 0.38, y: 0.06, s: 0.66, speed: 0.0042 },
-  { x: 0.52, y: 0.4, s: 1.1, speed: 0.0048 },
-  { x: 0.2, y: 0.34, s: 0.8, speed: 0.0034 },
-];
-
-const PUFFS: Array<[number, number, number]> = [
-  [-1.6, 0.25, 0.72],
-  [-0.85, -0.1, 1.0],
-  [0, -0.38, 1.22],
-  [0.9, -0.06, 1.0],
-  [1.7, 0.28, 0.7],
-  [0.15, 0.3, 0.92],
-];
 
 export interface Mascot {
   width: number;
@@ -84,15 +66,16 @@ export interface Mascot {
 export interface SceneStyle {
   seed: number;
   haloColor: string;
-  cloudLow: string;
-  cloudHigh: string;
+  /** Unused since the dotted clouds were removed; still set by some themes. */
+  cloudLow?: string;
+  cloudHigh?: string;
   /** Soft wash around the emblem, painted once as the CSS backdrop. */
   glow: string;
   /** Optional opposing soft celestial wash for multi-stop daylight backdrops. */
   secondaryGlow?: string;
   /** Two colours of the night-sky nebula (defaults to the first ambient / spark colours). */
   nebula?: readonly [string, string];
-  /** Daylight wallpaper: soft dotted clouds and a few flecks instead of the night sky. */
+  /** Light colour mode: the same sky, inked for a light canvas. */
   daylight?: boolean;
   /** Max opacity of drifting ambient glyphs/pixels (defaults to 0.30). */
   ambientAlphaMax?: number;
@@ -118,27 +101,9 @@ interface Sprite {
   height: number;
 }
 
-/** Runs `plot` once for every dot-grid cell of an offscreen canvas of the given CSS size. */
-function rasterise(
-  width: number,
-  height: number,
-  dpr: number,
-  plot: (ctx: Ctx2D, cx: number, cy: number) => void,
-): Sprite {
-  const canvas = makeCanvas(width * dpr, height * dpr);
-  const ctx = context2d(canvas);
-  if (ctx) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    for (let cy = 0; cy * DOT_CELL < height; cy++) {
-      for (let cx = 0; cx * DOT_CELL < width; cx++) plot(ctx, cx, cy);
-    }
-  }
-  return { canvas, width, height };
-}
-
 export function createSpriteScene(style: SceneStyle): Scene {
   const rand = mulberry32(style.seed);
-  const ambient = Array.from({ length: style.daylight ? AMBIENT_COUNT : AMBIENT_COUNT_NIGHT }, (_, i) => ({
+  const ambient = Array.from({ length: AMBIENT_COUNT }, (_, i) => ({
     x: rand(),
     y: rand(),
     glyph: Math.floor(rand() * style.ambientGlyphs.length),
@@ -155,6 +120,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
     tint: style.sparkColors[0],
     day: daylight,
   });
+  const drift = createSkyDrift({ seed: style.seed, colors: style.sparkColors, glow: nebulaA, day: daylight });
   const emblem = style.createEmblem();
   const mascot = style.mascot;
 
@@ -163,13 +129,11 @@ export function createSpriteScene(style: SceneStyle): Scene {
   let left = 0;
   let dpr = 1;
   let radius = 90;
-  let clouds: Sprite[] = [];
   let halo: Sprite | null = null;
   let glyphAtlas: { canvas: AnyCanvas; tile: number } | null = null;
   // Dependency keys so sidebar toggles (contentLeft-only) skip rebuilding identical sprites.
   let atlasDpr = Number.NaN;
   let mascotDpr = Number.NaN;
-  let cloudsKey = "";
   let haloKey = "";
   // Cached layout geometry: avoids per-frame object allocations in the high-refresh loop.
   let cachedCentre = { x: 0, y: 0 };
@@ -184,29 +148,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   const sparkAlpha = style.sparkAlpha ?? 0.75;
   const mascotAlpha = style.mascotAlpha ?? 0.9;
 
-  /* Clouds and halo never change shape, so they are rasterised once per resize
-   * and only moved or faded afterwards. */
-  const buildCloud = (b: number): Sprite => {
-    const w = b * 6;
-    const h = b * 3;
-    const ccx = w / 2 / DOT_CELL;
-    const ccy = (h * 0.58) / DOT_CELL;
-    const bc = b / DOT_CELL;
-    const bottom = ccy + bc * 0.55;
-    return rasterise(w, h, dpr, (ctx, cx, cy) => {
-      const flat = cy > bottom ? 1 - smoothstep(0, 2.2, cy - bottom) : 1;
-      if (flat <= 0) return;
-      let v = 0;
-      for (const [px, py, pr] of PUFFS) {
-        const d = Math.hypot(cx - (ccx + px * bc), cy - (ccy + py * bc)) / (pr * bc);
-        if (d < 1) v = Math.max(v, (1 - smoothstep(0.3, 1, d)) * 0.86 * flat);
-      }
-      if (v <= bayer(cx, cy)) return;
-      ctx.fillStyle = v > 0.7 ? style.cloudHigh : style.cloudLow;
-      ctx.fillRect(cx * DOT_CELL, cy * DOT_CELL, DOT, DOT);
-    });
-  };
-
+  /* The halo never changes shape, so it is rasterised once per resize and only faded afterwards. */
   /** A smooth glow in the theme's halo colour, dense at the core and gone at the edge. */
   const buildHalo = (): Sprite => {
     const far = radius * HALO_REACH;
@@ -245,19 +187,6 @@ export function createSpriteScene(style: SceneStyle): Scene {
 
   /** Rounds a CSS coordinate to the device-pixel grid of a layer whose box starts at `origin`. */
   const snap = (value: number, origin: number) => origin + Math.round((value - origin) * dpr) / dpr;
-
-  const drawClouds = (ctx: Ctx2D, t: number) => {
-    for (let i = 0; i < clouds.length; i++) {
-      const c = CLOUDS[i];
-      const sprite = clouds[i];
-      const span = width + sprite.width;
-      const raw = c.x * width + t * c.speed * width + sprite.width / 2;
-      // Whole device pixels keep the dither dots crisp while the cloud glides.
-      const x = snap((raw % span) - sprite.width, 0);
-      const y = snap(c.y * height - sprite.height * 0.58, 0);
-      ctx.drawImage(sprite.canvas, x, y, sprite.width, sprite.height);
-    }
-  };
 
   const drawAmbient = (ctx: Ctx2D, t: number) => {
     if (ambientAlphaMax <= 0) return;
@@ -310,7 +239,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
     draw: (ctx) => nightSky.paintStatic(ctx),
   };
 
-  /* Scintillating stars, meteors and breathing glyphs. It covers the whole window, so it
+  /* Scintillating stars, meteors, drifting motes and breathing glyphs. It covers the whole window, so it
    * only runs at the full 60 fps during the second a meteor takes to cross. */
   let skyDrawnAt = Number.NEGATIVE_INFINITY;
   let skyBeat = Number.NaN;
@@ -326,7 +255,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
       skyDrawnAt = t;
       skyBeat = decorBeat(t * 1000);
       nightSky.paintLive(ctx, t);
-      drawClouds(ctx, t);
+      drift.paint(ctx, t);
       drawAmbient(ctx, t);
     },
   };
@@ -431,7 +360,6 @@ export function createSpriteScene(style: SceneStyle): Scene {
       left = Math.min(Math.max(0, contentLeft), w);
       const area = w - left;
       radius = area < NARROW ? 70 : Math.min(210, Math.max(90, area * 0.125));
-      const base = Math.min(70, Math.max(42, area * 0.04));
 
       cachedCentre = { x: left + area * EMBLEM_X, y: height * EMBLEM_Y };
       cachedFullBox = { x: 0, y: 0, width, height };
@@ -449,12 +377,6 @@ export function createSpriteScene(style: SceneStyle): Scene {
         height: mascot.height + mascot.bob * 2 + 4,
       };
 
-      const nextCloudsKey = area < NARROW || !daylight ? `none@${dpr}` : `${base.toFixed(4)}@${dpr}`;
-      if (nextCloudsKey !== cloudsKey) {
-        cloudsKey = nextCloudsKey;
-        clouds = area < NARROW || !daylight ? [] : CLOUDS.map((c) => buildCloud(base * c.s));
-      }
-
       const nextHaloKey = `${radius.toFixed(4)}@${dpr}`;
       if (nextHaloKey !== haloKey) {
         haloKey = nextHaloKey;
@@ -467,6 +389,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
       }
 
       nightSky.resize(width, height, dpr, left);
+      drift.resize(width, height, dpr, left);
       skyDrawnAt = Number.NEGATIVE_INFINITY;
       emblem.prepare(radius, dpr);
       emblemFrame = Number.NaN;
