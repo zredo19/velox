@@ -74,9 +74,9 @@ export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(116, 182, 244, 0.16)",
+          nebula: ["#5A7CE8", "#9D7CF0"] as const,
           daylight: true,
           ambientAlphaMax: 0.22,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.52,
           mascotAlpha: 0.88,
         }
@@ -84,7 +84,7 @@ export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#5A7CE8", "#60A5FA", "#9D7CF0"] : ["#7AA2F7", "#BB9AF7", "#7DCFFF"],
     ambientGlyphs: ["{", "}", "λ", ":", ".", "+", "/", "*"],
     sparkColors: light ? ["#38BDF8", "#6366F1", "#EC4899"] : ["#7DCFFF", "#BB9AF7", "#F7768E"],
-    emblemAlpha: light ? 0.72 : 0.9,
+    emblemAlpha: light ? 0.86 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
         shades: light
@@ -148,7 +148,6 @@ export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
           secondaryGlow: "rgba(236, 152, 200, 0.16)",
           daylight: true,
           ambientAlphaMax: 0.22,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.52,
           mascotAlpha: 0.88,
         }
@@ -156,7 +155,7 @@ export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#A855F7", "#EC4899", "#60A5FA", "#14B8A6"] : ["#CBA6F7", "#F5C2E7", "#89B4FA", "#94E2D5"],
     ambientGlyphs: ["✦", "·", "{", "}", "+", ":", ".", "*"],
     sparkColors: light ? ["#EC4899", "#A855F7", "#F59E0B"] : ["#F5C2E7", "#CBA6F7", "#F9E2AF"],
-    emblemAlpha: light ? 0.72 : 0.9,
+    emblemAlpha: light ? 0.86 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
         shades: light
@@ -219,7 +218,6 @@ export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
           secondaryGlow: "rgba(56, 200, 232, 0.16)",
           daylight: true,
           ambientAlphaMax: 0.22,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.52,
           mascotAlpha: 0.88,
         }
@@ -227,7 +225,7 @@ export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#E11D80", "#06B6D4", "#F59E0B"] : ["#FF2E97", "#00F0FF", "#FFD319"],
     ambientGlyphs: ["/", "\\", "=", "+", ":", ".", "*", "^"],
     sparkColors: light ? ["#06B6D4", "#EC4899", "#F59E0B"] : ["#00F0FF", "#FF2E97", "#FFD319"],
-    emblemAlpha: light ? 0.72 : 0.92,
+    emblemAlpha: light ? 0.86 : 0.92,
     createEmblem: () =>
       createShapeEmblem({
         shades: light
@@ -292,7 +290,6 @@ export function createNordScene(mode: ColorMode = "dark"): Scene {
           secondaryGlow: "rgba(116, 182, 218, 0.16)",
           daylight: true,
           ambientAlphaMax: 0.22,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.52,
           mascotAlpha: 0.88,
         }
@@ -300,7 +297,7 @@ export function createNordScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#38BDF8", "#60A5FA", "#64748B"] : ["#88C0D0", "#81A1C1", "#E5E9F0"],
     ambientGlyphs: ["*", "+", "·", ":", ".", "<", ">", "/"],
     sparkColors: light ? ["#38BDF8", "#22D3EE", "#5E81AC"] : ["#ECEFF4", "#88C0D0", "#8FBCBB"],
-    emblemAlpha: light ? 0.74 : 0.88,
+    emblemAlpha: light ? 0.86 : 0.88,
     createEmblem: () =>
       createShapeEmblem({
         shades: light
@@ -387,7 +384,6 @@ export function createDraculaScene(mode: ColorMode = "dark"): Scene {
           secondaryGlow: "rgba(232, 132, 196, 0.16)",
           daylight: true,
           ambientAlphaMax: 0.22,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.52,
           mascotAlpha: 0.88,
         }
@@ -395,7 +391,7 @@ export function createDraculaScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#8B5CF6", "#EC4899", "#10B981", "#38BDF8"] : ["#BD93F9", "#FF79C6", "#50FA7B", "#8BE9FD"],
     ambientGlyphs: ["{", "}", ";", "+", ":", ".", "*", "^"],
     sparkColors: light ? ["#EC4899", "#8B5CF6", "#10B981"] : ["#FF79C6", "#BD93F9", "#50FA7B"],
-    emblemAlpha: light ? 0.72 : 0.9,
+    emblemAlpha: light ? 0.86 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
         shades: light
@@ -462,7 +458,6 @@ export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
           secondaryGlow: "rgba(226, 146, 72, 0.16)",
           daylight: true,
           ambientAlphaMax: 0.22,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.52,
           mascotAlpha: 0.88,
         }
@@ -470,7 +465,7 @@ export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#D97706", "#EA580C", "#65A30D", "#0D9488"] : ["#FABD2F", "#FE8019", "#B8BB26", "#83A598"],
     ambientGlyphs: ["$", ">", "{", "}", "+", ":", ".", ";"],
     sparkColors: light ? ["#D97706", "#EA580C", "#CA8A04"] : ["#FBF1C7", "#FABD2F", "#FE8019"],
-    emblemAlpha: light ? 0.72 : 0.9,
+    emblemAlpha: light ? 0.86 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
         shades: light
@@ -534,7 +529,6 @@ export function createMatrixScene(mode: ColorMode = "dark"): Scene {
           secondaryGlow: "rgba(86, 206, 144, 0.16)",
           daylight: true,
           ambientAlphaMax: 0.22,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.52,
           mascotAlpha: 0.88,
         }
@@ -542,7 +536,7 @@ export function createMatrixScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#10B981", "#16A34A", "#34D399"] : ["#00FF7F", "#39FF14", "#00C853"],
     ambientGlyphs: ["0", "1", "ﾊ", "ﾐ", "ﾋ", ":", ".", "+"],
     sparkColors: light ? ["#16A34A", "#10B981", "#059669"] : ["#B9F6CA", "#00FF7F", "#39FF14"],
-    emblemAlpha: light ? 0.72 : 0.9,
+    emblemAlpha: light ? 0.86 : 0.9,
     createEmblem: () =>
       createShapeEmblem({
         shades: light
@@ -608,7 +602,6 @@ export function createObsidianScene(mode: ColorMode = "dark"): Scene {
           secondaryGlow: "rgba(210, 168, 92, 0.14)",
           daylight: true,
           ambientAlphaMax: 0.20,
-          ambientPixelsOnly: true,
           sparkAlpha: 0.48,
           mascotAlpha: 0.88,
         }
@@ -616,7 +609,7 @@ export function createObsidianScene(mode: ColorMode = "dark"): Scene {
     ambientColors: light ? ["#B07B22", "#8C5E14", "#C9923B"] : ["#F3D498", "#E2B366", "#B88435"],
     ambientGlyphs: ["◆", "◇", "·", "+", "✦"],
     sparkColors: light ? ["#9E6C1A", "#B8822A", "#D29B3E"] : ["#FBF1D6", "#F3D498", "#E2B366"],
-    emblemAlpha: light ? 0.68 : 0.86,
+    emblemAlpha: light ? 0.82 : 0.86,
     createEmblem: () =>
       createShapeEmblem({
         shades: light

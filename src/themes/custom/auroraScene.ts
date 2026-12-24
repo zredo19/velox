@@ -2,7 +2,7 @@
  * Reactive "Aurora" animated theme (dark & light variants).
  *
  * Four layers matching Velox's canvas slot & `sceneIntensity` model:
- *  0. `starfield` (fps: 0)  — static pixel-snapped stars / daylight flecks painted once per resize.
+ *  0. `starfield` (fps: 0)  — the shared sky (nebula, stars, constellations) painted once per resize.
  *  1. `auroraVeil` (fps: 15) — low-res offscreen-buffered aurora curtains + warm blocked wash.
  *  2. `resonanceCore` (fps: 24) — top-right focal harmonic prism (3rd canvas -> dims with sceneIntensity).
  *  3. `motes` (fps: 20) — drifting terminal-area energy motes whose density, speed & tint follow signals.
@@ -97,11 +97,11 @@ export function createAuroraScene(mode: ColorMode = "dark"): Scene {
   const attentionRgb = light ? LIGHT_ATTENTION_RGB : DARK_ATTENTION_RGB;
   const state = createAuroraState(mode);
 
-  const rand = mulberry32(light ? 317 : 313);
+  const rand = mulberry32(313);
   const nightSky = createNightSky({
-    seed: light ? 317 : 313,
+    seed: 313,
     nebula: [hexToRgb("#4C8DE8"), hexToRgb("#8E6BE8")],
-    tint: "#A7F3D0",
+    tint: light ? "#0D9488" : "#A7F3D0",
     day: light,
   });
 

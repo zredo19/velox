@@ -56,7 +56,7 @@ function createArch(mode: ColorMode): Emblem {
       if (!path || !probe?.isPointInPath(path, u * 24, v * 24)) return false;
       const side = Math.min(1, Math.max(0, (u - 0.38) / 0.24));
       const rgb = mixRgb(rampRgb(LEFT_RGB, v), rampRgb(RIGHT_RGB, v), side);
-      base.set(hash, light ? mixRgb(rgb, WHITE_RGB, 0.24) : rgb);
+      base.set(hash, light ? mixRgb(rgb, WHITE_RGB, 0.08) : rgb);
       return true;
     },
 
@@ -160,12 +160,11 @@ export function createAgyScene(mode: ColorMode = "dark"): Scene {
       secondaryGlow: "rgba(156, 138, 236, 0.15)",
       daylight: true,
       ambientAlphaMax: 0.22,
-      ambientPixelsOnly: true,
       ambientColors: ["#3B82F6", "#8B5CF6", "#14B8A6", "#F59E0B"],
       ambientGlyphs: ["{", "<", "^", "+", "%", ".", ":", "}"],
       sparkColors: ["#3B82F6", "#8B5CF6", "#10B981", "#F97316"],
       sparkAlpha: 0.52,
-      emblemAlpha: 0.72,
+      emblemAlpha: 0.88,
       mascotAlpha: 0.88,
       createEmblem: () => createArch("light"),
       mascot: bot,
