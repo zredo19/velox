@@ -251,7 +251,7 @@ describe("emblem motion is continuous", () => {
 });
 
 describe("night sky", () => {
-  it("only reports meteors in dark mode and on windows wide enough for them", () => {
+  it("reports meteors in both modes, only on windows wide enough for them", () => {
     const base = { seed: 1, nebula: [[0, 0, 0], [0, 0, 0]] as const, tint: "#FFFFFF" };
     const seen = (day: boolean, width: number) => {
       const sky = createNightSky({ ...base, day });
@@ -260,8 +260,9 @@ describe("night sky", () => {
       return false;
     };
     assert.equal(seen(false, 1200), true);
-    assert.equal(seen(true, 1200), false);
+    assert.equal(seen(true, 1200), true);
     assert.equal(seen(false, 400), false);
+    assert.equal(seen(true, 400), false);
   });
 });
 

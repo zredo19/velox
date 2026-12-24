@@ -1,13 +1,14 @@
 /**
  * The sky behind every animated theme: a galaxy band in the theme's own colours, a dense
- * star field that thickens along it, scintillating stars and the odd meteor.
+ * star field that thickens along it, scintillating stars and the odd meteor. Light mode is the
+ * same sky in ink (deep theme colours on the pale background) plus a few faint constellations.
  *
- * Almost all of it (nebula, dust, steady stars) is painted once per resize on a static
+ * Almost all of it (nebula, dust, steady stars, lines) is painted once per resize on a static
  * layer, so its density costs nothing per frame. Only the scintillating stars and meteors
  * are redrawn, as one drawImage each from a small sprite atlas.
  */
 import { context2d, tryCreateCanvas, type AnyCanvas, type Ctx2D } from "./canvas";
-import { mixRgb, type Rgb } from "./color";
+import { hexToRgb, mixRgb, type Rgb } from "./color";
 import { mulberry32, smoothstep } from "./dither";
 
 /* Stars per 10 000 CSS px², from barely visible dust to the few that carry a sparkle. */
@@ -15,18 +16,26 @@ const DUST = { density: 11, max: 4200 };
 const SMALL = { density: 2.6, max: 900 };
 const BRIGHT = { density: 0.62, max: 210 };
 const BEACON = { density: 0.1, max: 30 };
-const DAY_FLECKS = { density: 0.9, max: 240 };
 
 /** The galaxy band: where it crosses the window (fractions), its tilt and half width (heights). */
 const BAND = { x: 0.52, y: 0.44, tilt: -0.46, width: 0.27 };
 /** The nebula is computed on a grid this many times coarser than CSS px and scaled up. */
 const NEBULA_CELL = 5;
-const NEBULA_ALPHA = 0.33;
+const NEBULA_ALPHA = { night: 0.33, day: 0.4 };
+
+/* Constellations, light mode only: chains of steady stars, so the lines share the static layer with them. */
+const CONSTELLATIONS = { density: 0.05, max: 10, minStars: 4, maxStars: 6 };
+/** Shortest and longest line, CSS px. */
+const LINE_REACH = [46, 190] as const;
+/** Lines stop short of the stars they join, CSS px. */
+const LINE_GAP = 6;
+const LINE_ALPHA = 0.3;
 
 /* Text sits on the left of the terminal and all over the sidebar, where a crisp star next to
- * a word reads as a stray full stop: stars are dimmer there and open up to the right. */
-const SIDEBAR_STARS = 0.34;
-const TEXT_STARS = 0.55;
+ * a word reads as a stray full stop: stars are dimmer there and open up to the right. In light
+ * mode they are as dark as the text itself, so they back off further. */
+const SIDEBAR_STARS = { night: 0.34, day: 0.24 };
+const TEXT_STARS = { night: 0.55, day: 0.36 };
 
 /** Stars never go fully dark while they scintillate. */
 const TWINKLE_FLOOR = 0.42;
@@ -47,7 +56,7 @@ export interface NightSkyStyle {
   nebula: readonly [Rgb, Rgb];
   /** A theme colour a few stars are tinted with. */
   tint: string;
-  /** Daylight: only a handful of soft static flecks. */
+  /** Light mode: the same sky, in ink instead of light. */
   day: boolean;
 }
 
@@ -100,11 +109,39 @@ function createNoise(seed: number) {
   };
 }
 
+const WHITE: Rgb = [255, 255, 255];
+const BLACK: Rgb = [0, 0, 0];
+const INK: Rgb = [20, 24, 58];
+const css = (rgb: Rgb, alpha = 1) => `rgba(${rgb.map(Math.round).join(", ")}, ${alpha})`;
+
+/** Star colours, the point at their centre and the meteor gradient. */
+function skyColors({ day, nebula: [cold, warm], tint }: NightSkyStyle) {
+  if (!day) {
+    return {
+      stars: ["#FFFFFF", "#CFE3FF", "#FFE9CC", "#E4D4FF", tint],
+      cores: Array<string>(5).fill("#FFFFFF"),
+      meteor: ["rgba(255, 255, 255, 1)", "rgba(214, 230, 255, 0.55)", "rgba(190, 214, 255, 0)"],
+    };
+  }
+  const stars = [
+    mixRgb(cold, INK, 0.5),
+    mixRgb(cold, INK, 0.25),
+    mixRgb(warm, INK, 0.25),
+    mixRgb(warm, INK, 0.5),
+    mixRgb(hexToRgb(tint), INK, 0.25),
+  ];
+  return {
+    stars: stars.map((rgb) => css(rgb)),
+    cores: stars.map((rgb) => css(mixRgb(rgb, INK, 0.4))),
+    meteor: [css(mixRgb(cold, INK, 0.6)), css(stars[1], 0.55), css(stars[1], 0)],
+  };
+}
+
 export function createNightSky(style: NightSkyStyle): NightSky {
   const fbm = createNoise(style.seed * 31 + 7);
-  const palette = style.day
-    ? ["#FFFFFF"]
-    : ["#FFFFFF", "#CFE3FF", "#FFE9CC", "#E4D4FF", style.tint];
+  const mode = style.day ? "day" : "night";
+  const colors = skyColors(style);
+  const palette = colors.stars;
   const cosTilt = Math.cos(BAND.tilt);
   const sinTilt = Math.sin(BAND.tilt);
 
@@ -116,6 +153,8 @@ export function createNightSky(style: NightSkyStyle): NightSky {
   let dust: Star[] = [];
   let steady: Star[] = [];
   let twinklers: Star[] = [];
+  /** Constellation segments: x0, y0, x1, y1. */
+  let lines: Array<[number, number, number, number]> = [];
   let nebula: AnyCanvas | null = null;
   let atlas: AnyCanvas | null = null;
 
@@ -165,7 +204,7 @@ export function createNightSky(style: NightSkyStyle): NightSky {
         ctx.quadraticCurveTo(cx, cy + h, cx - w, cy);
         ctx.fill();
       }
-      ctx.fillStyle = "#FFFFFF";
+      ctx.fillStyle = colors.cores[row];
       disc(STAR_TILE / 2, top + STAR_TILE / 2, STAR_TILE, [[0.17, 0.5], [0.12, 1]]);
       disc(cx, cy, BEACON_TILE, [[0.05, 0.4], [0.034, 1]]);
       ctx.globalAlpha = 1;
@@ -200,11 +239,13 @@ export function createNightSky(style: NightSkyStyle): NightSky {
         const hue = smoothstep(0.38, 0.62, fbm(u * 0.8 + 40, v * 0.8, 2));
         const base = mixRgb(cold, warm, hue);
         const at = (row * cols + col) * 4;
-        data[at] = base[0] + (255 - base[0]) * core * 0.35;
-        data[at + 1] = base[1] + (255 - base[1]) * core * 0.35;
-        data[at + 2] = base[2] + (255 - base[2]) * core * 0.35;
+        // The densest gas glows at night; in ink it is a deeper wash of its own colour.
+        const lit = mixRgb(base, style.day ? mixRgb(base, BLACK, 0.6) : WHITE, core * 0.35);
+        data[at] = lit[0];
+        data[at + 1] = lit[1];
+        data[at + 2] = lit[2];
         // A little grain hides the 8-bit steps of such faint gradients.
-        data[at + 3] = Math.max(0, glow * NEBULA_ALPHA * 255 + (grain() - 0.5) * 3);
+        data[at + 3] = Math.max(0, glow * NEBULA_ALPHA[mode] * 255 + (grain() - 0.5) * 3);
       }
     }
     ctx.putImageData(image, 0, 0);
@@ -241,12 +282,6 @@ export function createNightSky(style: NightSkyStyle): NightSky {
       return stars;
     };
 
-    if (style.day) {
-      dust = scatter(DAY_FLECKS, 0, () => ({ size: rand() < 0.2 ? 2 : 1, alpha: 0.22 + rand() * 0.26 }));
-      steady = [];
-      twinklers = [];
-      return;
-    }
     dust = scatter(DUST, 0.8, () => ({ size: 1, alpha: 0.2 + rand() ** 2 * 0.55 }));
     const small = scatter(SMALL, 0.5, () => ({ size: 4.5 + rand() * 2.5, alpha: 0.55 + rand() * 0.4 }));
     const bright = scatter(BRIGHT, 0.35, () => ({ size: 8 + rand() * 4.5, alpha: 0.8 + rand() * 0.2 }));
@@ -258,14 +293,59 @@ export function createNightSky(style: NightSkyStyle): NightSky {
     ];
     const moving = new Set(twinklers);
     steady = [...small, ...bright].filter((s) => !moving.has(s));
+    if (style.day) lines = joinConstellations(Math.min(CONSTELLATIONS.max, Math.round(area * CONSTELLATIONS.density)));
+  };
+
+  /** Each one starts at a bright star and keeps stepping to a near one roughly straight ahead. */
+  const joinConstellations = (wanted: number) => {
+    const rand = mulberry32(style.seed * 131 + 3);
+    const isBright = (star: Star) => star.size >= 8;
+    const free = new Set(steady);
+    const segments: typeof lines = [];
+    let made = 0;
+    for (const start of steady.filter(isBright)) {
+      if (made >= wanted) break;
+      if (!free.has(start)) continue;
+      const chain = [start];
+      const length = CONSTELLATIONS.minStars + Math.floor(rand() * (CONSTELLATIONS.maxStars - CONSTELLATIONS.minStars + 1));
+      let heading = rand() * Math.PI * 2;
+      while (chain.length < length) {
+        const from = chain[chain.length - 1];
+        let next: Star | null = null;
+        let best = Number.POSITIVE_INFINITY;
+        for (const star of free) {
+          const distance = Math.hypot(star.x - from.x, star.y - from.y);
+          if (distance < LINE_REACH[0] || distance > LINE_REACH[1]) continue;
+          const ahead = Math.cos(Math.atan2(star.y - from.y, star.x - from.x) - heading);
+          const cost = distance * (isBright(star) ? 0.5 : 1);
+          if (ahead < 0.2 || cost >= best) continue;
+          best = cost;
+          next = star;
+        }
+        if (!next) break;
+        heading = Math.atan2(next.y - from.y, next.x - from.x);
+        chain.push(next);
+      }
+      if (chain.length < CONSTELLATIONS.minStars) continue;
+      made += 1;
+      chain.forEach((to, i) => {
+        // Nothing else starts right next to this one.
+        for (const star of free) if (Math.hypot(star.x - to.x, star.y - to.y) < LINE_REACH[1] / 2) free.delete(star);
+        if (i === 0) return;
+        const from = chain[i - 1];
+        const gapX = Math.cos(Math.atan2(to.y - from.y, to.x - from.x)) * LINE_GAP;
+        const gapY = Math.sin(Math.atan2(to.y - from.y, to.x - from.x)) * LINE_GAP;
+        segments.push([from.x + gapX, from.y + gapY, to.x - gapX, to.y - gapY]);
+      });
+    }
+    return segments;
   };
 
   /** How strongly a star at `x` shows, given what is written on top of it. */
   const clearance = (x: number) => {
-    if (style.day) return 1;
-    if (x < left) return SIDEBAR_STARS;
+    if (x < left) return SIDEBAR_STARS[mode];
     const across = (x - left) / Math.max(1, width - left);
-    return TEXT_STARS + (1 - TEXT_STARS) * smoothstep(0.35, 0.75, across);
+    return TEXT_STARS[mode] + (1 - TEXT_STARS[mode]) * smoothstep(0.35, 0.75, across);
   };
 
   const drawSprite = (ctx: Ctx2D, star: Star, alpha: number) => {
@@ -316,9 +396,9 @@ export function createNightSky(style: NightSkyStyle): NightSky {
     const fade = Math.sin(p * Math.PI) ** 0.8;
 
     const gradient = ctx.createLinearGradient(x, y, x - dirX * tail, y - dirY * tail);
-    gradient.addColorStop(0, "rgba(255, 255, 255, 1)");
-    gradient.addColorStop(0.25, "rgba(214, 230, 255, 0.55)");
-    gradient.addColorStop(1, "rgba(190, 214, 255, 0)");
+    gradient.addColorStop(0, colors.meteor[0]);
+    gradient.addColorStop(0.25, colors.meteor[1]);
+    gradient.addColorStop(1, colors.meteor[2]);
     ctx.fillStyle = gradient;
     ctx.globalAlpha = fade;
     // A sliver that tapers to nothing at the end of the tail.
@@ -330,7 +410,7 @@ export function createNightSky(style: NightSkyStyle): NightSky {
     drawSprite(ctx, { x, y, size: 13, alpha: 1, color: 0, beacon: false, phase: 0, speed: 0 }, fade);
   };
 
-  const meteorsOn = () => !style.day && width - left >= METEOR_MIN_WIDTH;
+  const meteorsOn = () => width - left >= METEOR_MIN_WIDTH;
 
   return {
     resize(nextWidth, nextHeight, nextDpr, contentLeft) {
@@ -343,10 +423,8 @@ export function createNightSky(style: NightSkyStyle): NightSky {
       height = nextHeight;
       dpr = nextDpr;
       buildStars();
-      if (!style.day) {
-        nebula = buildNebula();
-        atlas ??= buildAtlas();
-      }
+      nebula = buildNebula();
+      atlas ??= buildAtlas();
     },
 
     paintStatic(ctx) {
@@ -359,6 +437,15 @@ export function createNightSky(style: NightSkyStyle): NightSky {
         ctx.globalAlpha = star.alpha * clearance(star.x);
         ctx.fillStyle = palette[star.color];
         ctx.fillRect(star.x, star.y, star.size / dpr, star.size / dpr);
+      }
+      ctx.strokeStyle = palette[0];
+      ctx.lineWidth = 0.8;
+      for (const [x0, y0, x1, y1] of lines) {
+        ctx.globalAlpha = LINE_ALPHA * clearance((x0 + x1) / 2);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
       }
       for (const star of steady) drawSprite(ctx, star, star.alpha * clearance(star.x));
       ctx.globalAlpha = 1;

@@ -9,7 +9,7 @@ const DARK_OUTER_SHADES = ["#FFFFFF", "#F0ECE8", "#DCD6D0", "#B8B0AA"] as const;
 const DARK_INNER_SHADES = ["#6E6864", "#55504C", "#423E3B"] as const;
 const DARK_GLYPH_INK = "rgba(18, 16, 16, 0.58)";
 
-const LIGHT_OUTER_SHADES = ["#ADA69D", "#9A938A", "#867F76", "#706A62"] as const;
+const LIGHT_OUTER_SHADES = ["#8C857C", "#766F67", "#605A53", "#4A4540"] as const;
 const LIGHT_INNER_SHADES = ["#CEC8C0", "#BFB8B0", "#B0A9A0"] as const;
 const LIGHT_GLYPH_INK = "rgba(255, 253, 250, 0.56)";
 
@@ -137,12 +137,12 @@ export function createOpencodeScene(mode: ColorMode = "dark"): Scene {
       secondaryGlow: "rgba(176, 170, 162, 0.14)",
       daylight: true,
       ambientAlphaMax: 0.22,
-      ambientPixelsOnly: true,
+      nebula: ["#6E7596", "#9A7B62"],
       ambientColors: ["#78716C", "#9A938B", "#57534E"],
       ambientGlyphs: ["[", "]", "{", "}", "_", ":", ".", "/"],
       sparkColors: ["#78716C", "#A8A29E", "#57534E"],
       sparkAlpha: 0.48,
-      emblemAlpha: 0.74,
+      emblemAlpha: 0.88,
       mascotAlpha: 0.86,
       createEmblem: () => createOpenCodeEmblem("light"),
       mascot: opencodeLightMascot,
