@@ -1,125 +1,41 @@
-import { bayer } from "../shared/dither";
-import {
-  BLOCK,
-  CELL,
-  cellShimmerHash,
-  createGlyphAtlas,
-  shimmerGlyphFromHash,
-  shimmerTick,
-  type GlyphAtlas,
-} from "../shared/glyphs";
-import { createSpriteScene, makePixelMascot, type Emblem } from "../shared/scene";
+import { createSpriteScene, makePixelMascot } from "../shared/scene";
+import { createRamp, createTileEmblem, type Emblem, type EmblemTile } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
 
-interface ShapeCell {
-  cx: number;
-  cy: number;
-  dx: number;
-  dy: number;
-  nx: number;
-  ny: number;
-  dist: number;
-  cosA: number;
-  sinA: number;
-  dither: number;
-  hash: number;
-}
-
 function createShapeEmblem(config: {
+  /** From the lit side to the shaded one. */
   shades: readonly string[];
   ink: string;
   sweepSpeed: number;
   floatPx?: number;
   floatSpeed?: number;
-  test: (nx: number, ny: number, dist: number, angle: number) => boolean;
-  shadeAt: (cell: ShapeCell, t: number, cosSweep: number, sinSweep: number) => number;
+  /** `step` is the side of one tile; everything is in emblem radii. */
+  test: (nx: number, ny: number, dist: number, angle: number, step: number) => boolean;
+  shadeAt: (tile: EmblemTile, t: number, cosSweep: number, sinSweep: number) => number;
 }): Emblem {
-  let radius = 90;
-  let atlas: GlyphAtlas | null = null;
-  let atlasDpr = 0;
-  let cells: ShapeCell[] = [];
-  let cellsKey = "";
-
-  const cellsFor = (bx: number, by: number): ShapeCell[] => {
-    const key = `${bx},${by},${radius}`;
-    if (key === cellsKey) return cells;
-    cellsKey = key;
-    const far = radius * 1.15;
-    const x0 = Math.floor((bx - far) / CELL);
-    const x1 = Math.ceil((bx + far) / CELL);
-    const y0 = Math.floor((by - far) / CELL);
-    const y1 = Math.ceil((by + far) / CELL);
-    cells = [];
-
-    for (let cy = y0; cy <= y1; cy++) {
-      for (let cx = x0; cx <= x1; cx++) {
-        const dx = cx * CELL + CELL / 2 - bx;
-        const dy = cy * CELL + CELL / 2 - by;
-        const nx = dx / radius;
-        const ny = dy / radius;
-        const dist = Math.hypot(nx, ny);
-        if (dist > 1.12) continue;
-        const angle = Math.atan2(ny, nx);
-        if (!config.test(nx, ny, dist, angle)) continue;
-        cells.push({
-          cx,
-          cy,
-          dx,
-          dy,
-          nx,
-          ny,
-          dist,
-          cosA: Math.cos(angle),
-          sinA: Math.sin(angle),
-          dither: bayer(cx, cy) - 0.5,
-          hash: cellShimmerHash(cx, cy),
-        });
-      }
-    }
-    return cells;
-  };
-
-  return {
-    prepare(nextRadius, dpr) {
-      radius = nextRadius;
-      cellsKey = "";
-      if (!atlas || atlasDpr !== dpr) {
-        atlas = createGlyphAtlas(dpr, config.ink, config.shades);
-        atlasDpr = dpr;
-      }
-    },
-
+  const ramp = createRamp(config.shades);
+  let cosSweep = 1;
+  let sinSweep = 0;
+  let step = 0.1;
+  return createTileEmblem({
+    ink: config.ink,
+    extent: 1.15,
     float: config.floatPx
       ? { px: config.floatPx, speed: config.floatSpeed ?? 1.2 }
       : undefined,
-
-    draw(ctx, t, bx, by) {
-      if (!atlas) return;
-      const { canvas, tile } = atlas;
-      const tick = shimmerTick(t);
-      const sweep = t * config.sweepSpeed;
-      const cosSweep = Math.cos(sweep);
-      const sinSweep = Math.sin(sweep);
-      const count = config.shades.length;
-
-      for (const cell of cellsFor(bx, by)) {
-        const k = config.shadeAt(cell, t, cosSweep, sinSweep);
-        const shade = Math.min(count - 1, Math.max(0, Math.floor(k * count)));
-        const glyph = shimmerGlyphFromHash(cell.hash, tick);
-        ctx.drawImage(
-          canvas,
-          glyph * tile,
-          shade * tile,
-          tile,
-          tile,
-          cell.cx * CELL,
-          cell.cy * CELL,
-          BLOCK,
-          BLOCK,
-        );
-      }
+    prepare(radius, pitch) {
+      step = pitch / radius;
     },
-  };
+    includes: ({ nx, ny, dist }) =>
+      dist <= 1.12 && config.test(nx, ny, dist, Math.atan2(ny, nx), step),
+    frame(t) {
+      cosSweep = Math.cos(t * config.sweepSpeed);
+      sinSweep = Math.sin(t * config.sweepSpeed);
+    },
+    color(tile, t, out) {
+      ramp.write(config.shadeAt(tile, t, cosSweep, sinSweep), out);
+    },
+  });
 }
 
 /* ---- 1. Tokyo Night: Neon Torii Gate & Lantern Spirit -------------------------------- */
@@ -158,7 +74,7 @@ export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(116, 182, 244, 0.16)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.22,
           ambientPixelsOnly: true,
           sparkAlpha: 0.52,
@@ -230,7 +146,7 @@ export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(236, 152, 200, 0.16)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.22,
           ambientPixelsOnly: true,
           sparkAlpha: 0.52,
@@ -251,9 +167,11 @@ export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
         floatPx: 7,
         floatSpeed: 1.1,
         // Dreamy crescent moon + tiny companion star
-        test: (nx, ny, dist) => {
+        test: (nx, ny, dist, _angle, step) => {
           const inMoon = dist <= 0.94 && Math.hypot(nx - 0.36, ny + 0.18) >= 0.72;
-          const inStar = Math.abs(nx - 0.44) + Math.abs(ny + 0.24) <= 0.2;
+          // Centred on a tile, or the little star comes out lopsided.
+          const onTile = (v: number) => (Math.floor(v / step) + 0.5) * step;
+          const inStar = Math.abs(nx - onTile(0.44)) + Math.abs(ny - onTile(-0.24)) <= step * 3.1;
           return inMoon || inStar;
         },
         shadeAt: (cell, _t, cosSweep, sinSweep) =>
@@ -299,7 +217,7 @@ export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(56, 200, 232, 0.16)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.22,
           ambientPixelsOnly: true,
           sparkAlpha: 0.52,
@@ -372,7 +290,7 @@ export function createNordScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(116, 182, 218, 0.16)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.22,
           ambientPixelsOnly: true,
           sparkAlpha: 0.52,
@@ -467,7 +385,7 @@ export function createDraculaScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(232, 132, 196, 0.16)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.22,
           ambientPixelsOnly: true,
           sparkAlpha: 0.52,
@@ -542,7 +460,7 @@ export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(226, 146, 72, 0.16)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.22,
           ambientPixelsOnly: true,
           sparkAlpha: 0.52,
@@ -614,7 +532,7 @@ export function createMatrixScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(86, 206, 144, 0.16)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.22,
           ambientPixelsOnly: true,
           sparkAlpha: 0.52,
@@ -644,7 +562,8 @@ export function createMatrixScene(mode: ColorMode = "dark"): Scene {
           const colSpeed = 1.6 + (((Math.abs(cell.cx * 17) % 7) / 7) * 1.6);
           const drop = ((cell.ny + 1) * 0.5 - t * colSpeed * 0.35) % 1;
           const trail = drop < 0 ? drop + 1 : drop;
-          return trail * 0.85 + cell.dither * 0.12;
+          // The head of each drop fades in instead of popping when the cycle wraps.
+          return Math.min(trail, (1 - trail) * 10) * 0.85 + cell.dither * 0.12;
         },
       }),
     mascot: matrixMascot,
@@ -687,7 +606,7 @@ export function createObsidianScene(mode: ColorMode = "dark"): Scene {
     ...(light
       ? {
           secondaryGlow: "rgba(210, 168, 92, 0.14)",
-          starOpacityScale: 0,
+          daylight: true,
           ambientAlphaMax: 0.20,
           ambientPixelsOnly: true,
           sparkAlpha: 0.48,

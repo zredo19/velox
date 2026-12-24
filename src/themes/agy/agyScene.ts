@@ -1,20 +1,13 @@
 import { context2d, createCanvas } from "../shared/canvas";
-import {
-  BLOCK,
-  CELL,
-  cellShimmerHash,
-  createGlyphAtlas,
-  shimmerGlyphFromHash,
-  shimmerTick,
-  type GlyphAtlas,
-} from "../shared/glyphs";
-import { createSpriteScene, type Emblem, type Mascot } from "../shared/scene";
+import { hexToRgb, mixRgb, type Rgb } from "../shared/color";
+import { createSpriteScene, type Mascot } from "../shared/scene";
+import { createTileEmblem, writeRgb, type Emblem } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
 import { ANTIGRAVITY_PATH, ANTIGRAVITY_RAMPS } from "./logo";
 
 const DARK_GLYPH_INK = "rgba(11, 14, 23, 0.55)";
 const LIGHT_GLYPH_INK = "rgba(255, 255, 255, 0.54)";
-const WHITE_RGB: RgbTuple = [255, 255, 255];
+const WHITE_RGB: Rgb = [255, 255, 255];
 
 /* Same travelling highlight as the Claude burst. */
 const SWEEP_SPEED = 1.6;
@@ -22,177 +15,83 @@ const SWEEP_SPEED = 1.6;
 const FLOAT_PX = 8;
 const FLOAT_SPEED = 1.3;
 const TRAIL_BLOCKS = 5;
+const TRAIL_BLOCK_PX = 9;
 /** Logo side as a multiple of the scene radius. */
 const SIZE = 2.1;
-
-interface Cell {
-  /** Offset of the block from the emblem centre, CSS px. */
-  dx: number;
-  dy: number;
-  cosA: number;
-  sinA: number;
-  /** Atlas row. */
-  shade: number;
-  hash: number;
-}
-
-type RgbTuple = readonly [number, number, number];
-
-/* Colours are snapped to this step per channel, so each block is a single drawImage. */
-const COLOR_STEP = 20;
-
-function hexToRgb(hex: string): RgbTuple {
-  const n = parseInt(hex.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-function snapRgb([r, g, b]: RgbTuple): string {
-  const sr = Math.min(255, Math.round(r / COLOR_STEP) * COLOR_STEP);
-  const sg = Math.min(255, Math.round(g / COLOR_STEP) * COLOR_STEP);
-  const sb = Math.min(255, Math.round(b / COLOR_STEP) * COLOR_STEP);
-  return `rgb(${sr}, ${sg}, ${sb})`;
-}
-
-function mixRgb(a: RgbTuple, b: RgbTuple, k: number): RgbTuple {
-  const inv = 1 - k;
-  return [
-    Math.round(a[0] * inv + b[0] * k),
-    Math.round(a[1] * inv + b[1] * k),
-    Math.round(a[2] * inv + b[2] * k),
-  ];
-}
 
 const LEFT_RGB = ANTIGRAVITY_RAMPS.left.map(hexToRgb);
 const RIGHT_RGB = ANTIGRAVITY_RAMPS.right.map(hexToRgb);
 
-/** Colour of the ramp at `t` in 0..1 as an RGB tuple. */
-function rampRgb(stops: readonly RgbTuple[], t: number): RgbTuple {
+/** Colour of the ramp at `t` in 0..1. */
+function rampRgb(stops: readonly Rgb[], t: number): Rgb {
   const at = Math.min(0.9999, Math.max(0, t)) * (stops.length - 1);
   const i = Math.floor(at);
   return mixRgb(stops[i], stops[i + 1], at - i);
 }
 
-/** The blocks of the logo, sampled once per size from the real vector shape. */
-function sampleCells(radius: number, light: boolean): { cells: Cell[]; palette: string[] } {
-  const palette: string[] = [];
-  const paletteIndex = new Map<string, number>();
-  const ctx = context2d(createCanvas(1, 1));
-  if (!ctx) return { cells: [], palette };
-  const path = new Path2D(ANTIGRAVITY_PATH);
-  const count = Math.ceil((radius * SIZE) / CELL);
-  const unit = 24 / count; // viewBox units per block
-  const cells: Cell[] = [];
-  for (let row = 0; row < count; row++) {
-    for (let col = 0; col < count; col++) {
-      const u = (col + 0.5) / count;
-      const v = (row + 0.5) / count;
-      if (!ctx.isPointInPath(path, (col + 0.5) * unit, (row + 0.5) * unit)) continue;
-      const side = Math.min(1, Math.max(0, (u - 0.38) / 0.24));
-      const baseRgb = mixRgb(rampRgb(LEFT_RGB, v), rampRgb(RIGHT_RGB, v), side);
-      const color = snapRgb(light ? mixRgb(baseRgb, WHITE_RGB, 0.24) : baseRgb);
-      let shade = paletteIndex.get(color);
-      if (shade === undefined) {
-        shade = palette.push(color) - 1;
-        paletteIndex.set(color, shade);
-      }
-      const dx = (col - count / 2) * CELL;
-      const dy = (row - count / 2) * CELL;
-      const angle = Math.atan2(dy, dx);
-      cells.push({
-        dx,
-        dy,
-        cosA: Math.cos(angle),
-        sinA: Math.sin(angle),
-        shade,
-        hash: cellShimmerHash(dx / CELL, dy / CELL),
-      });
-    }
-  }
-  return { cells, palette };
-}
-
 function createArch(mode: ColorMode): Emblem {
   const light = mode === "light";
-  const glyphInk = light ? LIGHT_GLYPH_INK : DARK_GLYPH_INK;
-  let radius = 90;
-  let sampledRadius = Number.NaN;
-  let cells: Cell[] = [];
-  let palette: string[] = [];
-  let atlas: GlyphAtlas | null = null;
-  let atlasDpr = 0;
+  const trailColors = light ? ["#60A5FA", "#818CF8"] : ["#64B6F6", "#3886FB"];
+  const probe = context2d(createCanvas(1, 1));
+  let path: Path2D | null = null;
+  /** Logo colour of every tile, by tile hash. */
+  const base = new Map<number, Rgb>();
+  let cosSweep = 1;
+  let sinSweep = 0;
 
-  return {
-    prepare(nextRadius, dpr) {
-      radius = nextRadius;
-      if (sampledRadius !== nextRadius) {
-        sampledRadius = nextRadius;
-        const sampled = sampleCells(radius, light);
-        cells = sampled.cells;
-        palette = sampled.palette;
-        atlas = null;
-      }
-      if (!atlas || atlasDpr !== dpr) {
-        atlas = createGlyphAtlas(dpr, glyphInk, palette);
-        atlasDpr = dpr;
-      }
-    },
-
-    /* The hover runs on the compositor, so it glides instead of stepping at 15 fps. */
+  return createTileEmblem({
+    ink: light ? LIGHT_GLYPH_INK : DARK_GLYPH_INK,
+    extent: SIZE / 2,
     float: { px: FLOAT_PX, speed: FLOAT_SPEED },
 
-    draw(ctx, t, centreX, centreY) {
-      if (!atlas) return;
-      const { canvas, tile } = atlas;
-      const x0 = Math.round(centreX);
-      const y0 = Math.round(centreY);
+    prepare() {
+      base.clear();
+      path = typeof Path2D === "undefined" ? null : new Path2D(ANTIGRAVITY_PATH);
+    },
 
-      // Thrust trails under the two feet (they float with the logo).
+    // Sampled from the real vector shape (24-unit view box).
+    includes({ nx, ny, hash }) {
+      const u = nx / SIZE + 0.5;
+      const v = ny / SIZE + 0.5;
+      if (!path || !probe?.isPointInPath(path, u * 24, v * 24)) return false;
+      const side = Math.min(1, Math.max(0, (u - 0.38) / 0.24));
+      const rgb = mixRgb(rampRgb(LEFT_RGB, v), rampRgb(RIGHT_RGB, v), side);
+      base.set(hash, light ? mixRgb(rgb, WHITE_RGB, 0.24) : rgb);
+      return true;
+    },
+
+    frame(t) {
+      cosSweep = Math.cos(t * SWEEP_SPEED);
+      sinSweep = Math.sin(t * SWEEP_SPEED);
+    },
+
+    color(tile, _t, out) {
+      const glow = tile.cosA * cosSweep + tile.sinA * sinSweep;
+      writeRgb(base.get(tile.hash) ?? WHITE_RGB, 0.8 + 0.2 * glow, out);
+    },
+
+    // Thrust trails under the two feet; they hover with the logo.
+    underlay(ctx, t, centreX, centreY, radius) {
+      const alpha = ctx.globalAlpha;
       const foot = radius * SIZE * 0.36;
-      const base = y0 + radius * SIZE * 0.47;
+      const top = centreY + radius * SIZE * 0.47;
       for (let side = 0; side < 2; side++) {
-        ctx.fillStyle = light
-          ? side === 0
-            ? "#60A5FA"
-            : "#818CF8"
-          : side === 0
-            ? "#64B6F6"
-            : "#3886FB";
+        ctx.fillStyle = trailColors[side];
         for (let i = 0; i < TRAIL_BLOCKS; i++) {
           const life = (t * 0.9 + i / TRAIL_BLOCKS + side * 0.1) % 1;
-          const size = Math.max(2, BLOCK * (1 - life));
-          ctx.globalAlpha = (light ? 0.58 : 0.55) * (1 - life);
+          const size = Math.max(2, TRAIL_BLOCK_PX * (1 - life));
+          // Fades in as well as out, so new blocks do not pop into view.
+          ctx.globalAlpha = alpha * 0.56 * Math.min(1, life * 6) * (1 - life);
           ctx.fillRect(
-            x0 + (side === 0 ? -foot : foot) - size / 2 + Math.sin(t * 3 + i) * 3,
-            base + life * radius * 0.38,
+            centreX + (side === 0 ? -foot : foot) - size / 2 + Math.sin(t * 3 + i) * 3,
+            top + life * radius * 0.38,
             size,
             size,
           );
         }
       }
-
-      const tick = shimmerTick(t);
-      const sweep = t * SWEEP_SPEED;
-      const cosSweep = Math.cos(sweep);
-      const sinSweep = Math.sin(sweep);
-      for (const cell of cells) {
-        const light = cell.cosA * cosSweep + cell.sinA * sinSweep;
-        ctx.globalAlpha = 0.8 + 0.2 * light;
-        const glyph = shimmerGlyphFromHash(cell.hash, tick);
-        ctx.drawImage(
-          canvas,
-          glyph * tile,
-          cell.shade * tile,
-          tile,
-          tile,
-          x0 + cell.dx,
-          y0 + cell.dy,
-          BLOCK,
-          BLOCK,
-        );
-      }
-      ctx.globalAlpha = 1;
     },
-  };
+  });
 }
 
 /* A little hovering bot. a = antenna light, X = shell, v = visor, E = eye. */
@@ -259,7 +158,7 @@ export function createAgyScene(mode: ColorMode = "dark"): Scene {
       cloudHigh: "rgba(118, 132, 232, 0.13)",
       glow: "rgba(72, 136, 240, 0.18)",
       secondaryGlow: "rgba(156, 138, 236, 0.15)",
-      starOpacityScale: 0,
+      daylight: true,
       ambientAlphaMax: 0.22,
       ambientPixelsOnly: true,
       ambientColors: ["#3B82F6", "#8B5CF6", "#14B8A6", "#F59E0B"],

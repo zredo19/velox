@@ -1,14 +1,6 @@
-import { bayer } from "../shared/dither";
-import {
-  BLOCK,
-  CELL,
-  cellShimmerHash,
-  createGlyphAtlas,
-  shimmerGlyphFromHash,
-  shimmerTick,
-  type GlyphAtlas,
-} from "../shared/glyphs";
-import { createSpriteScene, type Emblem, type Mascot } from "../shared/scene";
+import { smoothstep } from "../shared/dither";
+import { createSpriteScene, type Mascot } from "../shared/scene";
+import { createRamp, createTileEmblem, type Emblem } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
 
 /* Ray shades, from the centre of the burst to its tips. */
@@ -21,7 +13,7 @@ const LIGHT_GLYPH_INK = "rgba(255, 248, 242, 0.56)";
 const BURST_ALPHA = 0.86;
 const BURST_TURN_SECONDS = 90;
 const BREATH = 0.16;
-const BREATH_SPEED = 2.6;
+const BREATH_SPEED = 1.8;
 /* A soft highlight that travels around the burst. */
 const SWEEP_SPEED = 1.6;
 const SWEEP_DEPTH = 0.2;
@@ -43,125 +35,68 @@ const RAYS: Array<[number, number, number]> = [
 ];
 const MAX_RAY = Math.max(...RAYS.map((r) => r[1]));
 
-interface BurstCell {
-  cx: number;
-  cy: number;
-  px: number;
-  py: number;
-  dist: number;
-  cosA: number;
-  sinA: number;
-  dither: number;
-  hash: number;
-}
+/** How gradually tiles appear at the edge of a ray as it breathes, CSS px. */
+const EDGE_SOFTNESS = 12;
 
 function createBurst(mode: ColorMode): Emblem {
-  const shades = mode === "light" ? LIGHT_SHADES : DARK_SHADES;
-  const glyphInk = mode === "light" ? LIGHT_GLYPH_INK : DARK_GLYPH_INK;
-  let radius = 90;
-  let atlas: GlyphAtlas | null = null;
-  let atlasDpr = 0;
+  const ramp = createRamp(mode === "light" ? LIGHT_SHADES : DARK_SHADES);
   // Per-ray scratch buffers, reused every frame.
   const dirX = new Float32Array(RAYS.length);
   const dirY = new Float32Array(RAYS.length);
   const reach = new Float32Array(RAYS.length);
-  const invReach = new Float32Array(RAYS.length);
-  const rayHalfWidth = new Float32Array(RAYS.length);
-  /* Every grid cell the burst can ever reach, with its polar coordinates: they only depend
-   * on the centre and radius, so the per-frame loop skips hypot / atan2 / Bayer lookups. */
-  let cells: BurstCell[] = [];
-  let cellsKey = "";
+  const halfWidth = new Float32Array(RAYS.length);
+  let core = 0;
+  let invLongest = 1;
+  let cosSweep = 1;
+  let sinSweep = 0;
 
-  const cellsFor = (bx: number, by: number): BurstCell[] => {
-    const key = `${bx},${by},${radius}`;
-    if (key === cellsKey) return cells;
-    cellsKey = key;
-    const far = radius * MAX_RAY * (1 + BREATH);
-    const x0 = Math.floor((bx - far) / CELL);
-    const x1 = Math.ceil((bx + far) / CELL);
-    const y0 = Math.floor((by - far) / CELL);
-    const y1 = Math.ceil((by + far) / CELL);
-    cells = [];
-    for (let cy = y0; cy <= y1; cy++) {
-      for (let cx = x0; cx <= x1; cx++) {
-        const px = cx * CELL + CELL / 2 - bx;
-        const py = cy * CELL + CELL / 2 - by;
-        const dist = Math.hypot(px, py);
-        if (dist > far) continue;
-        const angle = Math.atan2(py, px);
-        cells.push({
-          cx,
-          cy,
-          px,
-          py,
-          dist,
-          cosA: Math.cos(angle),
-          sinA: Math.sin(angle),
-          dither: bayer(cx, cy) - 0.5,
-          hash: cellShimmerHash(cx, cy),
-        });
-      }
-    }
-    return cells;
-  };
+  return createTileEmblem({
+    ink: mode === "light" ? LIGHT_GLYPH_INK : DARK_GLYPH_INK,
+    extent: MAX_RAY * (1 + BREATH) + 0.05,
+    includes: ({ dist }) => dist <= MAX_RAY * (1 + BREATH) + 0.05,
 
-  return {
-    prepare(nextRadius, dpr) {
-      radius = nextRadius;
-      cellsKey = "";
-      if (!atlas || atlasDpr !== dpr) {
-        atlas = createGlyphAtlas(dpr, glyphInk, shades);
-        atlasDpr = dpr;
-      }
-    },
-
-    draw(ctx, t, bx, by) {
-      if (!atlas) return;
+    frame(t, radius) {
       const turn = (t / BURST_TURN_SECONDS) * Math.PI * 2;
       let longest = 0;
       for (let i = 0; i < RAYS.length; i++) {
         const [angle, length, widthRatio] = RAYS[i];
         dirX[i] = Math.cos(angle + turn);
         dirY[i] = Math.sin(angle + turn);
-        const r = radius * length * (1 + BREATH * Math.sin(t * BREATH_SPEED + i * 1.9));
-        reach[i] = r;
-        invReach[i] = 1 / r;
-        rayHalfWidth[i] = radius * widthRatio;
-        if (r > longest) longest = r;
+        reach[i] = radius * length * (1 + BREATH * Math.sin(t * BREATH_SPEED + i * 1.9));
+        halfWidth[i] = radius * widthRatio;
+        longest = Math.max(longest, reach[i]);
       }
-
-      const core = radius * 0.2;
-      const sweep = t * SWEEP_SPEED;
-      const cosSweep = Math.cos(sweep);
-      const sinSweep = Math.sin(sweep);
-      const invLongest = 1 / longest;
-      const shadesLen = shades.length;
-      const tick = shimmerTick(t);
-      const { canvas, tile } = atlas;
-
-      for (const cell of cellsFor(bx, by)) {
-        const { px, py, dist } = cell;
-        if (dist > longest) continue;
-
-        let inside = dist <= core;
-        for (let i = 0; !inside && i < RAYS.length; i++) {
-          const along = px * dirX[i] + py * dirY[i];
-          if (along < 0 || along > reach[i]) continue;
-          const across = Math.abs(px * dirY[i] - py * dirX[i]);
-          // Rays are thick at the root and taper towards the tip.
-          inside = across <= rayHalfWidth[i] * (1.2 - 0.35 * (along * invReach[i]));
-        }
-        if (!inside) continue;
-
-        // Lower k is lighter, so the side facing the travelling highlight brightens.
-        const light = cell.cosA * cosSweep + cell.sinA * sinSweep;
-        const k = dist * invLongest + cell.dither * 0.18 - light * SWEEP_DEPTH;
-        const shade = Math.min(shadesLen - 1, Math.max(0, Math.floor(k * shadesLen)));
-        const glyph = shimmerGlyphFromHash(cell.hash, tick);
-        ctx.drawImage(canvas, glyph * tile, shade * tile, tile, tile, cell.cx * CELL, cell.cy * CELL, BLOCK, BLOCK);
-      }
+      core = radius * 0.2;
+      invLongest = 1 / longest;
+      cosSweep = Math.cos(t * SWEEP_SPEED);
+      sinSweep = Math.sin(t * SWEEP_SPEED);
     },
-  };
+
+    color(tile, _t, out) {
+      const { dx, dy } = tile;
+      const dist = Math.hypot(dx, dy);
+      // How far inside the shape the tile is (CSS px): the core disc or the best ray.
+      let inside = core - dist;
+      for (let i = 0; i < RAYS.length; i++) {
+        const along = dx * dirX[i] + dy * dirY[i];
+        // Behind the root, or further past the tip than the soft edge reaches.
+        if (along < 0 || along > reach[i] + EDGE_SOFTNESS) continue;
+        const across = Math.abs(dx * dirY[i] - dy * dirX[i]);
+        // Rays are thick at the root and taper towards the tip.
+        const width = halfWidth[i] * (1.2 - 0.35 * Math.min(1, along / reach[i]));
+        inside = Math.max(inside, Math.min(width - across, reach[i] - along));
+      }
+      const coverage = smoothstep(-EDGE_SOFTNESS / 2, EDGE_SOFTNESS / 2, inside);
+      if (coverage <= 0) {
+        out.a = 0;
+        return;
+      }
+      // Lower k is lighter, so the side facing the travelling highlight brightens.
+      const light = tile.cosA * cosSweep + tile.sinA * sinSweep;
+      ramp.write(dist * invLongest + tile.dither * 0.18 - light * SWEEP_DEPTH, out);
+      out.a = coverage;
+    },
+  });
 }
 
 /* The crab. X = body, o = eye. Legs are drawn separately so it can walk. */
@@ -221,7 +156,7 @@ export function createClaudeScene(mode: ColorMode = "dark"): Scene {
       cloudHigh: "rgba(202, 108, 72, 0.13)",
       glow: "rgba(222, 126, 86, 0.19)",
       secondaryGlow: "rgba(236, 178, 140, 0.16)",
-      starOpacityScale: 0,
+      daylight: true,
       ambientAlphaMax: 0.22,
       ambientPixelsOnly: true,
       ambientColors: ["#DF7F58", "#E89E78", "#C86440"],
@@ -240,6 +175,7 @@ export function createClaudeScene(mode: ColorMode = "dark"): Scene {
     cloudLow: "rgba(184, 168, 158, 0.10)",
     cloudHigh: "rgba(184, 168, 158, 0.17)",
     glow: "rgba(217, 119, 87, 0.07)",
+    nebula: ["#D97757", "#A0527A"],
     ambientColors: ["#D97757"],
     ambientGlyphs: ["{", "<", ";", "+", "%", ".", ":", "}"],
     sparkColors: ["#EBC7B4"],

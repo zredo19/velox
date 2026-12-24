@@ -1,4 +1,4 @@
-import { memo, useCallback, useId } from "react";
+import { memo, useCallback } from "react";
 import { Moon, Play, Radio, X } from "lucide-react";
 import type { AgentKind, LeaderSource, SessionRecord } from "../../types/ipc";
 import type { AgentActivity } from "../../lib/agentActivity";
@@ -21,7 +21,6 @@ import {
 // == Lane I ==
 import { WorktreeBranchChip } from "../changes/WorktreeBranchChip";
 // == Lane T ==
-import { Badge } from "../ui";
 import { OverflowMark, ProfileMark } from "./RowMarks";
 import { KeepAwakeButton, KeepAwakeIndicator } from "./KeepAwakeButton"; // == Lane S ==
 
@@ -121,7 +120,6 @@ export const SessionRow = memo(function SessionRow({
   onOpenLeaderPicker,
 }: SessionRowProps) {
   const t = useT();
-  const orbitGradId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const setRowRef = useCallback(
     (el: HTMLDivElement | null) => registerRow(session.id, el),
     [registerRow, session.id],
@@ -147,10 +145,9 @@ export const SessionRow = memo(function SessionRow({
   const isWaiting = displayState === "waiting";
   const isError = displayState === "error";
   const showDone = resolved.hasUnreadDone;
-  const animation = isWorking ? (effectiveKind === "claude" ? "spin" : "float") : undefined;
+  const animation = isWorking ? (effectiveKind === "claude" ? "turn" : "float") : undefined;
   const workingColor = WORKING_ACCENT[effectiveKind];
 
-  // RAM stays off the row body to preserve horizontal space for titles, and lives in the tooltip.
   const memoryMb = useSessionMemoryMb(session.id, session.memoryMb, isAsleep);
   const ramText = memoryMb === 0 ? "0 MB" : `${memoryMb} MB`;
   const statusLabel = t(STATE_LABEL_KEYS[displayState]);
@@ -179,20 +176,9 @@ export const SessionRow = memo(function SessionRow({
   ].filter(Boolean);
   const rowTooltip = tooltipLines.join("\n");
 
-  const railStyle =
-    !showDone && !isWaiting && !isError && isWorking
-      ? { backgroundColor: workingColor, boxShadow: `0 0 8px ${workingColor}` }
-      : undefined;
-
-  const railClass = isWaiting || isError
-    ? "bg-[var(--velox-danger)] shadow-[0_0_8px_var(--velox-danger)] opacity-100 scale-y-100"
-    : showDone
-      ? "bg-[var(--velox-success)] shadow-[0_0_8px_var(--velox-success)] opacity-100 scale-y-100"
-      : isWorking
-        ? "opacity-95 scale-y-100"
-        : isActive
-          ? "bg-[var(--velox-accent)] shadow-[0_0_10px_var(--velox-accent)] opacity-100 scale-y-100"
-          : "bg-[var(--velox-accent)] opacity-0 scale-y-50";
+  // Line 2, right: what the session costs right now, or why it costs nothing.
+  const showMemory = !isAsleep && memoryMb > 0;
+  const needsAttention = isWaiting || isError;
 
   const rowCard = (
     <div
@@ -215,25 +201,12 @@ export const SessionRow = memo(function SessionRow({
           onSelect(session, 0);
         }
       }}
-      className={`group relative flex items-center gap-2.5 pl-2.5 pr-2 py-2 rounded-[10px] transition-[background-color,border-color,transform,box-shadow] duration-[var(--velox-dur-fast)] cursor-pointer ${
+      className={`velox-row group relative flex items-center gap-2.5 px-2 py-[7px] rounded-[12px] transition-[background-color,box-shadow,transform,opacity] duration-[var(--velox-dur-fast)] cursor-pointer ${
         depth > 0 ? "flex-1 min-w-0" : ""
       } ${
-        isDragging ? "opacity-45 scale-[0.98]" : "active:scale-[0.99]"
-      } ${
-        isActive
-          ? "velox-row-active bg-[var(--velox-active)] border border-[var(--velox-border)]"
-          : isWaiting
-            ? "velox-row bg-[var(--velox-danger-bg)]/55 border border-[var(--velox-danger-border)] hover:bg-[var(--velox-danger-bg)]"
-            : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
-      }`}
+        isDragging ? "opacity-45 scale-[0.98]" : isAsleep && !isActive ? "opacity-65 hover:opacity-100 active:scale-[0.99]" : "active:scale-[0.99]"
+      } ${isActive ? "velox-row-active" : ""} ${isWaiting ? "velox-row-waiting" : ""}`}
     >
-      {/* Sculpted glowing capsule status rail */}
-      <span
-        aria-hidden="true"
-        style={railStyle}
-        className={`pointer-events-none absolute left-[3px] top-2 bottom-2 w-[3px] rounded-full transition-[opacity,transform,background-color,box-shadow] duration-[var(--velox-dur-base)] ease-[var(--velox-ease-out)] ${railClass}`}
-      />
-
       {dropIndicator === "before" && (
         <div
           aria-hidden="true"
@@ -247,88 +220,27 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
 
-      {/* Agent icon framed inside a tactile squircle well + orbital progress ring */}
+      {/* Agent mark in its tile; a comet runs around the edge while it works */}
       <div
-        className={`velox-icon-well relative w-7 h-7 rounded-[8px] flex items-center justify-center shrink-0 border transition-[background-color,border-color] duration-[var(--velox-dur-fast)] ${
-          isActive
-            ? "bg-[var(--velox-accent)]/12 border-[var(--velox-accent)]/28"
-            : isWaiting
-              ? "bg-[var(--velox-danger-bg)] border-[var(--velox-danger-border)]"
-              : "bg-[var(--velox-tint-subtle)] border-[var(--velox-border-subtle)] group-hover:border-[var(--velox-border)]"
-        }`}
+        className="velox-icon-well relative w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0"
+        style={isWorking ? ({ "--comet": workingColor } as React.CSSProperties) : undefined}
       >
         {isWorking && (
-          <>
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 28 28"
-              style={{ color: workingColor }}
-              className="pointer-events-none absolute inset-0 w-7 h-7"
-            >
-              <circle
-                cx="14"
-                cy="14"
-                r="12.5"
-                fill="none"
-                stroke="currentColor"
-                strokeOpacity="0.16"
-                strokeWidth="1.5"
-              />
-            </svg>
-            <span
-              aria-hidden="true"
-              data-anim-orbit
-              className="velox-anim-layer pointer-events-none absolute inset-0 w-7 h-7"
-            >
-              <svg
-                viewBox="0 0 28 28"
-                style={{ color: workingColor }}
-                className="w-7 h-7"
-              >
-                <defs>
-                  <linearGradient
-                    id={`orbit-${orbitGradId}`}
-                    x1="14"
-                    y1="1.5"
-                    x2="26.5"
-                    y2="16"
-                    gradientUnits="userSpaceOnUse"
-                  >
-                    <stop offset="0%" stopColor="currentColor" stopOpacity="0.06" />
-                    <stop offset="55%" stopColor="currentColor" stopOpacity="0.72" />
-                    <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
-                  </linearGradient>
-                </defs>
-                <circle
-                  cx="14"
-                  cy="14"
-                  r="12.5"
-                  fill="none"
-                  stroke={`url(#orbit-${orbitGradId})`}
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeDasharray="32 48"
-                  transform="rotate(-90 14 14)"
-                />
-              </svg>
-            </span>
-          </>
+          <span aria-hidden="true" className="velox-comet">
+            <span data-anim="orbit" className="velox-comet-head" />
+          </span>
         )}
         <span
           // Remounted on every state change, which also drops stale inline animation styles.
           key={displayState}
           data-anim={animation}
-          className={`flex w-[16px] h-[16px] items-center justify-center ${
-            animation === "spin"
-              ? "velox-anim-layer"
-              : animation === "float"
-                ? "velox-anim-layer-fade"
-                : ""
+          className={`flex w-[17px] h-[17px] items-center justify-center ${
+            animation ? "velox-anim-layer" : ""
           }`}
         >
           <AgentIcon
             kind={effectiveKind}
-            className="w-[16px] h-[16px]"
+            className="w-[17px] h-[17px]"
             active={!isAsleep}
             blocked={isWaiting}
           />
@@ -379,8 +291,12 @@ export const SessionRow = memo(function SessionRow({
         ) : (
           <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className={`truncate text-[length:var(--velox-text-md)] font-medium leading-[1.3] flex-1 min-w-0 ${
-                isAsleep ? "text-[var(--velox-ink-soft)]" : "text-[var(--velox-ink)]"
+              className={`truncate text-[length:var(--velox-text-md)] leading-[1.3] flex-1 min-w-0 ${
+                isActive
+                  ? "font-semibold text-[var(--velox-ink)]"
+                  : isAsleep
+                    ? "font-medium text-[var(--velox-ink-soft)]"
+                    : "font-medium text-[var(--velox-ink)]"
               }`}
             >
               {session.title}
@@ -399,23 +315,14 @@ export const SessionRow = memo(function SessionRow({
         <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
           <span
             className={`truncate text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] flex-1 min-w-[3.5rem] ${
-              subtitleIsPath ? "font-mono" : ""
+              subtitleIsPath && !needsAttention ? "font-mono" : ""
             }`}
           >
-            {subtitle}
+            {needsAttention && (
+              <span className="font-medium text-[var(--velox-danger-text)]">{statusLabel}</span>
+            )}
+            {needsAttention ? (taskTitle ? ` · ${taskTitle}` : "") : subtitle}
           </span>
-
-          {/* == Lane T: unified Badge height/tone across waiting, error, and sleeping states == */}
-          {(isWaiting || isError) && (
-            <Badge tone="danger" size="xs">
-              {statusLabel}
-            </Badge>
-          )}
-          {isSleeping && workspacePath && (
-            <Badge tone="neutral" size="xs">
-              {statusLabel}
-            </Badge>
-          )}
 
           {/* == Lane T: at most one meta chip on line 2; the rest collapse into "+N" == */}
           {(() => {
@@ -443,6 +350,20 @@ export const SessionRow = memo(function SessionRow({
               <CrossGroupLeaderChip leaderTitle={leaderTitle!} leaderSource={leaderSource} />
             ) : null;
           })()}
+
+          {showMemory ? (
+            <span
+              title={t("sidebar.row.tooltip", { title: session.title, status: statusLabel, ram: ramText })}
+              className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--velox-ink-muted)]"
+            >
+              {ramText}
+            </span>
+          ) : (
+            isSleeping &&
+            workspacePath && (
+              <span className="shrink-0 text-[10.5px] text-[var(--velox-ink-muted)]">{statusLabel}</span>
+            )
+          )}
         </div>
       </div>
 

@@ -16,6 +16,12 @@ export function createCanvas(width: number, height: number): AnyCanvas {
   return canvas;
 }
 
+/** Same, or null where there is no canvas at all (unit tests). */
+export function tryCreateCanvas(width: number, height: number): AnyCanvas | null {
+  if (typeof OffscreenCanvas === "undefined" && typeof document === "undefined") return null;
+  return createCanvas(width, height);
+}
+
 export function context2d(canvas: AnyCanvas): Ctx2D | null {
   return canvas.getContext("2d") as Ctx2D | null;
 }

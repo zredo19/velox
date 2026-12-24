@@ -20,6 +20,9 @@ const { runScene } = await import("../src/themes/shared/sceneLoop.ts");
 const { createSceneById } = await import("../src/themes/sceneFactories.ts");
 import type { AnyCanvas } from "../src/themes/shared/canvas.ts";
 import type { Scene } from "../src/themes/types.ts";
+const { glyphCycle, cellShimmerHash } = await import("../src/themes/shared/glyphs.ts");
+const { createRamp } = await import("../src/themes/shared/tileEmblem.ts");
+const { createNightSky } = await import("../src/themes/shared/nightSky.ts");
 
 function fakeCanvas(recording?: { fillRects: number; fillStyles: Set<string>; strokes: number }): AnyCanvas {
   let currentFill = "";
@@ -55,6 +58,15 @@ function fakeCanvas(recording?: { fillRects: number; fillStyles: Set<string>; st
       if (recording) recording.fillRects += 1;
     },
     drawImage() {},
+    quadraticCurveTo() {},
+    translate() {},
+    rotate() {},
+    createImageData: (width: number, height: number) => ({
+      width,
+      height,
+      data: new Uint8ClampedArray(width * height * 4),
+    }),
+    putImageData() {},
     createLinearGradient() {
       return { addColorStop() {} };
     },
@@ -125,7 +137,7 @@ describe("144fps adaptive sceneLoop pacing", () => {
 });
 
 describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
-  it("renders a dense multi-tinted starfield with subtle constellation filaments on sprite scenes", () => {
+  it("renders a dense multi-tinted starfield on sprite scenes without redrawing the window needlessly", () => {
     const origOffscreen = (globalThis as Record<string, unknown>).OffscreenCanvas;
     (globalThis as Record<string, unknown>).OffscreenCanvas = class FakeOffscreenCanvas {
       width: number;
@@ -144,7 +156,6 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
       assert.ok(scene, "claude dark scene should exist");
       assert.equal(scene.layers.length, 4);
       assert.equal(scene.layers[0].fps, 0, "static starfield stays fps: 0");
-      assert.ok(scene.layers[1].fps >= 24 && scene.layers[1].fps <= 36, `sky fps should be smooth (got ${scene.layers[1].fps})`);
       assert.ok(scene.layers[2].fps >= 120, `emblem layer should target high refresh rate (got ${scene.layers[2].fps})`);
       assert.ok(scene.layers[3].fps >= 120, `mascot layer with isDirty should target high refresh rate (got ${scene.layers[3].fps})`);
 
@@ -154,9 +165,34 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
       loop.resize(1920, 1080, 1, 256);
       loop.dispose();
 
-      assert.ok(rec.fillRects >= 350, `expected >= 350 static star draws at 1920x1080, got ${rec.fillRects}`);
+      // The full-window sky layer: ~20 redraws a second, all 60 while a meteor crosses.
+      const redraws: number[] = [];
+      let streak = 0;
+      let longestStreak = 0;
+      const sky = scene.layers[1];
+      const ctx = fakeCanvas().getContext("2d") as never;
+      for (let second = 0; second < 40; second++) {
+        let drawn = 0;
+        for (let frame = 0; frame < 60; frame++) {
+          const t = 100 + second + frame / 60;
+          if (!sky.isDirty!(t, true)) {
+            streak = 0;
+            continue;
+          }
+          sky.draw(ctx, t, true);
+          drawn += 1;
+          longestStreak = Math.max(longestStreak, ++streak);
+        }
+        redraws.push(drawn);
+      }
+      assert.ok(Math.min(...redraws) >= 18 && Math.min(...redraws) <= 22, `calm sky at ~20 fps, got ${Math.min(...redraws)}`);
+      assert.ok(longestStreak >= 30, `a meteor is drawn on every frame, longest run ${longestStreak}`);
+      const calm = redraws.filter((n) => n <= 22).length;
+      assert.ok(calm >= 25, `the sky should be calm most of the time, got ${calm}/40 s`);
+
+      assert.ok(rec.fillRects >= 1500, `expected >= 1500 static star draws at 1920x1080, got ${rec.fillRects}`);
       assert.ok(rec.fillStyles.size >= 3, `expected multi-temperature star palette (>= 3 colors), got ${rec.fillStyles.size}`);
-      assert.ok(rec.strokes >= 2, `expected subtle static constellation filaments on layer 0, got ${rec.strokes}`);
+      assert.equal(rec.strokes, 0, "stars are not joined by lines");
     } finally {
       if (origOffscreen === undefined) delete (globalThis as Record<string, unknown>).OffscreenCanvas;
       else (globalThis as Record<string, unknown>).OffscreenCanvas = origOffscreen;
@@ -182,6 +218,53 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
   });
 });
 
+describe("emblem motion is continuous", () => {
+  it("dissolves each glyph into the next without jumps", () => {
+    const hash = cellShimmerHash(7, 11);
+    let swaps = 0;
+    let prev = glyphCycle(hash, 0);
+    for (let t = 0.01; t < 40; t += 0.01) {
+      const now = glyphCycle(hash, t);
+      if (now.from !== prev.from) {
+        swaps += 1;
+        assert.ok(prev.fade > 0.95, `glyph changed at fade ${prev.fade}`);
+        assert.equal(now.from, prev.to, "it lands on the glyph it was dissolving into");
+      } else {
+        assert.ok(now.fade - prev.fade < 0.05, "fade advances in small steps");
+      }
+      prev = now;
+    }
+    assert.ok(swaps >= 4, `expected several glyph changes in 40 s, got ${swaps}`);
+  });
+
+  it("blends between palette shades instead of stepping", () => {
+    const ramp = createRamp(["#000000", "#804020", "#FFFFFF"]);
+    const out = { r: 0, g: 0, b: 0, a: 0 };
+    let last = -1;
+    for (let k = 0; k <= 1.0001; k += 1 / 255) {
+      ramp.write(k, out);
+      if (last >= 0) assert.ok(Math.abs(out.r - last) <= 4, `jump of ${out.r - last} at k=${k}`);
+      last = out.r;
+    }
+    assert.equal(last, 255);
+  });
+});
+
+describe("night sky", () => {
+  it("only reports meteors in dark mode and on windows wide enough for them", () => {
+    const base = { seed: 1, nebula: [[0, 0, 0], [0, 0, 0]] as const, tint: "#FFFFFF" };
+    const seen = (day: boolean, width: number) => {
+      const sky = createNightSky({ ...base, day });
+      sky.resize(width, 200, 1, 0);
+      for (let t = 0; t < 20; t += 0.1) if (sky.meteorAt(t)) return true;
+      return false;
+    };
+    assert.equal(seen(false, 1200), true);
+    assert.equal(seen(true, 1200), false);
+    assert.equal(seen(false, 400), false);
+  });
+});
+
 describe("TitleBar top-level light/dark toggle & motion hygiene", () => {
   it("renders an always-visible top-level light/dark mode toggle button directly in TitleBar before the More menu", () => {
     const src = readFileSync(new URL("../src/components/TitleBar.tsx", import.meta.url), "utf8");
@@ -197,11 +280,19 @@ describe("TitleBar top-level light/dark toggle & motion hygiene", () => {
 });
 
 describe("Sidebar redesign & 144fps icon animation invariants", () => {
-  it("drives focused working sidebar icons on native display rAF without 60fps setTimeout capping", () => {
+  it("plays working sidebar icons on the compositor and steps them at 12 fps when unfocused", () => {
     const src = readFileSync(new URL("../src/components/sidebar/useIconAnimation.ts", import.meta.url), "utf8");
-    assert.doesNotMatch(src, /LIVE_FRAME_MS\s*=\s*1000\s*\/\s*60/, "useIconAnimation should not throttle focused rAF to 60fps");
-    assert.match(src, /window\.requestAnimationFrame\(onLiveFrame\)/, "focused icons should step smoothly on native rAF");
+    assert.match(src, /el\.animate\(/, "Web Animations keep running while the main thread is busy");
+    assert.doesNotMatch(src, /requestAnimationFrame/, "no per-frame work on the main thread");
     assert.match(src, /SLOW_FRAME_MS\s*=\s*1000\s*\/\s*12/, "unfocused window should still drop to 12fps");
+    const animated = [...src.matchAll(/^\s*(?:\{ )?(width|height|top|left|inset|filter|boxShadow):/gm)];
+    assert.equal(animated.length, 0, "only transform and opacity are animated");
+  });
+
+  it("shows each awake session's RAM on the row itself, not only in the tooltip", () => {
+    const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
+    assert.match(row, /showMemory = !isAsleep && memoryMb > 0/);
+    assert.match(row, /\{showMemory \? \(\s*<span[\s\S]{0,400}?\{ramText\}\s*<\/span>/);
   });
 
   it("uses targeted GPU transitions and reduced-motion hygiene across redesigned Sidebar components", () => {

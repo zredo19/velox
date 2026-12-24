@@ -1,15 +1,6 @@
 import { context2d, createCanvas } from "../shared/canvas";
-import { bayer } from "../shared/dither";
-import {
-  BLOCK,
-  CELL,
-  cellShimmerHash,
-  createGlyphAtlas,
-  shimmerGlyphFromHash,
-  shimmerTick,
-  type GlyphAtlas,
-} from "../shared/glyphs";
-import { createSpriteScene, type Emblem, type Mascot } from "../shared/scene";
+import { createSpriteScene, type Mascot } from "../shared/scene";
+import { createRamp, createTileEmblem, type Emblem } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
 import { OPENAI_BLOSSOM_PATH } from "./logo";
 
@@ -26,104 +17,41 @@ const FLOAT_PX = 6;
 const FLOAT_SPEED = 1.2;
 const SIZE = 2.15;
 
-interface BlossomCell {
-  dx: number;
-  dy: number;
-  dist: number;
-  cosA: number;
-  sinA: number;
-  dither: number;
-  hash: number;
-}
-
-/** Sample the real official OpenAI Blossom SVG Path2D into grid cells once per resize. */
-function sampleBlossomCells(radius: number): BlossomCell[] {
-  const ctx = context2d(createCanvas(1, 1));
-  if (!ctx) return [];
-  const path = new Path2D(OPENAI_BLOSSOM_PATH);
-  const count = Math.ceil((radius * SIZE) / CELL);
-  const unit = 24 / count;
-  const cells: BlossomCell[] = [];
-
-  for (let row = 0; row < count; row++) {
-    for (let col = 0; col < count; col++) {
-      if (!ctx.isPointInPath(path, (col + 0.5) * unit, (row + 0.5) * unit)) continue;
-      const dx = (col - count / 2) * CELL;
-      const dy = (row - count / 2) * CELL;
-      const dist = Math.hypot(dx, dy) / (radius * SIZE * 0.52);
-      const angle = Math.atan2(dy, dx);
-      cells.push({
-        dx,
-        dy,
-        dist: Math.min(1, dist),
-        cosA: Math.cos(angle),
-        sinA: Math.sin(angle),
-        dither: bayer(col, row) - 0.5,
-        hash: cellShimmerHash(Math.round(dx / CELL), Math.round(dy / CELL)),
-      });
-    }
-  }
-  return cells;
-}
-
 function createBlossomEmblem(mode: ColorMode): Emblem {
-  const shades = mode === "light" ? LIGHT_SHADES : DARK_SHADES;
-  const glyphInk = mode === "light" ? LIGHT_GLYPH_INK : DARK_GLYPH_INK;
-  let cells: BlossomCell[] = [];
-  let sampledRadius = Number.NaN;
-  let atlas: GlyphAtlas | null = null;
-  let atlasDpr = 0;
+  const ramp = createRamp(mode === "light" ? LIGHT_SHADES : DARK_SHADES);
+  const probe = context2d(createCanvas(1, 1));
+  let path: Path2D | null = null;
+  let cosLight = 1;
+  let sinLight = 0;
 
-  return {
-    prepare(nextRadius, dpr) {
-      if (sampledRadius !== nextRadius) {
-        sampledRadius = nextRadius;
-        cells = sampleBlossomCells(nextRadius);
-      }
-      if (!atlas || atlasDpr !== dpr) {
-        atlas = createGlyphAtlas(dpr, glyphInk, shades);
-        atlasDpr = dpr;
-      }
-    },
-
+  return createTileEmblem({
+    ink: mode === "light" ? LIGHT_GLYPH_INK : DARK_GLYPH_INK,
+    extent: SIZE / 2,
     float: { px: FLOAT_PX, speed: FLOAT_SPEED },
+    // The whole mosaic turns as one, so the tiles never slide against each other.
+    turnSeconds: TURN_SECONDS,
 
-    draw(ctx, t, centreX, centreY) {
-      if (!atlas) return;
-      const { canvas, tile } = atlas;
-      const tick = shimmerTick(t);
-      const sweep = t * SWEEP_SPEED;
-      const turn = (t / TURN_SECONDS) * Math.PI * 2;
-      const cosT = Math.cos(turn);
-      const sinT = Math.sin(turn);
-      const cosDelta = Math.cos(turn - sweep);
-      const sinDelta = Math.sin(turn - sweep);
-      const shadesLen = shades.length;
-      const x0 = Math.round(centreX);
-      const y0 = Math.round(centreY);
-
-      for (const cell of cells) {
-        // Gentle orbital turn around the blossom centre
-        const rx = cell.dx * cosT - cell.dy * sinT;
-        const ry = cell.dx * sinT + cell.dy * cosT;
-        const light = cell.cosA * cosDelta - cell.sinA * sinDelta;
-        const k = 0.25 + cell.dist * 0.45 + cell.dither * 0.16 - light * 0.26;
-        const shade = Math.min(shadesLen - 1, Math.max(0, Math.floor(k * shadesLen)));
-        const glyph = shimmerGlyphFromHash(cell.hash, tick);
-        ctx.drawImage(
-          canvas,
-          glyph * tile,
-          shade * tile,
-          tile,
-          tile,
-          Math.round(x0 + rx),
-          Math.round(y0 + ry),
-          BLOCK,
-          BLOCK,
-        );
-      }
+    prepare() {
+      path = typeof Path2D === "undefined" ? null : new Path2D(OPENAI_BLOSSOM_PATH);
     },
-  };
+
+    // Sampled from the official OpenAI Blossom vector (24-unit view box).
+    includes: ({ nx, ny }) =>
+      !!path && !!probe?.isPointInPath(path, (nx / SIZE + 0.5) * 24, (ny / SIZE + 0.5) * 24),
+
+    frame(t) {
+      // The highlight sweeps in screen space: undo the turn of the mosaic.
+      const angle = t * SWEEP_SPEED - (t / TURN_SECONDS) * Math.PI * 2;
+      cosLight = Math.cos(angle);
+      sinLight = Math.sin(angle);
+    },
+
+    color(tile, _t, out) {
+      const light = tile.cosA * cosLight + tile.sinA * sinLight;
+      const dist = Math.min(1, tile.dist / (SIZE * 0.52));
+      ramp.write(0.25 + dist * 0.45 + tile.dither * 0.16 - light * 0.26, out);
+    },
+  });
 }
 
 /* OpenAI Blossom pixel critter matching AgentCrew. */
@@ -181,7 +109,7 @@ export function createCodexScene(mode: ColorMode = "dark"): Scene {
       cloudHigh: "rgba(26, 158, 108, 0.13)",
       glow: "rgba(32, 178, 122, 0.18)",
       secondaryGlow: "rgba(104, 212, 168, 0.16)",
-      starOpacityScale: 0,
+      daylight: true,
       ambientAlphaMax: 0.22,
       ambientPixelsOnly: true,
       ambientColors: ["#10B981", "#34D399", "#14B8A6"],

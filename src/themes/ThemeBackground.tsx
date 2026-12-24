@@ -1,5 +1,4 @@
 import { memo, useEffect, useRef, useState } from "react";
-import cosmicNebulaVeilUrl from "../assets/cosmic-nebula-veil.jpg";
 import { getAmbient, subscribeAmbient } from "../lib/ambient";
 import type { AgentTheme, Rect, SceneAmbientSignals, SceneMode } from "./types";
 import { createThrottledAmbientSender } from "./ambientBridge";
@@ -309,14 +308,6 @@ export const ThemeBackground = memo(function ThemeBackground({
       }
     >
       <SceneLayers theme={theme} />
-      {theme.mode === "dark" && (
-        <img
-          src={cosmicNebulaVeilUrl}
-          alt=""
-          decoding="async"
-          className="velox-cosmic-veil pointer-events-none absolute inset-0 h-full w-full object-cover select-none"
-        />
-      )}
     </div>
   );
 });
