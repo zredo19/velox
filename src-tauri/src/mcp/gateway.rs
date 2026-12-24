@@ -3,7 +3,8 @@ use crate::domain::session::{McpBackendStatus, McpGatewayMode, McpGatewaySnapsho
 use crate::mcp::backend::{
     default_schema_cache_path, load_schema_cache_from_disk, DiskSchemaCache, StdioMcpBackend,
 };
-use crate::mcp::config::load_backends_config;
+use crate::mcp::config::{config_fingerprint, load_backends_config};
+use crate::mcp::session_servers::{self, SessionServer};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -12,17 +13,29 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use crate::mcp::builtin::BuiltinMcp;
 use crate::team::mcp::TEAM_MCP_NAME;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 const BYTES_PER_MB: f64 = 1_048_576.0;
+
+/// `GatewayInner::serving`: whether this process answers on the gateway port.
+const SERVING_UNKNOWN: u8 = 0;
+const SERVING_YES: u8 = 1;
+const SERVING_NO: u8 = 2;
+/// Tabs restored at startup may be launched just before the gateway binds its port.
+const SERVING_WAIT: Duration = Duration::from_secs(3);
+/// Schema caches of folders and servers not used for this long are deleted.
+const SESSION_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+type SessionBackends = HashMap<String, BTreeMap<String, Arc<StdioMcpBackend>>>;
 
 struct GatewayInner {
     backends_path: PathBuf,
@@ -34,6 +47,9 @@ struct GatewayInner {
     backends: RwLock<BTreeMap<String, Arc<StdioMcpBackend>>>,
     /// In-process MCP servers (e.g. `velox-team`), routed before stdio backends.
     builtins: RwLock<BTreeMap<String, Arc<dyn BuiltinMcp>>>,
+    /// Lazy MCP servers of each Claude tab (see `session_servers`), by Velox session id.
+    session_backends: std::sync::Mutex<SessionBackends>,
+    serving: AtomicU8,
     sys: std::sync::Mutex<System>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     server_task: Mutex<Option<JoinHandle<()>>>,
@@ -97,6 +113,8 @@ impl McpGatewayManager {
                 last_error: RwLock::new(None),
                 backends: RwLock::new(initial_map),
                 builtins: RwLock::new(BTreeMap::new()),
+                session_backends: std::sync::Mutex::new(HashMap::new()),
+                serving: AtomicU8::new(SERVING_UNKNOWN),
                 sys: std::sync::Mutex::new(System::new()),
                 shutdown_tx: Mutex::new(None),
                 server_task: Mutex::new(None),
@@ -122,10 +140,107 @@ impl McpGatewayManager {
         *self.inner.mode.read().await
     }
 
+    /// Shared backends plus the ones of every session.
+    async fn all_backends(&self) -> Vec<Arc<StdioMcpBackend>> {
+        let mut all: Vec<Arc<StdioMcpBackend>> =
+            self.inner.backends.read().await.values().cloned().collect();
+        all.extend(self.lock_sessions().values().flat_map(|s| s.values().cloned()));
+        all
+    }
+
+    fn lock_sessions(&self) -> std::sync::MutexGuard<'_, SessionBackends> {
+        self.inner
+            .session_backends
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits (startup only) until it is known whether this process serves the gateway port.
+    fn is_serving(&self) -> bool {
+        let deadline = std::time::Instant::now() + SERVING_WAIT;
+        loop {
+            match self.inner.serving.load(Ordering::Acquire) {
+                SERVING_UNKNOWN if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                state => return state == SERVING_YES,
+            }
+        }
+    }
+
+    /// Prepares lazy instances of the stdio servers in `claude_config` for one tab and writes
+    /// the `--mcp-config` file that points Claude at them. `None` leaves Claude as it is.
+    pub fn begin_session(
+        &self,
+        session_id: &str,
+        claude_config: &Path,
+        cwd: &Path,
+        env: &HashMap<String, String>,
+        launch_dir: &Path,
+    ) -> Option<PathBuf> {
+        self.end_session(session_id);
+        if !self.is_serving() {
+            return None;
+        }
+        let root: Value = serde_json::from_str(&std::fs::read_to_string(claude_config).ok()?).ok()?;
+        let mut servers = session_servers::session_servers(&root, cwd, env);
+        if servers.is_empty() {
+            return None;
+        }
+        if let Ok(shared) = self.inner.backends.try_read() {
+            for server in &mut servers {
+                let shared = shared.iter().map(|(n, b)| (n.as_str(), b.config()));
+                if session_servers::is_stateful(server, shared) {
+                    server.config.idle_ms = session_servers::STATEFUL_IDLE_MS;
+                }
+            }
+        }
+
+        let path = launch_dir.join(format!("{session_id}.json"));
+        let doc = session_servers::launch_config(&servers, self.inner.port, session_id);
+        if let Err(err) = std::fs::create_dir_all(launch_dir)
+            .and_then(|()| std::fs::write(&path, doc.to_string()))
+        {
+            tracing::warn!(%err, "Could not write the session MCP config; Claude starts its own servers");
+            return None;
+        }
+        let backends = servers
+            .into_iter()
+            .map(|server| (server.name.clone(), Arc::new(self.session_backend(session_id, server))))
+            .collect();
+        self.lock_sessions().insert(session_id.to_string(), backends);
+        Some(path)
+    }
+
+    fn session_backend(&self, session_id: &str, server: SessionServer) -> StdioMcpBackend {
+        // One cache file per server and folder: what a server announces may depend on both.
+        let cache_path = self.session_cache_dir().map(|dir| {
+            dir.join(format!("{}-{}.json", server.name, config_fingerprint(&server.config)))
+        });
+        let short_id: String = session_id.chars().take(8).collect();
+        let name = format!("{} · {short_id}", server.name);
+        // The cache is keyed by backend name, so it must not carry the session.
+        let disk_cache = load_schema_cache_from_disk(cache_path.as_deref());
+        StdioMcpBackend::new_with_schema_cache(server.name, server.config, &disk_cache, cache_path)
+            .for_single_client(name)
+    }
+
+    fn session_cache_dir(&self) -> Option<PathBuf> {
+        let shared = self.inner.schema_cache_path.as_deref()?;
+        Some(shared.with_file_name("mcp-session-cache"))
+    }
+
+    /// Stops and forgets the MCP servers of a tab that slept, closed or is starting again.
+    pub fn end_session(&self, session_id: &str) {
+        let ended = self.lock_sessions().remove(session_id);
+        for backend in ended.iter().flat_map(|backends| backends.values()) {
+            backend.stop();
+        }
+    }
+
     /// PIDs of the backend processes running right now.
     pub async fn backend_pids(&self) -> Vec<u32> {
-        let backends: Vec<Arc<StdioMcpBackend>> =
-            self.inner.backends.read().await.values().cloned().collect();
+        let backends = self.all_backends().await;
         backends.iter().filter_map(|b| b.pid()).collect()
     }
 
@@ -219,6 +334,10 @@ impl McpGatewayManager {
         match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => {
                 *self.inner.mode.write().await = McpGatewayMode::Embedded;
+                self.inner.serving.store(SERVING_YES, Ordering::Release);
+                if let Some(dir) = self.session_cache_dir() {
+                    tokio::task::spawn_blocking(move || prune_old_files(&dir));
+                }
                 *self.inner.last_error.write().await = None;
 
                 let (tx, rx) = oneshot::channel::<()>();
@@ -228,6 +347,8 @@ impl McpGatewayManager {
                     .route("/health", get(health_route))
                     .route("/status", get(status_route))
                     .route("/mcp/{name}", post(mcp_rpc_route))
+                    .route("/session/{session}/mcp/{name}", post(session_mcp_route))
+                    .route("/session/{session}/mcp/{name}", delete(session_mcp_delete_route))
                     .route("/hooks/{agent}", post(agent_hook_route))
                     .route("/mcp/{name}", delete(mcp_delete_route))
                     .route("/admin/sleep/{name}", post(sleep_backend_route))
@@ -267,12 +388,14 @@ impl McpGatewayManager {
                     "Port already bound by external lazy-mcp-gateway; attaching in read-only ExternalAttached mode"
                 );
                 *self.inner.mode.write().await = McpGatewayMode::ExternalAttached;
+                self.inner.serving.store(SERVING_NO, Ordering::Release);
                 *self.inner.last_error.write().await = None;
                 Ok(self.snapshot().await)
             }
             Err(err) => {
                 let msg = format!("Failed to bind Lazy MCP Gateway on 127.0.0.1:{port}: {err}");
                 *self.inner.mode.write().await = McpGatewayMode::Error;
+                self.inner.serving.store(SERVING_NO, Ordering::Release);
                 *self.inner.last_error.write().await = Some(msg.clone());
                 Err(VeloxError::Mcp(msg))
             }
@@ -280,9 +403,7 @@ impl McpGatewayManager {
     }
 
     async fn reap_idle_backends(&self) {
-        let backends: Vec<Arc<StdioMcpBackend>> =
-            self.inner.backends.read().await.values().cloned().collect();
-        for backend in backends {
+        for backend in self.all_backends().await {
             let _ = backend.reap_if_idle().await;
         }
     }
@@ -290,8 +411,15 @@ impl McpGatewayManager {
     pub async fn snapshot(&self) -> McpGatewaySnapshot {
         let mode = *self.inner.mode.read().await;
         let error = self.inner.last_error.read().await.clone();
-        let backends: Vec<Arc<StdioMcpBackend>> =
+        let mut backends: Vec<Arc<StdioMcpBackend>> =
             self.inner.backends.read().await.values().cloned().collect();
+        // Sessions' servers are listed only while they run: asleep they are nothing to manage.
+        let sessions: Vec<Arc<StdioMcpBackend>> = self
+            .lock_sessions()
+            .values()
+            .flat_map(|s| s.values().cloned())
+            .collect();
+        backends.extend(sessions.into_iter().filter(|b| b.pid().is_some()));
 
         // Collect live PIDs once (pruning crashed idle backends in the same pass) so we only
         // refresh sysinfo on a blocking thread when at least 1 backend is awake.
@@ -354,7 +482,11 @@ impl McpGatewayManager {
     }
 
     pub async fn sleep_backend(&self, name: &str) -> VeloxResult<McpGatewaySnapshot> {
-        let backend = self.inner.backends.read().await.get(name).cloned();
+        let backend = self
+            .all_backends()
+            .await
+            .into_iter()
+            .find(|b| b.label() == name);
         if let Some(b) = backend {
             b.sleep().await;
             Ok(self.snapshot().await)
@@ -364,8 +496,7 @@ impl McpGatewayManager {
     }
 
     pub async fn sleep_all(&self) -> VeloxResult<McpGatewaySnapshot> {
-        let backends: Vec<Arc<StdioMcpBackend>> =
-            self.inner.backends.read().await.values().cloned().collect();
+        let backends = self.all_backends().await;
         futures_util::future::join_all(backends.iter().map(|b| b.sleep())).await;
         Ok(self.snapshot().await)
     }
@@ -381,6 +512,26 @@ impl McpGatewayManager {
             handle.abort();
         }
         let _ = self.sleep_all().await;
+    }
+}
+
+/// Deletes files not written for `SESSION_CACHE_MAX_AGE` (a cache is rewritten on every start
+/// of its server, so only the ones out of use are that old).
+fn prune_old_files(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > SESSION_CACHE_MAX_AGE);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -427,8 +578,44 @@ async fn mcp_rpc_route(
         );
     };
 
+    answer_from(backend, body).await
+}
+
+/// MCP endpoint of one tab: `begin_session` hands these URLs to its Claude.
+async fn session_mcp_route(
+    AxumPath((session, name)): AxumPath<(String, String)>,
+    State(mgr): State<McpGatewayManager>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let backend = mgr
+        .lock_sessions()
+        .get(&session)
+        .and_then(|backends| backends.get(&name))
+        .cloned();
+    match backend {
+        Some(backend) => answer_from(backend, body).await,
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Unknown MCP server for this session: {name}") })),
+        ),
+    }
+}
+
+async fn session_mcp_delete_route(
+    AxumPath(_target): AxumPath<(String, String)>,
+) -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+/// Runs the request in its own task: a client that stops waiting (Claude Code gives its first
+/// probe little time, and a server may be slow to start) must not discard an answer that, once
+/// cached, spares the next start.
+async fn answer_from(backend: Arc<StdioMcpBackend>, body: Value) -> (StatusCode, Json<Value>) {
     let req_id = body.get("id").cloned().unwrap_or(Value::Null);
-    match backend.handle_jsonrpc(body).await {
+    let answer = tokio::spawn(async move { backend.handle_jsonrpc(body).await })
+        .await
+        .unwrap_or_else(|err| Err(VeloxError::Mcp(format!("MCP request failed: {err}"))));
+    match answer {
         Ok(Some(response)) => (StatusCode::OK, Json(response)),
         Ok(None) => (StatusCode::ACCEPTED, Json(json!({ "ok": true }))),
         // A JSON-RPC error tied to the request id fails only that call on the client; an HTTP
@@ -617,6 +804,74 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(gone, "backend process {pid} should be killed by sleep");
         assert_eq!(mgr.snapshot().await.active_backends, 0);
+    }
+
+    /// Two tabs with the same server: no process until the first call, one each after it, in the
+    /// tab's folder, and gone when the tab ends.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn session_servers_start_on_first_call_per_tab_and_stop_with_it() {
+        let dir = std::env::temp_dir().join(format!("velox-mcp-tab-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let script = dir.join("server.ps1");
+        std::fs::write(&script, PS_FAKE_SERVER).expect("write script");
+        let claude = dir.join(".claude.json");
+        let config = json!({ "mcpServers": { "ps": { "command": "powershell", "args":
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script] }}});
+        std::fs::write(&claude, config.to_string()).expect("write config");
+        let cache = dir.join("cache").join("schemas.json");
+        let mgr =
+            McpGatewayManager::with_schema_cache_path(dir.join("none.json"), 0, Some(cache));
+        let begin = |sid: &str| mgr.begin_session(sid, &claude, &dir, &HashMap::new(), &dir);
+
+        mgr.inner.serving.store(SERVING_NO, Ordering::Release);
+        assert_eq!(begin("tab-1"), None, "without a gateway Claude starts its own servers");
+        mgr.inner.serving.store(SERVING_YES, Ordering::Release);
+        let written = begin("tab-1").expect("launch config");
+        assert!(std::fs::read_to_string(written).expect("read").contains("/session/tab-1/mcp/ps"));
+        begin("tab-2").expect("launch config");
+        assert!(mgr.backend_pids().await.is_empty(), "nothing runs before it is used");
+
+        let send = |sid: &str, method: &str| {
+            let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":{}});
+            session_mcp_route(
+                AxumPath((sid.to_string(), "ps".to_string())),
+                State(mgr.clone()),
+                Json(body),
+            )
+        };
+        let ((_, Json(r1)), (_, Json(r2))) =
+            tokio::join!(send("tab-1", "tools/call"), send("tab-2", "tools/call"));
+        let pid1 = r1["result"]["pid"].as_u64().expect("pid") as u32;
+        let pid2 = r2["result"]["pid"].as_u64().expect("pid") as u32;
+        assert_ne!(pid1, pid2, "each tab has its own process");
+        let shown = mgr.snapshot().await;
+        assert_eq!(shown.active_backends, 2);
+        assert!(shown.backends.iter().any(|b| b.name == "ps · tab-1"));
+
+        // Listed once, then answered from the cache, also for a tab opened later and even if
+        // the client that asked did not wait for the answer.
+        let impatient = futures_util::FutureExt::now_or_never(send("tab-1", "tools/list"));
+        assert!(impatient.is_none());
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        mgr.end_session("tab-1");
+        assert_eq!(mgr.backend_pids().await, [pid2]);
+        assert_eq!(send("tab-1", "tools/list").await.0, StatusCode::NOT_FOUND);
+        let mut cached = false;
+        for _ in 0..40 {
+            begin("tab-3").expect("launch config");
+            let _ = send("tab-3", "tools/list").await;
+            cached = mgr.backend_pids().await == [pid2];
+            if cached {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(cached, "a known server answers its lists without starting");
+
+        mgr.sleep_all().await.expect("sleep all");
+        assert!(mgr.backend_pids().await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // == Lane Q ==

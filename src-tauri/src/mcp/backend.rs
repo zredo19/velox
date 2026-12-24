@@ -34,6 +34,16 @@ const CACHED_METHODS: &[&str] = &[
 /// Used for the gateway's own `initialize` when no client ever negotiated a version.
 const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// The gateway's own handshake and the lists never need longer, whatever `timeoutMs` allows a
+/// tool call.
+const MAX_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
+
+const INVALID_REQUEST: i64 = -32600;
+const INVALID_PARAMS: i64 = -32602;
+
+/// JSON-RPC code for a request the client cancelled (as in LSP).
+const REQUEST_CANCELLED: i64 = -32800;
+
 /// JSON-RPC "Method not found", sent back for server→client requests (roots, sampling,
 /// elicitation): one shared process cannot ask "the" client, there are several.
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -289,6 +299,34 @@ impl Connection {
         }
     }
 
+    /// Passes a client's cancellation on and ends its request, answered or not.
+    async fn cancel(&self, wire_id: u64, reason: Option<Value>) {
+        let waiter = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&wire_id);
+        let Some(waiter) = waiter else {
+            return;
+        };
+        let mut params = json!({ "requestId": wire_id });
+        if let Some(reason) = reason {
+            params["reason"] = reason;
+        }
+        let _ = self
+            .write(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": params,
+            }))
+            .await;
+        let _ = waiter.send(json!({
+            "jsonrpc": "2.0",
+            "id": wire_id,
+            "error": { "code": REQUEST_CANCELLED, "message": "Request cancelled" },
+        }));
+    }
+
     fn forget(&self, wire_id: u64) {
         self.pending
             .lock()
@@ -403,16 +441,22 @@ struct BackendMeta {
     /// while the server announced a change is not cached as current.
     cache_epoch: u64,
     next_internal_id: u64,
+    /// Client request id (as JSON) → wire id, for backends with a single client.
+    client_calls: HashMap<String, u64>,
 }
 
 struct InFlightGuard<'a> {
     meta: &'a StdMutex<BackendMeta>,
+    client_id: Option<String>,
 }
 
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
         let mut guard = self.meta.lock().unwrap_or_else(|e| e.into_inner());
         guard.in_flight = guard.in_flight.saturating_sub(1);
+        if let Some(id) = &self.client_id {
+            guard.client_calls.remove(id);
+        }
         guard.last_used_instant = Some(Instant::now());
         guard.last_used_at = Some(Utc::now());
     }
@@ -434,6 +478,10 @@ pub struct StdioMcpBackend {
     /// Serializes spawning and the `initialize` handshake. Never held while a request waits.
     start_lock: AsyncMutex<()>,
     spawner: SpawnFn,
+    /// Serves one session only, so request ids are unique and cancellations can be forwarded.
+    single_client: bool,
+    /// Name shown to the user and used to address this backend; `name` keys its cache.
+    label: String,
     // == Lane Q == call counters, health and logs (atomics on the hot path).
     stats: Arc<BackendStats>,
 }
@@ -468,6 +516,7 @@ impl StdioMcpBackend {
         let fingerprint = config_fingerprint(&config);
         let schema_cache = cached_methods_from_store(disk_cache, &name, &fingerprint);
         Self {
+            label: name.clone(),
             name,
             config,
             fingerprint,
@@ -480,11 +529,24 @@ impl StdioMcpBackend {
                 schema_cache,
                 cache_epoch: 0,
                 next_internal_id: 1,
+                client_calls: HashMap::new(),
             })),
             start_lock: AsyncMutex::new(()),
             spawner,
+            single_client: false,
             stats: Arc::new(BackendStats::new()),
         }
+    }
+
+    /// Dedicates this backend to one session, shown as `label`.
+    pub(crate) fn for_single_client(mut self, label: String) -> Self {
+        self.single_client = true;
+        self.label = label;
+        self
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        &self.label
     }
 
     pub fn config(&self) -> &McpBackendConfig {
@@ -589,7 +651,7 @@ impl StdioMcpBackend {
         };
 
         McpBackendStatus {
-            name: self.name.clone(),
+            name: self.label.clone(),
             running,
             pid,
             memory_mb: if running { memory_mb } else { 0.0 },
@@ -604,6 +666,11 @@ impl StdioMcpBackend {
     /// Terminate the active child process tree, returning the backend to its 0 MB sleeping state.
     /// Requests still waiting on it fail right away instead of hanging until their timeout.
     pub async fn sleep(&self) {
+        self.stop();
+    }
+
+    /// `sleep` for synchronous callers. Never blocks.
+    pub(crate) fn stop(&self) {
         let victim = self
             .meta
             .lock()
@@ -679,6 +746,10 @@ impl StdioMcpBackend {
         // with an id but no method would be a client's answer to a server request, which the
         // gateway never forwards either.
         let Some(req_id) = req_id else {
+            // With a single client its cancellations are unambiguous: they must stop the work.
+            if self.single_client && method == "notifications/cancelled" {
+                self.cancel_client_call(&body).await;
+            }
             return Ok(None);
         };
         if method.is_empty() {
@@ -703,7 +774,10 @@ impl StdioMcpBackend {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta.in_flight = meta.in_flight.saturating_add(1);
         }
-        let _in_flight_guard = InFlightGuard { meta: &self.meta };
+        let _in_flight_guard = InFlightGuard {
+            meta: &self.meta,
+            client_id: self.single_client.then(|| req_id.to_string()),
+        };
 
         let client_init = (method == "initialize").then(|| body.get("params").cloned());
         let conn = self.ensure_ready(client_init.flatten().as_ref()).await?;
@@ -719,11 +793,23 @@ impl StdioMcpBackend {
         let (wire_id, epoch) = self.next_wire_id_and_epoch();
         let mut forwarded = body;
         set_id(&mut forwarded, Value::from(wire_id));
+        if self.single_client {
+            self.meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .client_calls
+                .insert(req_id.to_string(), wire_id);
+        }
 
-        match conn.request(&forwarded, wire_id, self.timeout()).await {
+        let timeout = if cacheable {
+            self.timeout().min(MAX_HANDSHAKE_TIMEOUT)
+        } else {
+            self.timeout()
+        };
+        match conn.request(&forwarded, wire_id, timeout).await {
             Ok(mut response) => {
                 set_id(&mut response, req_id);
-                if cacheable && response.get("error").is_none() {
+                if cacheable && is_lasting_answer(&method, &response) {
                     self.store_in_cache_if_fresh(&method, &response, epoch);
                 }
                 Ok(Some(response))
@@ -734,6 +820,21 @@ impl StdioMcpBackend {
                 self.discard_connection(&conn);
                 Err(closed.into())
             }
+        }
+    }
+
+    async fn cancel_client_call(&self, notification: &Value) {
+        let Some(client_id) = notification.pointer("/params/requestId") else {
+            return;
+        };
+        let (conn, wire_id) = {
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let wire_id = meta.client_calls.remove(&client_id.to_string());
+            (meta.conn.clone(), wire_id)
+        };
+        if let (Some(conn), Some(wire_id)) = (conn, wire_id) {
+            let reason = notification.pointer("/params/reason").cloned();
+            conn.cancel(wire_id, reason).await;
         }
     }
 
@@ -799,7 +900,8 @@ impl StdioMcpBackend {
             "method": "initialize",
             "params": self.initialize_params(client_init),
         });
-        let response = match conn.request(&init_request, wire_id, self.timeout()).await {
+        let timeout = self.timeout().min(MAX_HANDSHAKE_TIMEOUT);
+        let response = match conn.request(&init_request, wire_id, timeout).await {
             Ok(response) => response,
             Err(err) => {
                 // A process that cannot finish its handshake is useless to every client.
@@ -825,6 +927,7 @@ impl StdioMcpBackend {
             self.stats.start_failed(&format!("initialize failed: {err}")); // == Lane Q ==
             return Err(err);
         }
+        self.forget_lists_of_another_version(&response);
         self.store_in_cache("initialize", &response);
         let _ = conn.init_response.set(response);
         Ok(conn)
@@ -873,6 +976,17 @@ impl StdioMcpBackend {
         let id = meta.next_internal_id;
         meta.next_internal_id = meta.next_internal_id.wrapping_add(1);
         (id, meta.cache_epoch)
+    }
+
+    /// An updated server may offer other tools: lists cached from its old version are dropped.
+    fn forget_lists_of_another_version(&self, init_response: &Value) {
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = meta.schema_cache.get("initialize").is_some_and(|cached| {
+            cached.pointer("/result/serverInfo") != init_response.pointer("/result/serverInfo")
+        });
+        if changed {
+            meta.schema_cache.clear();
+        }
     }
 
     fn store_in_cache(&self, method: &str, response: &Value) {
@@ -975,6 +1089,21 @@ fn set_id(message: &mut Value, id: Value) {
 /// cache keeps only the first page of each list.
 fn is_cacheable_request(method: &str, body: &Value) -> bool {
     CACHED_METHODS.contains(&method) && body.pointer("/params/cursor").is_none_or(Value::is_null)
+}
+
+/// Results, and "this server has no such method": asking again would only wake the process to
+/// hear the same. Any other error may be temporary, except for `server/discover`: it asks for a
+/// protocol without handshake, which a server the gateway did shake hands with may also turn
+/// down as an invalid request.
+fn is_lasting_answer(method: &str, response: &Value) -> bool {
+    let Some(error) = response.get("error") else {
+        return true;
+    };
+    match error.get("code").and_then(Value::as_i64) {
+        Some(METHOD_NOT_FOUND) => true,
+        Some(INVALID_REQUEST | INVALID_PARAMS) => method == "server/discover",
+        _ => false,
+    }
 }
 
 /* ---- Process spawning ------------------------------------------------------------------- */
@@ -1194,6 +1323,18 @@ mod tests {
                 }
                 ("notifications/cancelled", None) => {
                     log.cancelled.lock().unwrap().push(msg["params"].clone());
+                }
+                ("prompts/list" | "resources/list" | "server/discover", Some(id)) => {
+                    let code = match method {
+                        "prompts/list" => -32601,
+                        "server/discover" => -32600,
+                        _ => -32001,
+                    };
+                    send(
+                        &writer,
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"no"}}),
+                    )
+                    .await;
                 }
                 ("tools/list", Some(id)) => {
                     let n = log.tools_list_calls.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1618,6 +1759,87 @@ mod tests {
         let page = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"p2"}});
         backend.handle_jsonrpc(page).await.unwrap().unwrap();
         assert_eq!(log.tools_list_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unsupported_list_does_not_wake_the_backend_twice() {
+        let (backend, log) = fake_backend();
+        let list = |method: &str| json!({"jsonrpc":"2.0","id":7,"method":method});
+        for (method, code) in [
+            ("prompts/list", METHOD_NOT_FOUND),
+            ("server/discover", INVALID_REQUEST),
+        ] {
+            for _ in 0..2 {
+                let answer = backend.handle_jsonrpc(list(method)).await.unwrap().unwrap();
+                assert_eq!(answer["error"]["code"], json!(code));
+                assert_eq!(answer["id"], json!(7));
+                backend.sleep().await;
+            }
+        }
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 2);
+
+        // Other errors may be temporary: ask again.
+        for _ in 0..2 {
+            backend.handle_jsonrpc(list("resources/list")).await.unwrap();
+            backend.sleep().await;
+        }
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn an_updated_server_drops_the_lists_of_its_old_version() {
+        let old = |method: &str, result: Value| {
+            (method.to_string(), json!({"jsonrpc":"2.0","id":1,"result":result}))
+        };
+        let disk = HashMap::from([(
+            "fake".to_string(),
+            CachedBackendEntry {
+                fingerprint: config_fingerprint(&McpBackendConfig {
+                    command: "fake".to_string(),
+                    args: vec![],
+                    cwd: None,
+                    env: HashMap::new(),
+                    idle_ms: 0,
+                    timeout_ms: 0,
+                }),
+                methods: HashMap::from([
+                    old("initialize", json!({"serverInfo": {"name": "fake", "version": "0"}})),
+                    old("tools/list", json!({"tools": [{"name": "old"}]})),
+                ]),
+            },
+        )]);
+        let (backend, _log) = fake_backend_with(5_000, 60_000, false, &disk, None);
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let before = backend.handle_jsonrpc(list.clone()).await.unwrap().unwrap();
+        assert_eq!(before["result"]["tools"][0]["name"], json!("old"));
+        backend.handle_jsonrpc(call(json!(2), "echo")).await.unwrap();
+        let after = backend.handle_jsonrpc(list).await.unwrap().unwrap();
+        assert_eq!(after["result"]["tools"][0]["name"], json!("v1"));
+    }
+
+    #[tokio::test]
+    async fn a_single_client_can_cancel_its_call_and_the_process_survives() {
+        let (backend, log) = fake_backend();
+        let backend = Arc::new(backend.for_single_client("fake · c".to_string()));
+        let waiting = {
+            let backend = Arc::clone(&backend);
+            tokio::spawn(async move { backend.handle_jsonrpc(call(json!("c-9"), "hang")).await })
+        };
+        while backend.meta.lock().unwrap().client_calls.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        backend
+            .handle_jsonrpc(json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+                "params":{"requestId":"c-9","reason":"user pressed Esc"}}))
+            .await
+            .unwrap();
+        let answer = waiting.await.unwrap().unwrap().unwrap();
+        assert_eq!(answer["error"]["code"], json!(REQUEST_CANCELLED));
+        backend.handle_jsonrpc(call(json!(2), "echo")).await.unwrap();
+        assert_eq!(log.cancelled.lock().unwrap()[0]["reason"], json!("user pressed Esc"));
+        assert_eq!(log.spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.status(0.0).in_flight, 0);
     }
 
     #[tokio::test]

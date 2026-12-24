@@ -48,6 +48,7 @@ impl AppState {
             config.mcp_gateway_port,
         );
         let sessions = Arc::new(SessionManager::new(config));
+        sessions.set_mcp_gateway(mcp.clone());
         let telemetry = Arc::new(TelemetryMonitor::new());
         let team = TeamHub::new(Arc::clone(&sessions), team_config);
         // == Lane L ==

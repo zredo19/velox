@@ -3,11 +3,12 @@ use crate::domain::agent::{
     resolve_launch_spec_with_options, AgentKind, AgyProfileLease,
     AgentLaunch, AgentPreset, AgentSpawnSpec, SessionLaunchContext,
 };
-use crate::domain::config::VeloxConfig;
+use crate::domain::config::{velox_config_dir, VeloxConfig};
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{
     NewSessionExtras, PtyOutputEvent, SessionRecord, SessionStatus, SessionUpdatedEvent, WorktreeInfo,
 };
+use crate::mcp::gateway::McpGatewayManager;
 use crate::pty::manager::{ExitCallback, OutputCallback, PtyManager, StreamPos};
 use crate::session::bootstrap::velox_cli_bin_dir;
 use crate::session::detector::{
@@ -65,6 +66,8 @@ pub struct SessionManager {
     tap: Arc<RwLock<Option<Arc<dyn SessionTap>>>>,
     /// Tauri application handle used by headless subsystems (e.g. direct local messaging wake).
     app_handle: RwLock<Option<AppHandle>>,
+    /// Gateway that runs the stdio MCP servers of Claude tabs on demand.
+    mcp: RwLock<Option<McpGatewayManager>>,
     /// Serializes the decision part of create/wake/sleep/close now that those commands run
     /// off the main thread (they used to be serialized by it).
     lifecycle: Mutex<()>,
@@ -152,11 +155,65 @@ impl SessionManager {
             pty_sizes: Arc::new(Mutex::new(HashMap::new())),
             tap: Arc::new(RwLock::new(None)),
             app_handle: RwLock::new(None),
+            mcp: RwLock::new(None),
             lifecycle: Mutex::new(()),
             save_lock: Arc::new(Mutex::new(())),
             spawn_tokens: Arc::new(Mutex::new(HashMap::new())),
             next_spawn_token: AtomicU64::new(1),
         }
+    }
+
+    /// Claude tabs launched from now on get their stdio MCP servers through `mcp`.
+    pub fn set_mcp_gateway(&self, mcp: McpGatewayManager) {
+        *self.mcp.write().unwrap_or_else(|e| e.into_inner()) = Some(mcp);
+    }
+
+    fn mcp_gateway(&self) -> Option<McpGatewayManager> {
+        self.mcp.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn end_mcp_session(&self, session_id: &str) {
+        if let Some(mcp) = self.mcp_gateway() {
+            mcp.end_session(session_id);
+        }
+    }
+
+    /// `preset` with `--mcp-config` for its lazy MCP servers, or unchanged when there are none.
+    fn with_lazy_mcp(
+        &self,
+        preset: &AgentPreset,
+        cwd: &Path,
+        session_id: &str,
+        gateway_url: Option<&str>,
+    ) -> Option<AgentPreset> {
+        let gateway_url = gateway_url?;
+        if preset.kind != AgentKind::Claude || preset.args.iter().any(|a| a == "--mcp-config") {
+            return None;
+        }
+        let config_dir = preset
+            .env
+            .get("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)?;
+        // What a server started by this tab's Claude would find in its environment.
+        let mut env = preset.env.clone();
+        env.insert("VELOX_SESSION_ID".to_string(), session_id.to_string());
+        env.insert("VELOX_GATEWAY_URL".to_string(), gateway_url.to_string());
+        env.insert(
+            "CLAUDE_PROJECT_DIR".to_string(),
+            cwd.to_string_lossy().into_owned(),
+        );
+        let path = self.mcp_gateway()?.begin_session(
+            session_id,
+            &config_dir.join(".claude.json"),
+            cwd,
+            &env,
+            &velox_config_dir().join("mcp-launch"),
+        )?;
+        let mut preset = preset.clone();
+        preset.args.push("--mcp-config".to_string());
+        preset.args.push(path.to_string_lossy().into_owned());
+        Some(preset)
     }
 
     /// Registers the Tauri app handle so non-IPC subsystems can wake sleeping sessions.
@@ -392,6 +449,8 @@ impl SessionManager {
             (cfg.mcp_gateway_enabled && cfg.mcp_gateway_port > 0)
                 .then(|| format!("http://127.0.0.1:{}", cfg.mcp_gateway_port))
         };
+        let lazy_mcp = self.with_lazy_mcp(preset, cwd, velox_session_id, gateway_url.as_deref());
+        let preset = lazy_mcp.as_ref().unwrap_or(preset);
         let cli_bin_dir = velox_cli_bin_dir();
         let ctx = SessionLaunchContext {
             session_id: velox_session_id,
@@ -1354,6 +1413,7 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         let _ = self.pty.kill(session_id);
+        self.end_mcp_session(session_id);
         if persist {
             self.persist_current_sessions();
         }
@@ -1405,6 +1465,12 @@ impl SessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
         let _ = self.pty.kill(session_id);
+        self.end_mcp_session(session_id);
+        let _ = std::fs::remove_file(
+            velox_config_dir()
+                .join("mcp-launch")
+                .join(format!("{session_id}.json")),
+        );
         {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             guard.retain(|s| s.id != session_id);

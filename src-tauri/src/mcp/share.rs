@@ -108,6 +108,9 @@ pub fn claude_config_files(home: &Path) -> Vec<(Option<String>, PathBuf)> {
     files
 }
 
+/// Client-side limit of a shared entry: just above the gateway's default `timeoutMs`.
+const SHARED_CLIENT_TIMEOUT_MS: u64 = 130_000;
+
 pub fn gateway_url(port: u16, backend: &str) -> String {
     format!("http://127.0.0.1:{port}/mcp/{backend}")
 }
@@ -244,7 +247,10 @@ pub fn share_server(
         }
         root = fresh;
         let url = gateway_url(paths.gateway_port, &backend);
-        set_mcp_entry(&mut root, name, json!({ "type": "http", "url": url }))?;
+        // Without `timeout` Claude Code drops an HTTP call after one minute; let the gateway,
+        // which knows the server's own limit, decide.
+        let entry = json!({ "type": "http", "url": url, "timeout": SHARED_CLIENT_TIMEOUT_MS });
+        set_mcp_entry(&mut root, name, entry)?;
         write_json_atomic(&config_path, &root, fresh_newline || trailing_newline)
     })();
     if let Err(err) = rewrite {
@@ -895,7 +901,8 @@ mod tests {
         assert_eq!(servers, vec!["velox-team", "winhands", "github"]);
         assert_eq!(
             shared["mcpServers"]["winhands"],
-            json!({"type":"http","url":"http://127.0.0.1:43111/mcp/winhands"})
+            json!({"type":"http","url":"http://127.0.0.1:43111/mcp/winhands",
+                "timeout": SHARED_CLIENT_TIMEOUT_MS})
         );
         let top: Vec<&String> = shared.as_object().unwrap().keys().collect();
         assert_eq!(
