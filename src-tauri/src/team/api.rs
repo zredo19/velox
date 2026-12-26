@@ -217,6 +217,63 @@ pub struct SpawnSessionRequest {
     pub from_session_query: Option<String>,
 }
 
+/// Why Velox put a worker on an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountReason {
+    /// The caller named it.
+    Requested,
+    OnlyAccount,
+    OthersExhausted,
+    FewestWorkers,
+    LowerWeekly,
+    LowerShort,
+    ResetsSooner,
+    Tie,
+    /// Every account is used up; this one is usable again first.
+    AllExhausted,
+}
+
+/// The account chosen for a worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountChoice {
+    /// Profile name, or "default".
+    pub name: String,
+    pub reason: AccountReason,
+    /// When the account is usable again (RFC 3339). Only with `AllExhausted`, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+}
+
+impl AccountChoice {
+    /// One line for the agent that asked, e.g. `Account: personal (fewest live workers).`
+    pub fn summary(&self) -> String {
+        let why = match self.reason {
+            AccountReason::Requested => "as requested",
+            AccountReason::OnlyAccount => "only account",
+            AccountReason::OthersExhausted => "the others are at their limit",
+            AccountReason::FewestWorkers => "fewest live workers",
+            AccountReason::LowerWeekly => "lower weekly usage",
+            AccountReason::LowerShort => "lower 5h usage",
+            AccountReason::ResetsSooner => "weekly limit resets sooner",
+            AccountReason::Tie => "accounts are even",
+            AccountReason::AllExhausted => {
+                let when = self
+                    .resets_at
+                    .as_deref()
+                    .map(|at| format!(" at {at}"))
+                    .unwrap_or_default();
+                return format!(
+                    "Account: {}. WARNING: every account of this agent is at its usage limit; this one resets first{when}, so the worker may stop until then.",
+                    self.name
+                );
+            }
+        };
+        format!("Account: {} ({why}).", self.name)
+    }
+}
+
 /// Result returned by `session_spawn`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,6 +286,10 @@ pub struct SpawnSessionResult {
     pub branch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub preset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountChoice>,
 }
 
 /// Lifecycle state of an agent-initiated worker spawn request.
@@ -254,6 +315,8 @@ pub struct SpawnRequestTicket {
     pub requester_leader_title: Option<String>,
     pub preset_id: String,
     pub preset_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountChoice>,
     pub repo_root: String,
     pub branch: String,
     pub base_branch: String,

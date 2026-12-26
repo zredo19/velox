@@ -100,6 +100,7 @@ function sampleConfig(): VeloxConfig {
       autoOrchestrate: true,
       maxWorkersPerTask: 5,
       relayTokens: 0,
+      balanceAccounts: false,
     },
   };
 }

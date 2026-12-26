@@ -233,6 +233,7 @@ function createDevMockApi() {
       autoOrchestrate: false,
       maxWorkersPerTask: 3,
       relayTokens: 150_000,
+      balanceAccounts: true,
     },
   };
 

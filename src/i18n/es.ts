@@ -953,6 +953,16 @@ export const es: Record<MessageKey, string> = {
   "spawn.inbox.rejectAll": "Rechazar todas",
   "spawn.inbox.moreGroups": "+{count} grupo(s) más de solicitudes",
   "spawn.inbox.errRespond": "No se pudo procesar la solicitud de trabajador",
+  "spawn.inbox.account": "Cuenta {account}: {reason}",
+  "spawn.inbox.reason.requested": "pedida por su nombre",
+  "spawn.inbox.reason.onlyAccount": "la única de este agente",
+  "spawn.inbox.reason.othersExhausted": "las demás llegaron a su límite",
+  "spawn.inbox.reason.fewestWorkers": "la que tiene menos trabajadores activos",
+  "spawn.inbox.reason.lowerWeekly": "la de menor uso semanal",
+  "spawn.inbox.reason.lowerShort": "la de menor uso en 5 h",
+  "spawn.inbox.reason.resetsSooner": "su límite semanal se renueva antes",
+  "spawn.inbox.reason.tie": "las cuentas están parejas",
+  "spawn.inbox.reason.allExhausted": "todas llegaron a su límite; esta se renueva primero",
 
   "titlebar.auto.on": "Orquestación automática activada: las sesiones reparten tareas grandes entre trabajadores y pasan el relevo al llenarse el contexto. Haz clic para desactivarla.",
   "titlebar.auto.off": "Orquestación automática desactivada. Haz clic para que las sesiones repartan solas las tareas grandes entre trabajadores.",
@@ -968,6 +978,8 @@ export const es: Record<MessageKey, string> = {
   "settings.orchestration.autoApprove": "Permitir que los agentes creen trabajadores sin preguntar",
   "settings.orchestration.autoApproveHint": "Apagado por defecto. Si lo activas, los agentes podrán crear trabajadores en worktrees al instante sin mostrar la tarjeta de aprobación.",
   "settings.orchestration.maxSpawned": "Máximo de trabajadores vivos creados por agentes",
+  "settings.orchestration.balance": "Repartir trabajadores entre cuentas",
+  "settings.orchestration.balanceHint": "Si tienes varias cuentas del mismo agente, cada trabajador nuevo usa la que tiene menos trabajadores activos y, si empatan, la menos gastada. Apagado, usa la cuenta de la sesión que lo pide.",
 
   // == Lane K keys (connectors) go below ==
   "palette.action.connectors": "Conectores",

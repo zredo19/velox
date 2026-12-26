@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 pub use custom::evaluate as evaluate_custom;
@@ -80,6 +81,9 @@ pub struct UsageAccount {
     pub message: Option<String>,
     /// When `windows` were measured (RFC 3339).
     pub updated_at: Option<String>,
+    /// Ids of other profiles on this machine signed in to this same account.
+    #[serde(skip)]
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +108,7 @@ impl UsageAccount {
             status: UsageStatus::Unavailable,
             message: None,
             updated_at: None,
+            aliases: Vec::new(),
         }
     }
 }
@@ -207,6 +212,21 @@ struct ServiceState {
 pub struct UsageService {
     http: reqwest::Client,
     state: tokio::sync::Mutex<ServiceState>,
+    /// Copy of the last snapshot that can be read while a refresh holds `state`.
+    latest: RwLock<Option<Latest>>,
+}
+
+struct Latest {
+    accounts: Vec<UsageAccount>,
+    fetched_at: Instant,
+    /// Measurements older than this say little about the account now.
+    max_age: Duration,
+}
+
+const MIN_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+fn refresh_interval(cfg: &UsageConfig) -> Duration {
+    Duration::from_secs(cfg.refresh_minutes.max(1) * 60)
 }
 
 const MIN_FORCED_REFRESH: Duration = Duration::from_secs(30);
@@ -227,14 +247,56 @@ impl UsageService {
         Self {
             http,
             state: tokio::sync::Mutex::new(ServiceState::default()),
+            latest: RwLock::new(None),
         }
+    }
+
+    /// Whether the last snapshot is within the configured refresh interval.
+    pub fn is_fresh(&self, cfg: &UsageConfig) -> bool {
+        let latest = self.latest.read().unwrap_or_else(|e| e.into_inner());
+        latest
+            .as_ref()
+            .is_some_and(|l| l.fetched_at.elapsed() < refresh_interval(cfg))
+    }
+
+    /// Last known accounts, without waiting for anything. Accounts whose numbers are stale or
+    /// too old are listed without windows.
+    pub fn recent(&self) -> Vec<UsageAccount> {
+        let latest = self.latest.read().unwrap_or_else(|e| e.into_inner());
+        let now = Utc::now();
+        latest.as_ref().map_or_else(Vec::new, |l| {
+            let mut accounts = l.accounts.clone();
+            for a in accounts.iter_mut() {
+                let measured = a
+                    .updated_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok());
+                let is_recent = measured.is_some_and(|at| {
+                    now.signed_duration_since(at).to_std().unwrap_or_default() <= l.max_age
+                });
+                if a.status == UsageStatus::Ok && is_recent {
+                    decay_expired(&mut a.windows, now);
+                } else {
+                    a.windows.clear();
+                }
+            }
+            accounts
+        })
+    }
+
+    pub(crate) fn publish(&self, accounts: Vec<UsageAccount>, cfg: &UsageConfig) {
+        *self.latest.write().unwrap_or_else(|e| e.into_inner()) = Some(Latest {
+            accounts,
+            fetched_at: Instant::now(),
+            max_age: (refresh_interval(cfg) * 2).max(MIN_MAX_AGE),
+        });
     }
 
     /// Current meters, refreshed when older than the configured interval (or when `force`).
     pub async fn snapshot(&self, cfg: &UsageConfig, force: bool) -> UsageSnapshot {
         // Held across the refresh so concurrent callers share one round of requests.
         let mut st = self.state.lock().await;
-        let ttl = Duration::from_secs(cfg.refresh_minutes.max(1) * 60);
+        let ttl = refresh_interval(cfg);
         let signature = sources_signature(cfg);
         if let (Some(snap), Some(at)) = (&st.snapshot, st.fetched_at) {
             let age = at.elapsed();
@@ -245,6 +307,7 @@ impl UsageService {
         }
 
         let snap = self.collect(cfg, &mut st.last_good).await;
+        self.publish(snap.accounts.clone(), cfg);
         st.snapshot = Some(snap.clone());
         st.fetched_at = Some(Instant::now());
         st.signature = signature;
@@ -308,6 +371,38 @@ mod tests {
         assert_eq!((accounts[0].index, accounts[0].group_size), (1, 2));
         assert_eq!((accounts[1].index, accounts[1].group_size), (1, 1));
         assert_eq!((accounts[2].index, accounts[2].group_size), (2, 2));
+    }
+
+    #[test]
+    fn recent_usage_drops_stale_and_old_numbers() {
+        let service = UsageService::new();
+        assert!(service.recent().is_empty());
+        let cfg = UsageConfig::default();
+        assert!(!service.is_fresh(&cfg));
+
+        let account = |id: &str, status, age_minutes: i64| {
+            let mut a = UsageAccount::new(id.into(), "claude", AgentKind::Claude, "Claude");
+            a.status = status;
+            a.updated_at = Some((Utc::now() - chrono::Duration::minutes(age_minutes)).to_rfc3339());
+            a.windows = vec![UsageWindow {
+                label: "7d".into(),
+                scope: WindowScope::Long,
+                used_percent: 40.0,
+                resets_at: None,
+            }];
+            a
+        };
+        service.publish(
+            vec![
+                account("fresh", UsageStatus::Ok, 5),
+                account("stale", UsageStatus::Stale, 5),
+                account("old", UsageStatus::Ok, 60 * 24),
+            ],
+            &cfg,
+        );
+        assert!(service.is_fresh(&cfg));
+        let known: Vec<usize> = service.recent().iter().map(|a| a.windows.len()).collect();
+        assert_eq!(known, [1, 0, 0]);
     }
 
     #[test]

@@ -11,8 +11,20 @@ import {
 } from "../src/lib/gitReview.ts";
 import { groupSessionsByWorkspace } from "../src/lib/workspaces.ts";
 import { isVeloxGlobalShortcut } from "../src/lib/shortcuts.ts";
-import { groupPendingSpawnRequests, truncateTaskPreview } from "../src/lib/spawnInbox.ts";
-import type { SessionRecord, SpawnRequestTicket, WorkspaceConfig } from "../src/types/ipc.ts";
+import {
+  accountReasonKey,
+  groupPendingSpawnRequests,
+  spawnAgentLabel,
+  truncateTaskPreview,
+} from "../src/lib/spawnInbox.ts";
+import { en } from "../src/i18n/en.ts";
+import { es } from "../src/i18n/es.ts";
+import type {
+  AccountReason,
+  SessionRecord,
+  SpawnRequestTicket,
+  WorkspaceConfig,
+} from "../src/types/ipc.ts";
 
 test("slugifyBranchSegment normalizes accents, punctuation, velox prefix, and length", () => {
   assert.equal(slugifyBranchSegment("Arreglar Login!"), "arreglar-login");
@@ -201,4 +213,25 @@ test("groupPendingSpawnRequests groups same-leader pending requests and ignores 
   assert.equal(groups[1].requesterLeaderTitle, "srdip");
   assert.equal(truncateTaskPreview("  fix\n  the   login  ", 12), "fix the log…");
   assert.equal(truncateTaskPreview("short", 12), "short");
+});
+
+test("approval cards name the account and have a text for every reason", () => {
+  const ticket = { presetLabel: "Claude" } as SpawnRequestTicket;
+  assert.equal(spawnAgentLabel(ticket), "Claude");
+  ticket.account = { name: "trabajo", reason: "fewestWorkers" };
+  assert.equal(spawnAgentLabel(ticket), "Claude (trabajo)");
+  const reasons: AccountReason[] = [
+    "requested",
+    "onlyAccount",
+    "othersExhausted",
+    "fewestWorkers",
+    "lowerWeekly",
+    "lowerShort",
+    "resetsSooner",
+    "tie",
+    "allExhausted",
+  ];
+  for (const reason of reasons) {
+    assert.ok(accountReasonKey(reason) in en && accountReasonKey(reason) in es, reason);
+  }
 });

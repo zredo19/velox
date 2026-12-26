@@ -8,6 +8,7 @@ export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
   autoOrchestrate: false,
   maxWorkersPerTask: 3,
   relayTokens: 150_000,
+  balanceAccounts: true,
 };
 
 function Toggle({ checked, label, onClick }: { checked: boolean; label: string; onClick: () => void }) {
@@ -156,6 +157,22 @@ export function OrchestrationSettingsSection({
           fallback={6}
           onChange={(maxSpawned) => onChange({ ...current, maxSpawned })}
         />
+
+        <div className="flex items-start justify-between gap-3 pt-3 border-t border-[var(--velox-border-subtle)]">
+          <div className="min-w-0">
+            <div className="text-[12.5px] font-medium text-[var(--velox-ink)]">
+              {t("settings.orchestration.balance")}
+            </div>
+            <p className="text-[11.5px] text-[var(--velox-ink-muted)] mt-0.5 leading-snug">
+              {t("settings.orchestration.balanceHint")}
+            </p>
+          </div>
+          <Toggle
+            checked={current.balanceAccounts}
+            label={t("settings.orchestration.balance")}
+            onClick={() => onChange({ ...current, balanceAccounts: !current.balanceAccounts })}
+          />
+        </div>
       </div>
     </section>
   );

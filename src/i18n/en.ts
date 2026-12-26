@@ -955,6 +955,16 @@ export const en = {
   "spawn.inbox.rejectAll": "Reject all",
   "spawn.inbox.moreGroups": "+{count} more worker request group(s)",
   "spawn.inbox.errRespond": "Could not process worker request",
+  "spawn.inbox.account": "Account {account}: {reason}",
+  "spawn.inbox.reason.requested": "requested by name",
+  "spawn.inbox.reason.onlyAccount": "the only one for this agent",
+  "spawn.inbox.reason.othersExhausted": "the others are at their limit",
+  "spawn.inbox.reason.fewestWorkers": "fewest active workers",
+  "spawn.inbox.reason.lowerWeekly": "lowest weekly usage",
+  "spawn.inbox.reason.lowerShort": "lowest 5 h usage",
+  "spawn.inbox.reason.resetsSooner": "its weekly limit resets sooner",
+  "spawn.inbox.reason.tie": "accounts are even",
+  "spawn.inbox.reason.allExhausted": "all are at their limit; this one resets first",
 
   "titlebar.auto.on": "Auto-orchestration on: sessions split big tasks into workers and relay full contexts. Click to turn off.",
   "titlebar.auto.off": "Auto-orchestration off. Click to let sessions split big tasks into workers on their own.",
@@ -970,6 +980,8 @@ export const en = {
   "settings.orchestration.autoApprove": "Allow agents to create workers without asking",
   "settings.orchestration.autoApproveHint": "Off by default. When enabled, agents can spawn worktree workers immediately without showing an approval card.",
   "settings.orchestration.maxSpawned": "Max live agent-spawned workers",
+  "settings.orchestration.balance": "Spread workers across accounts",
+  "settings.orchestration.balanceHint": "If you have several accounts of the same agent, each new worker uses the one with the fewest active workers, then the least usage. When off, it uses the account of the session that asks.",
 
   // == Lane K keys (connectors) go below ==
   "palette.action.connectors": "Connectors",

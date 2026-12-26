@@ -736,6 +736,7 @@ fullControl = true
         cfg.git.worktree_root = r"C:\worktrees".into();
         cfg.orchestration.max_spawned = 4;
         cfg.orchestration.auto_approve_spawn = true;
+        cfg.orchestration.balance_accounts = false;
         cfg.save_to(&path).unwrap();
         let reloaded = VeloxConfig::load_or_default_from(&path);
         assert_eq!(reloaded.git.worktree_root, r"C:\worktrees");
@@ -746,6 +747,12 @@ fullControl = true
         assert!(!legacy.orchestration.auto_orchestrate);
         assert_eq!(legacy.orchestration.max_workers_per_task, 3);
         assert_eq!(legacy.orchestration.relay_tokens, 150_000);
+        assert!(!reloaded.orchestration.balance_accounts);
+        assert!(legacy.orchestration.balance_accounts);
+        std::fs::write(&path, "[orchestration]\nmaxSpawned = 4\nautoApproveSpawn = true\n").unwrap();
+        let older = VeloxConfig::load_or_default_from(&path);
+        assert_eq!(older.orchestration.max_spawned, 4);
+        assert!(older.orchestration.balance_accounts);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -796,6 +803,11 @@ pub struct OrchestrationConfig {
     /// Context size (tokens) at which a session hands over to a fresh one. `0` disables it.
     #[serde(default = "default_relay_tokens")]
     pub relay_tokens: u64,
+
+    /// Spread workers across every account of an agent. When off, a worker uses the caller's
+    /// account, or the first one of the kind asked for.
+    #[serde(default = "default_true")]
+    pub balance_accounts: bool,
 }
 
 impl Default for OrchestrationConfig {
@@ -806,6 +818,7 @@ impl Default for OrchestrationConfig {
             auto_orchestrate: false,
             max_workers_per_task: default_max_workers_per_task(),
             relay_tokens: default_relay_tokens(),
+            balance_accounts: true,
         }
     }
 }

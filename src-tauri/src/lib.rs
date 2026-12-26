@@ -51,6 +51,8 @@ impl AppState {
         sessions.set_mcp_gateway(mcp.clone());
         let telemetry = Arc::new(TelemetryMonitor::new());
         let team = TeamHub::new(Arc::clone(&sessions), team_config);
+        let usage = Arc::new(crate::usage::UsageService::new());
+        team.set_usage_service(Arc::clone(&usage));
         // == Lane L ==
         let mobile = crate::mobile::service::MobileService::new(
             Arc::clone(&sessions) as Arc<dyn crate::team::hub::LocalSessions>,
@@ -62,7 +64,7 @@ impl AppState {
             mcp,
             telemetry,
             team,
-            usage: Arc::new(crate::usage::UsageService::new()),
+            usage,
             mobile,
             spotify: crate::spotify::SpotifyService::new(),
         }

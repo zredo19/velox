@@ -540,6 +540,8 @@ export interface OrchestrationConfig {
   maxWorkersPerTask: number;
   /** Context tokens at which a session hands over to a fresh one; 0 disables it. */
   relayTokens: number;
+  /** Spread workers across every account of an agent (default: true). */
+  balanceAccounts: boolean;
 }
 
 /** A fresh session took over the work of one whose context was full. */
@@ -550,6 +552,26 @@ export interface SessionRelayedEvent {
 
 export type SpawnRequestState = "pending" | "approved" | "rejected" | "expired";
 
+/** Why Velox put a worker on an account. */
+export type AccountReason =
+  | "requested"
+  | "onlyAccount"
+  | "othersExhausted"
+  | "fewestWorkers"
+  | "lowerWeekly"
+  | "lowerShort"
+  | "resetsSooner"
+  | "tie"
+  | "allExhausted";
+
+export interface AccountChoice {
+  /** Profile name, or "default". */
+  name: string;
+  reason: AccountReason;
+  /** When the account is usable again (RFC 3339); only with "allExhausted", if known. */
+  resetsAt?: string;
+}
+
 export interface SpawnRequestTicket {
   requestId: string;
   state: SpawnRequestState;
@@ -559,6 +581,7 @@ export interface SpawnRequestTicket {
   requesterLeaderTitle?: string;
   presetId: string;
   presetLabel: string;
+  account?: AccountChoice;
   repoRoot: string;
   branch: string;
   baseBranch: string;

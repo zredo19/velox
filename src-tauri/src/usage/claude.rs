@@ -8,7 +8,7 @@ use super::{decay_expired, UsageAccount, UsageStatus, UsageWindow, WindowScope};
 use crate::domain::agent::{claude_profile_names, AgentKind};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -39,6 +39,13 @@ fn config_dirs(home: &Path) -> Vec<(String, Option<String>, PathBuf)> {
         dirs.push((format!("claude:{profile}"), Some(profile), dir));
     }
     dirs
+}
+
+/// `CLAUDE_CONFIG_DIR` can make a profile's folder the default one: that profile is listed as
+/// "claude:default", and this is its usual id.
+fn default_dir_alias(account: &UsageAccount, home: &Path, dir: &Path) -> Option<String> {
+    let name = dir.strip_prefix(home).ok()?.to_str()?.strip_prefix(".claude-")?;
+    account.profile.is_none().then(|| format!("claude:{name}"))
 }
 
 fn read_credentials(dir: &Path) -> Result<Credentials, String> {
@@ -150,19 +157,22 @@ pub(super) async fn collect(
     last_good: &mut HashMap<String, (Vec<UsageWindow>, String)>,
     now: DateTime<Utc>,
 ) -> Vec<UsageAccount> {
-    let mut seen_accounts = HashSet::new();
-    let mut pending = Vec::new();
+    let mut seen_accounts: HashMap<String, usize> = HashMap::new();
+    let mut pending: Vec<(UsageAccount, Option<String>)> = Vec::new();
 
     for (id, profile, dir) in config_dirs(home) {
         let mut account = UsageAccount::new(id, "claude", AgentKind::Claude, "Claude");
         account.profile = profile;
+        account.aliases.extend(default_dir_alias(&account, home, &dir));
         match read_credentials(&dir) {
             Ok(creds) => {
                 // Two dirs logged into the same account would show the same numbers twice.
                 if let Some(uuid) = &creds.account_uuid {
-                    if !seen_accounts.insert(uuid.clone()) {
+                    if let Some(&first) = seen_accounts.get(uuid) {
+                        pending[first].0.aliases.push(account.id);
                         continue;
                     }
+                    seen_accounts.insert(uuid.clone(), pending.len());
                 }
                 account.account = creds.plan.clone();
                 let expired = creds.expires_at.is_some_and(|t| t <= now);
@@ -259,5 +269,31 @@ mod tests {
         assert_eq!(creds.account_uuid.as_deref(), Some("u-1"));
         assert!(creds.expires_at.unwrap() > Utc::now());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn profiles_signed_in_to_one_account_share_a_meter() {
+        let home = std::env::temp_dir().join(format!("velox-claude-usage-{}", uuid::Uuid::new_v4()));
+        for (name, uuid) in [("a", "u1"), ("b", "u1"), ("c", "u2")] {
+            let dir = home.join(format!(".claude-{name}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), "{}").unwrap();
+            // Expired, so nothing is requested.
+            let creds = serde_json::json!({ "claudeAiOauth": {
+                "accessToken": "x", "expiresAt": 1, "accountUuid": uuid } });
+            std::fs::write(dir.join(".credentials.json"), creds.to_string()).unwrap();
+        }
+        let http = reqwest::Client::new();
+        let accounts = collect(&http, &home, &mut HashMap::new(), Utc::now()).await;
+        let find = |id: &str| accounts.iter().find(|a| a.id == id);
+        assert_eq!(find("claude:a").unwrap().aliases, ["claude:b"]);
+        assert!(find("claude:b").is_none());
+        assert!(find("claude:c").unwrap().aliases.is_empty());
+
+        let default = UsageAccount::new("claude:default".into(), "claude", AgentKind::Claude, "Claude");
+        let alias = |dir: &str| default_dir_alias(&default, &home, &home.join(dir));
+        assert_eq!(alias(".claude-a").as_deref(), Some("claude:a"));
+        assert_eq!(alias(".claude"), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
