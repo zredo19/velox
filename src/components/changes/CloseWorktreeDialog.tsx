@@ -252,7 +252,6 @@ export function CloseWorktreeDialog({
                 <span>
                   {t("worktree.close.unmergedInfo", {
                     branch: worktree.branch,
-                    base: worktree.baseBranch,
                     count: unmergedCommits,
                   })}
                 </span>

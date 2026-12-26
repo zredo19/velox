@@ -2,6 +2,10 @@
 
 Cada merge a `main` publica una versión firmada, y las copias instaladas de Velox se actualizan solas. No hay que crear tags ni cambiar números de versión.
 
+## Qué pasa al abrir un PR
+
+`.github/workflows/ci.yml` corre las pruebas de Node y de Rust, y compila `velox.exe`. Para probar el cambio antes de mergear, descarga `velox-exe` desde la ejecución de **CI** del PR (dura 7 días). Ese `.exe` no se actualiza solo.
+
 ## Qué pasa al mergear un PR
 
 `.github/workflows/release.yml` corre en `windows-latest`:

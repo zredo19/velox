@@ -602,18 +602,15 @@ pub fn commit_changes(
     })
 }
 
-fn count_unmerged_commits(
-    repo_root: &Path,
-    base_branch: &str,
-    branch: &str,
-) -> VeloxResult<usize> {
+/// Commits of `branch` that no other branch, local or remote, contains: what deleting it loses.
+/// `None` when the branch does not exist. The branch's own pushed copy does not count as another
+/// branch: it can be gone from the server already.
+fn count_unmerged_commits(repo_root: &Path, branch: &str) -> VeloxResult<Option<usize>> {
     let branch = branch.trim();
-    let base = base_branch.trim();
-    if branch.is_empty() || base.is_empty() || !repo_root.is_dir() {
-        return Ok(0);
+    if branch.is_empty() || !repo_root.is_dir() {
+        return Ok(None);
     }
 
-    // If the branch ref no longer exists, there are no unmerged commits to lose.
     let branch_ref = format!("refs/heads/{branch}");
     let exists = run_git(
         repo_root,
@@ -622,16 +619,46 @@ fn count_unmerged_commits(
         DEFAULT_GIT_TIMEOUT,
     )?;
     if !exists.success {
-        return Ok(0);
+        return Ok(None);
     }
 
-    let range = format!("{base}..{branch}");
-    let out = run_git(
+    // On Windows git can list the branch with other upper and lower case than it was created with,
+    // so exclude it by its listed name.
+    let refs = run_git(
         repo_root,
-        ["rev-list", "--count", range.as_str()],
+        ["for-each-ref", "--format=%(refname) %(symref)", "refs/heads", "refs/remotes"],
         true,
         DEFAULT_GIT_TIMEOUT,
     )?;
+    if !refs.success {
+        return Err(VeloxError::Git(refs.error_text()));
+    }
+    let own = branch.to_lowercase();
+    let own_copy = format!("/{own}");
+    let mut exclude_local = Vec::new();
+    let mut exclude_remote = Vec::new();
+    for line in refs.stdout_lossy().lines() {
+        // An alias such as `origin/HEAD` is no other branch: its target is listed on its own.
+        let (name, target) = line.trim_end().split_once(' ').unwrap_or((line.trim_end(), ""));
+        let is_alias = !target.is_empty();
+        if let Some(local) = name.strip_prefix("refs/heads/") {
+            if is_alias || local.to_lowercase() == own {
+                exclude_local.push(format!("--exclude={local}"));
+            }
+        } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
+            if is_alias || remote.to_lowercase().ends_with(&own_copy) {
+                exclude_remote.push(format!("--exclude={remote}"));
+            }
+        }
+    }
+
+    // Each `--exclude` applies only to the next `--branches` or `--remotes`.
+    let mut args = vec!["rev-list".to_string(), "--count".into(), branch_ref, "--not".into()];
+    args.extend(exclude_local);
+    args.push("--branches".into());
+    args.extend(exclude_remote);
+    args.push("--remotes".into());
+    let out = run_git(repo_root, &args, true, DEFAULT_GIT_TIMEOUT)?;
     if !out.success {
         return Err(VeloxError::Git(out.error_text()));
     }
@@ -640,7 +667,7 @@ fn count_unmerged_commits(
         .trim()
         .parse::<usize>()
         .map_err(|e| VeloxError::Git(format!("Failed to parse rev-list count: {e}")))?;
-    Ok(count)
+    Ok(Some(count))
 }
 
 /// Git's own data folder for a linked worktree, as its `.git` file names it.
@@ -685,34 +712,13 @@ pub fn worktree_dirty_files(worktree: &WorktreeInfo) -> VeloxResult<usize> {
     Ok(read_status_entries(wt_path)?.len())
 }
 
-/// Whether another branch, local or remote, contains every commit of `branch`, so deleting it
+/// Whether other branches, local or remote, contain every commit of `branch`, so deleting it
 /// loses nothing. Unlike `git branch -d`, it does not depend on what the main checkout has open.
 pub fn branch_is_saved_elsewhere(repo_root: &Path, branch: &str) -> bool {
-    let own = format!("refs/heads/{}", branch.trim());
-    run_git(
-        repo_root,
-        [
-            "for-each-ref",
-            "--format=%(refname)",
-            "--contains",
-            own.as_str(),
-            "refs/heads",
-            "refs/remotes",
-        ],
-        true,
-        DEFAULT_GIT_TIMEOUT,
-    )
-    .is_ok_and(|out| {
-        out.success
-            && out
-                .stdout_lossy()
-                .lines()
-                .map(str::trim)
-                .any(|name| !name.is_empty() && name != own)
-    })
+    matches!(count_unmerged_commits(repo_root, branch), Ok(Some(0)))
 }
 
-/// Computes uncommitted file count and unmerged commit count (`base..branch`) before removing
+/// Computes uncommitted file count and the commits only this branch has, before removing
 /// a session's worktree. Propagates git status errors instead of assuming 0.
 pub fn worktree_removal_preview(worktree: &WorktreeInfo) -> VeloxResult<WorktreeRemovalPreview> {
     let repo_root = Path::new(&worktree.repo_root);
@@ -720,8 +726,7 @@ pub fn worktree_removal_preview(worktree: &WorktreeInfo) -> VeloxResult<Worktree
     let worktree_exists = wt_path.is_dir();
 
     let dirty_files = worktree_dirty_files(worktree)?;
-    let unmerged_commits =
-        count_unmerged_commits(repo_root, &worktree.base_branch, &worktree.branch)?;
+    let unmerged_commits = count_unmerged_commits(repo_root, &worktree.branch)?.unwrap_or(0);
 
     Ok(WorktreeRemovalPreview {
         dirty_files,
@@ -736,7 +741,8 @@ pub fn worktree_removal_preview(worktree: &WorktreeInfo) -> VeloxResult<Worktree
 /// - Refuses deletion when uncommitted changes exist unless `discard_uncommitted` is true.
 /// - Propagates `git status` errors instead of treating them as 0 dirty files.
 /// - Succeeds only once the folder is gone from disk, ignored files included.
-/// - Deletes the branch with `-d` (merged only) unless `delete_unmerged_branch` is explicitly true (`-D`).
+/// - Deletes the branch when another branch has all its commits, or when `delete_unmerged_branch`
+///   is explicitly true.
 pub fn remove_worktree(
     worktree: &WorktreeInfo,
     mode: RemoveWorktreeMode,
@@ -787,26 +793,38 @@ pub fn remove_worktree(
         let _ = run_git(repo_root, ["worktree", "prune"], false, DEFAULT_GIT_TIMEOUT);
     }
 
-    // Remove the branch only if merged (`-d`), or force-delete (`-D`) ONLY when explicitly confirmed.
+    // `git branch -d` is not used: it only knows the main checkout's branch and the pushed copy.
     let mut deleted_branch = false;
     let mut branch_delete_note = None;
 
     let branch = worktree.branch.trim();
     if !branch.is_empty() && repo_root.is_dir() {
-        let flag = if delete_unmerged_branch { "-D" } else { "-d" };
-        let br_out = run_git(
-            repo_root,
-            ["branch", flag, branch],
-            false,
-            DEFAULT_GIT_TIMEOUT,
-        )?;
-        if br_out.success {
-            deleted_branch = true;
+        let keep_reason = if delete_unmerged_branch {
+            None
         } else {
-            let err_text = br_out.error_text();
-            // If branch was already deleted, treat silently; otherwise surface the note.
-            if !err_text.to_lowercase().contains("not found") {
-                branch_delete_note = Some(err_text);
+            match count_unmerged_commits(repo_root, branch) {
+                Ok(None | Some(0)) => None,
+                Ok(Some(count)) => Some(format!("{count} commit(s) are in no other branch")),
+                Err(err) => Some(err.to_string()),
+            }
+        };
+        if keep_reason.is_some() {
+            branch_delete_note = keep_reason;
+        } else {
+            let br_out = run_git(
+                repo_root,
+                ["branch", "-D", branch],
+                false,
+                DEFAULT_GIT_TIMEOUT,
+            )?;
+            if br_out.success {
+                deleted_branch = true;
+            } else {
+                let err_text = br_out.error_text();
+                // If branch was already deleted, treat silently; otherwise surface the note.
+                if !err_text.to_lowercase().contains("not found") {
+                    branch_delete_note = Some(err_text);
+                }
             }
         }
     }
@@ -1152,6 +1170,72 @@ mod tests {
         git_ok(&repo.0, &["branch", "feature", "work"]);
         assert!(branch_is_saved_elsewhere(&repo.0, "work"));
         assert!(!branch_is_saved_elsewhere(&repo.0, "missing"));
+    }
+
+    #[test]
+    fn worktree_merged_into_a_branch_that_is_not_checked_out_loses_no_commits() {
+        let repo = init_temp_repo("wt-merged-elsewhere");
+        let wt_root = TempDirGuard::new("wt-merged-elsewhere-root");
+        let wt = create_worktree(
+            &repo.0,
+            wt_root.0.to_str().unwrap(),
+            "velox/merged",
+            "main",
+            None,
+        )
+        .expect("create worktree");
+        let wt_dir = PathBuf::from(&wt.path);
+        git_ok(&wt_dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        // Only the first commit reaches a remote branch; the main checkout never gets it.
+        git_ok(&repo.0, &["update-ref", "refs/remotes/github/main", "velox/merged"]);
+        assert_eq!(worktree_removal_preview(&wt).unwrap().unmerged_commits, 0);
+
+        git_ok(&wt_dir, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        assert_eq!(worktree_removal_preview(&wt).unwrap().unmerged_commits, 1);
+
+        git_ok(&repo.0, &["update-ref", "refs/remotes/github/main", "velox/merged"]);
+        let removed = remove_worktree(&wt, RemoveWorktreeMode::Delete, false, false).unwrap();
+        assert!(removed.deleted_branch, "{:?}", removed.branch_delete_note);
+        assert!(removed.branch_delete_note.is_none());
+    }
+
+    #[test]
+    fn a_branch_saved_only_in_its_own_pushed_copy_is_kept() {
+        let repo = init_temp_repo("wt-pushed");
+        let wt_root = TempDirGuard::new("wt-pushed-root");
+        let root = wt_root.0.to_str().unwrap();
+        let wt = create_worktree(&repo.0, root, "velox/pushed", "main", None).unwrap();
+        git_ok(Path::new(&wt.path), &["commit", "-q", "--allow-empty", "-m", "pushed"]);
+        git_ok(&repo.0, &["update-ref", "refs/remotes/github/velox/pushed", "velox/pushed"]);
+        // The first branch pushed to a new GitHub repository is also its default branch.
+        git_ok(
+            &repo.0,
+            &["symbolic-ref", "refs/remotes/github/HEAD", "refs/remotes/github/velox/pushed"],
+        );
+        // Like `git push -u`, which makes `git branch -d` take the branch for merged.
+        git_ok(&repo.0, &["config", "remote.github.url", "."]);
+        git_ok(&repo.0, &["config", "remote.github.fetch", "+refs/heads/*:refs/remotes/github/*"]);
+        git_ok(&repo.0, &["branch", "-q", "--set-upstream-to=github/velox/pushed", "velox/pushed"]);
+
+        assert!(!branch_is_saved_elsewhere(&repo.0, "velox/pushed"));
+        assert_eq!(worktree_removal_preview(&wt).unwrap().unmerged_commits, 1);
+        let removed = remove_worktree(&wt, RemoveWorktreeMode::Delete, false, false).unwrap();
+        assert!(!removed.deleted_branch);
+        assert!(removed.branch_delete_note.is_some());
+        git_ok(&repo.0, &["show-ref", "--verify", "refs/heads/velox/pushed"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_branch_that_git_lists_with_other_case_is_not_taken_for_another_branch() {
+        let repo = init_temp_repo("ref-case");
+        // The `Feature` ref folder exists, so git lists the second branch as `Feature/new`.
+        git_ok(&repo.0, &["branch", "Feature/old"]);
+        git_ok(&repo.0, &["checkout", "-q", "-b", "feature/new"]);
+        git_ok(&repo.0, &["commit", "-q", "--allow-empty", "-m", "unique"]);
+        git_ok(&repo.0, &["checkout", "-q", "main"]);
+        assert_eq!(count_unmerged_commits(&repo.0, "feature/new").unwrap(), Some(1));
+        assert!(!branch_is_saved_elsewhere(&repo.0, "feature/new"));
     }
 
     #[cfg(windows)]
