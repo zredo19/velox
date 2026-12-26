@@ -1,8 +1,10 @@
 //! Tauri IPC commands for git worktrees, Changes panel, review delivery, and Phase 2 merge/PR.
 //! Owned by Lane I.
 
+use crate::domain::agent::AgentKind;
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{NewSessionExtras, SessionRecord, SessionStatus};
+use crate::git::github::{self, FailedCheckLog, IssueDetail, IssueList, PrCheck, PrStatus};
 use crate::git::ops;
 use crate::git::{
     GitChangesSnapshot, GitCommitResult, GitFileDiff, GitMergeResult, GitPrInfo, GitPrResult,
@@ -229,6 +231,72 @@ pub fn git_create_pr(
         title.as_deref(),
         body.as_deref(),
     )
+}
+
+#[tauri::command(async)]
+pub fn git_pr_status(path: String) -> PrStatus {
+    github::pr_status(Path::new(&path))
+}
+
+#[tauri::command(async)]
+pub fn git_pr_failed_logs(path: String, checks: Vec<PrCheck>) -> Vec<FailedCheckLog> {
+    github::failed_check_logs(Path::new(&path), &checks)
+}
+
+#[tauri::command(async)]
+pub fn gh_issue_list(path: String, assigned_to_me: bool) -> IssueList {
+    github::issue_list(Path::new(&path), assigned_to_me)
+}
+
+#[tauri::command(async)]
+pub fn gh_issue_detail(path: String, number: u64) -> VeloxResult<IssueDetail> {
+    github::issue_detail(Path::new(&path), number)
+}
+
+/// Text quoting other people must only reach an agent: a shell would execute it.
+fn ensure_agent(kind: AgentKind) -> VeloxResult<()> {
+    if kind == AgentKind::Shell {
+        return Err(VeloxError::InvalidInput(
+            "This session is a plain shell. Send GitHub text to an agent session.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// [`send_review_to_session`] for prompts that quote GitHub content.
+#[tauri::command]
+pub async fn send_external_prompt_to_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    text: String,
+) -> VeloxResult<()> {
+    let session = state
+        .sessions
+        .get_session(&session_id)
+        .ok_or_else(|| VeloxError::SessionNotFound(session_id.clone()))?;
+    ensure_agent(session.active_agent.unwrap_or(session.agent_kind))?;
+    send_review_to_session(state, session_id, github::sanitize_external(&text)).await
+}
+
+/// Types `text` into a just-created agent session once its prompt is ready.
+#[tauri::command]
+pub async fn queue_first_prompt(
+    state: State<'_, AppState>,
+    session_id: String,
+    text: String,
+    source: String,
+) -> VeloxResult<()> {
+    let session = state
+        .sessions
+        .get_session(&session_id)
+        .ok_or_else(|| VeloxError::SessionNotFound(session_id.clone()))?;
+    ensure_agent(session.agent_kind)?;
+    let text = github::sanitize_external(&text);
+    if text.trim().is_empty() {
+        return Err(VeloxError::InvalidInput("Prompt is empty".to_string()));
+    }
+    state.team.queue_initial_prompt(&session, &source, text);
+    Ok(())
 }
 
 #[tauri::command(async)]

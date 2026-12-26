@@ -57,6 +57,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+mod initial_prompt;
 mod orchestration;
 use orchestration::RelayPhase;
 

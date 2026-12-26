@@ -27,6 +27,7 @@ import type {
 } from "../../types/ipc";
 import { DiffViewer } from "./DiffViewer";
 import { Phase2ActionsBar } from "./Phase2ActionsBar";
+import { PrStatusRow } from "./PrStatusRow";
 
 export interface ChangesPanelProps {
   open: boolean;
@@ -74,6 +75,7 @@ export function ChangesPanel({
     text: string;
   } | null>(null);
 
+  const [prRefresh, setPrRefresh] = useState(0);
   const prevActivityRef = useRef<AgentActivity | null>(sessionActivity);
   const requestSeqRef = useRef(0);
   const diffSeqRef = useRef(0);
@@ -291,7 +293,10 @@ export function ChangesPanel({
           <button
             type="button"
             disabled={loadingList}
-            onClick={() => void refresh()}
+            onClick={() => {
+              setPrRefresh((n) => n + 1);
+              void refresh();
+            }}
             title={t("changes.refresh")}
             aria-label={t("changes.refresh")}
             className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer disabled:opacity-45"
@@ -316,6 +321,16 @@ export function ChangesPanel({
           session={session}
           currentBranch={snapshot.branch}
           onMerged={() => void refresh()}
+          onPrCreated={() => setPrRefresh((n) => n + 1)}
+          onToast={onToast}
+        />
+      )}
+
+      {session && snapshot?.isRepo && (
+        <PrStatusRow
+          key={session.id}
+          session={session}
+          refreshKey={`${snapshot.branch}:${prRefresh}`}
           onToast={onToast}
         />
       )}

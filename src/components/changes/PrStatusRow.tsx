@@ -1,0 +1,195 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ExternalLink, MessageSquare, RefreshCw, Wrench } from "lucide-react";
+import { useT } from "../../i18n";
+import { getErrorMessage } from "../../lib/errors";
+import {
+  PR_POLL_MS,
+  formatPrFixPrompt,
+  prNeedsFix,
+  shouldPollPr,
+} from "../../lib/githubPrompts";
+import { veloxApi } from "../../lib/tauri";
+import type { GhPrStatus } from "../../types/github";
+import type { SessionRecord } from "../../types/ipc";
+
+export interface PrStatusRowProps {
+  session: SessionRecord;
+  /** Changing it (branch switch, panel refresh) fetches again. */
+  refreshKey: string;
+  onToast: (message: string, durationMs?: number) => void;
+}
+
+/** Mounted only while the Changes panel is open, so closing it stops all fetching. */
+export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) {
+  const t = useT();
+  const [status, setStatus] = useState<GhPrStatus | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const cwd = session.cwd;
+
+  const load = useCallback(async () => {
+    const seq = ++seqRef.current;
+    setLoading(true);
+    try {
+      const next = await veloxApi.gitPrStatus(cwd);
+      if (seqRef.current === seq) setStatus(next);
+      return next;
+    } catch (err) {
+      if (seqRef.current === seq) setError(getErrorMessage(err, t("changes.prStatus.failed")));
+      return null;
+    } finally {
+      if (seqRef.current === seq) setLoading(false);
+    }
+  }, [cwd, t]);
+
+  useEffect(() => {
+    setError(null);
+    void load();
+    return () => {
+      seqRef.current += 1;
+    };
+  }, [load, refreshKey]);
+
+  // One timer per fetched status; a hidden window waits until it is shown again.
+  useEffect(() => {
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (shouldPollPr(status, document.visibilityState === "visible")) {
+        timer = window.setTimeout(() => void load(), PR_POLL_MS);
+      }
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [status, load]);
+
+  if (!status || status.state === "noPr" || status.state === "notGithub" || status.state === "ghMissing") {
+    return null;
+  }
+
+  const isShell = (session.activeAgent ?? session.agentKind) === "shell";
+
+  const handleFix = async () => {
+    setSending(true);
+    setError(null);
+    try {
+      const fresh = await load();
+      if (!fresh || !prNeedsFix(fresh)) return;
+      const logs =
+        fresh.failedChecks.length > 0
+          ? await veloxApi.gitPrFailedLogs(cwd, fresh.failedChecks)
+          : [];
+      const prompt = formatPrFixPrompt(fresh, logs, {
+        intro: t("changes.prStatus.prompt.intro"),
+        warning: t("github.prompt.warning"),
+        checks: t("changes.prStatus.prompt.checks"),
+        comments: t("changes.prStatus.prompt.comments"),
+        noLog: t("changes.prStatus.prompt.noLog"),
+        omitted: t("changes.prStatus.prompt.omitted"),
+      });
+      await veloxApi.sendExternalPromptToSession(session.id, prompt);
+      onToast(t("changes.prStatus.sentToast", { title: session.title }), 3000);
+    } catch (err) {
+      setError(getErrorMessage(err, t("changes.prStatus.failed")));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const problem =
+    status.state === "notAuthenticated"
+      ? t("github.state.notAuthenticated")
+      : status.state === "error"
+        ? status.message || t("changes.prStatus.failed")
+        : null;
+
+  return (
+    <div className="px-3 py-2 border-b border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/45 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11.5px]">
+        {problem ? (
+          <span role="status" className="min-w-0 flex-1 truncate text-[var(--velox-warning-text)]" title={problem}>
+            {problem}
+          </span>
+        ) : (
+          <>
+            <a
+              href={status.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 font-medium text-[var(--velox-ink)] hover:underline"
+            >
+              PR #{status.number}
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <span className="text-[var(--velox-success-text)]">
+              {t("changes.prStatus.passed", { count: status.passed })}
+            </span>
+            <span
+              className={status.failed > 0 ? "text-[var(--velox-danger-text)]" : "text-[var(--velox-ink-muted)]"}
+            >
+              {t("changes.prStatus.failedCount", { count: status.failed })}
+            </span>
+            <span
+              className={status.running > 0 ? "text-[var(--velox-warning-text)]" : "text-[var(--velox-ink-muted)]"}
+            >
+              {t("changes.prStatus.running", { count: status.running })}
+            </span>
+            <span
+              title={t("changes.prStatus.unresolved")}
+              className="inline-flex items-center gap-1 text-[var(--velox-ink-secondary)]"
+            >
+              <MessageSquare className="w-3 h-3" />
+              {status.threadsError ? "?" : `${status.unresolved}${status.moreThreads ? "+" : ""}`}
+              <span className="sr-only">{t("changes.prStatus.unresolved")}</span>
+            </span>
+          </>
+        )}
+        <span className="ml-auto inline-flex items-center gap-1.5">
+          {prNeedsFix(status) && !isShell && (
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => void handleFix()}
+              className="h-7 px-2.5 rounded-lg bg-[var(--velox-accent)] hover:brightness-110 text-[var(--velox-accent-fg)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              {sending ? t("changes.review.sending") : t("changes.prStatus.fix")}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => {
+              setError(null);
+              void load();
+            }}
+            title={t("changes.prStatus.refresh")}
+            aria-label={t("changes.prStatus.refresh")}
+            className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer disabled:opacity-45"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
+        </span>
+      </div>
+      {prNeedsFix(status) && isShell && (
+        <p className="text-[11px] text-[var(--velox-ink-muted)]">{t("changes.prStatus.shell")}</p>
+      )}
+      {status.threadsError && (
+        <p className="text-[11px] text-[var(--velox-warning-text)] break-words">
+          {t("changes.prStatus.threadsFailed", { error: status.threadsError })}
+        </p>
+      )}
+      {error && (
+        <div role="alert" className="text-[11.5px] text-[var(--velox-danger-text)] break-words">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}

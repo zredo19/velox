@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { GitBranch } from "lucide-react";
 import { useT } from "../../i18n";
 import { buildDefaultBranchName, isBranchNameValid } from "../../lib/gitReview";
+import { buildIssueBranchName, formatIssuePrompt } from "../../lib/githubPrompts";
 import { veloxApi } from "../../lib/tauri";
 import { getFolderBasename } from "../../lib/workspaces";
+import type { GhIssueDetail } from "../../types/github";
 import type { GitRepoInfo } from "../../types/ipc";
+import { IssuePicker } from "./IssuePicker";
 
 export interface WorktreeLaunchConfig {
   enabled: boolean;
@@ -12,18 +15,23 @@ export interface WorktreeLaunchConfig {
   branchName: string;
   baseBranch: string;
   valid: boolean;
+  /** Typed into the new agent once it is ready (start from an issue). */
+  firstPrompt?: string;
+  promptSource?: string;
 }
 
 export interface WorktreeLauncherSectionProps {
   cwd: string;
   title: string;
   onChange: (config: WorktreeLaunchConfig | null) => void;
+  onTitleSuggest: (title: string) => void;
 }
 
 export function WorktreeLauncherSection({
   cwd,
   title,
   onChange,
+  onTitleSuggest,
 }: WorktreeLauncherSectionProps) {
   const t = useT();
   const [repoInfo, setRepoInfo] = useState<GitRepoInfo | null>(null);
@@ -31,6 +39,35 @@ export function WorktreeLauncherSection({
   const [branchName, setBranchName] = useState("");
   const [baseBranch, setBaseBranch] = useState("");
   const manualBranchEditRef = useRef(false);
+  const [issue, setIssue] = useState<GhIssueDetail | null>(null);
+  const [issuePending, setIssuePending] = useState(false);
+
+  // An issue belongs to one repository: switching folders drops it and what it filled in.
+  const issueRef = useRef<GhIssueDetail | null>(null);
+  issueRef.current = issue;
+  useEffect(() => {
+    if (issueRef.current) {
+      manualBranchEditRef.current = false;
+      onTitleSuggest("");
+    }
+    setIssue(null);
+    setIssuePending(false);
+  }, [repoInfo?.repoRoot, onTitleSuggest]);
+
+  const selectIssue = (next: GhIssueDetail | null) => {
+    setIssue(next);
+    if (next) {
+      manualBranchEditRef.current = true;
+      setBranchName(buildIssueBranchName(next.number, next.title));
+      setEnabled(true);
+      onTitleSuggest(next.title.slice(0, 60));
+    } else {
+      manualBranchEditRef.current = false;
+      const fallback = getFolderBasename(cwd || "task") || "task";
+      setBranchName(buildDefaultBranchName("", fallback));
+      onTitleSuggest("");
+    }
+  };
 
   // Inspect whether the selected folder is a git repo (debounced, cancelled on change).
   useEffect(() => {
@@ -80,7 +117,8 @@ export function WorktreeLauncherSection({
 
   // Report current worktree launch configuration up to AgentLauncherModal.
   useEffect(() => {
-    if (!repoInfo?.isRepo || !enabled) {
+    // A pending issue blocks launching even before the switch turns on.
+    if (!repoInfo?.isRepo || (!enabled && !issuePending)) {
       onChange(null);
       return;
     }
@@ -91,9 +129,18 @@ export function WorktreeLauncherSection({
       repoRoot: repoInfo.repoRoot,
       branchName: trimmedBranch,
       baseBranch: resolvedBase,
-      valid: isBranchNameValid(trimmedBranch) && Boolean(resolvedBase),
+      valid: !issuePending && isBranchNameValid(trimmedBranch) && Boolean(resolvedBase),
+      ...(issue && {
+        firstPrompt: formatIssuePrompt(issue, {
+          intro: t("github.issues.prompt.intro"),
+          warning: t("github.prompt.warning"),
+          truncated: t("github.issues.prompt.truncated"),
+          empty: t("github.issues.prompt.empty"),
+        }),
+        promptSource: `GitHub #${issue.number}`,
+      }),
     });
-  }, [repoInfo, enabled, branchName, baseBranch, onChange]);
+  }, [repoInfo, enabled, branchName, baseBranch, onChange, issue, issuePending, t]);
 
   if (!repoInfo?.isRepo) return null;
 
@@ -106,7 +153,10 @@ export function WorktreeLauncherSection({
           type="button"
           role="switch"
           aria-checked={enabled}
-          onClick={() => setEnabled((v) => !v)}
+          onClick={() => {
+            if (enabled && issue) selectIssue(null);
+            setEnabled((v) => !v);
+          }}
           className={`mt-0.5 relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
             enabled
               ? "bg-[var(--velox-accent)] border-[var(--velox-accent)]"
@@ -129,6 +179,14 @@ export function WorktreeLauncherSection({
           </p>
         </div>
       </label>
+
+      <IssuePicker
+        key={repoInfo.repoRoot}
+        repoRoot={repoInfo.repoRoot}
+        selected={issue}
+        onSelect={selectIssue}
+        onPending={setIssuePending}
+      />
 
       {enabled && (
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_150px] gap-2 pt-1 border-t border-[var(--velox-border-subtle)]">

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-fn toplevel_dir(path: &Path) -> Option<PathBuf> {
+pub(crate) fn toplevel_dir(path: &Path) -> Option<PathBuf> {
     if !path.is_dir() {
         return None;
     }
@@ -811,7 +811,7 @@ pub fn merge_into_base(
     })
 }
 
-fn find_github_remote(dir: &Path) -> Option<(String, String)> {
+pub(crate) fn find_github_remote(dir: &Path) -> Option<(String, String)> {
     let out = run_git(dir, ["remote", "-v"], true, DEFAULT_GIT_TIMEOUT).ok()?;
     if !out.success {
         return None;

@@ -80,10 +80,50 @@ fn read_bounded<R: Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
     (buf, truncated)
 }
 
+/// Which end of stdout survives when a command prints more than the limit.
+#[derive(Clone, Copy)]
+enum Capture {
+    Head,
+    Tail(usize),
+}
+
+fn read_tail<R: Read>(mut reader: R, keep: usize) -> (Vec<u8>, bool) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                // Trim in batches so the shift is amortized.
+                if buf.len() > keep.saturating_mul(2) {
+                    buf.drain(..buf.len() - keep);
+                    truncated = true;
+                }
+            }
+        }
+    }
+    if buf.len() > keep {
+        buf.drain(..buf.len() - keep);
+        truncated = true;
+    }
+    (buf, truncated)
+}
+
 fn run_command_with_timeout(
+    cmd: Command,
+    timeout: Duration,
+    program_label: &str,
+) -> VeloxResult<CommandOutput> {
+    run_command_capturing(cmd, timeout, program_label, Capture::Head)
+}
+
+fn run_command_capturing(
     mut cmd: Command,
     timeout: Duration,
     program_label: &str,
+    capture: Capture,
 ) -> VeloxResult<CommandOutput> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -105,7 +145,10 @@ fn run_command_with_timeout(
 
     let out_handle = std::thread::spawn(move || {
         stdout_pipe
-            .map(|r| read_bounded(r, MAX_CAPTURE_BYTES))
+            .map(|r| match capture {
+                Capture::Head => read_bounded(r, MAX_CAPTURE_BYTES),
+                Capture::Tail(keep) => read_tail(r, keep),
+            })
             .unwrap_or_else(|| (Vec::new(), false))
     });
     let err_handle = std::thread::spawn(move || {
@@ -192,6 +235,24 @@ where
     run_command_with_timeout(cmd, timeout, "gh")
 }
 
+/// Like [`run_gh`], but keeps the LAST `keep` bytes of stdout: a CI log ends with the error.
+pub fn run_gh_tail<I, S>(
+    dir: &Path,
+    args: I,
+    timeout: Duration,
+    keep: usize,
+) -> VeloxResult<CommandOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut cmd = Command::new("gh");
+    cmd.current_dir(dir);
+    cmd.args(args);
+    cmd.env("GH_PROMPT_DISABLED", "1");
+    run_command_capturing(cmd, timeout, "gh", Capture::Tail(keep))
+}
+
 /// Normalizes git's forward-slash Windows paths (e.g. `C:/Users/foo`) to native OS separators.
 pub fn normalize_os_path(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -210,5 +271,19 @@ pub fn normalize_os_path(raw: &str) -> String {
     #[cfg(not(windows))]
     {
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_tail_keeps_the_end_of_a_long_stream() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let (tail, truncated) = read_tail(&data[..], 1000);
+        assert!(truncated);
+        assert_eq!(tail, data[data.len() - 1000..]);
+        assert_eq!(read_tail(&data[..10], 1000), (data[..10].to_vec(), false));
     }
 }
