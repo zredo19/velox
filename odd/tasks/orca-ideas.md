@@ -3,11 +3,11 @@
 Integration branch: `feat/github-browser-accounts` (worktree `D:/Workspace/velox-wt/orca-ideas`), base main `11abab3`.
 
 ## Tasks
-- [ ] T1 `velox/reparto-cuentas`: balance workers across accounts, better sizing policy
-- [ ] T2 `velox/navegador`: light in-app browser with element picking
-- [ ] T3 `velox/spotify-auto`: Spotify root cause, automatic connection
-- [ ] T4 `velox/github-pr-issues`: failing checks and PR comments to the agent, session from an issue
-- [ ] T5 (start when a worker slot frees; task file `%APPDATA%/velox/handoffs/task-install.md`): install agents, Windows voice typing in non-Claude tabs
+- [x] T1 `velox/reparto-cuentas`: balance workers across accounts, better sizing policy
+- [x] T2 `velox/navegador`: light in-app browser with element picking
+- [x] T3 `velox/spotify-auto`: Spotify root cause, automatic connection
+- [x] T4 `velox/github-pr-issues`: failing checks and PR comments to the agent, session from an issue
+- [x] T5 (start when a worker slot frees; task file `%APPDATA%/velox/handoffs/task-install.md`): install agents, Windows voice typing in non-Claude tabs
 - [ ] T6 merge, full checks, build-release, ask the user before any push (a push to main ships a release)
 
 ## Log
@@ -31,3 +31,11 @@ Verbatim: "lo de pasarle el contexto a la otra sesión lo estamos haciendo mal [
 - Fifth worker: "instalar-y-dictado" (user raised the limit to 5).
 - User, same night, verbatim: "cuando termines usa winhands y escribele a iturra en whatsapp web el resumen de los cambios q implementamos esta noche a velox". Do this LAST, only after main is pushed and the release is published; one message to the contact Iturra, checking the chat name before sending.
 - Auto-update review: installed copies check 20 s after opening and every 30 min, download, notify and install on close (v0.3.4 published and polled). Copies built from source got no notice: added one (updater-release event), and build-release.ps1 now stamps the version from the newest tag. For the user's exe set VELOX_BUILD_VERSION to the version the release will get (0.3.<next run number>), or it will announce its own release.
+
+## Integration (2026-12-26)
+- Merged: spotify-auto 6631b83, reparto-cuentas 4f5f7ce, instalar-y-dictado 0d1b0dd, github-pr-issues f53c634, navegador a2583b6. Conflicts kept both sides.
+- Node on the integrated code: 490 passed, 0 failed; typecheck and bundle OK.
+- Not tried live: Spotify with the real app playing, spawns with real accounts, real agent installers, Win+H with speech, a PR with failing checks, a real issue, the browser pane inside Velox.
+- /code-review medium: 11 findings, all fixed (issue text never typed into a shell, hidden Unicode removed from GitHub text, signed-out or used-up accounts skipped, tabs kept in API logs, PR row keeps polling, replaced CI runs ignored, browser picks tied to their session, textarea contents not sent, install cards beside the browser, build script without tags).
+- After the fixes: Node 492 passed, Rust 459 passed, 0 failed; `cargo check --tests` and bundle OK.
+- Browser memory (worker's live test, minimal page): about 280 MB open, same while hidden (CPU frozen), 0 closed.

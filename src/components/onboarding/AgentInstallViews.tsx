@@ -139,7 +139,11 @@ export interface AgentInstallCardsProps {
 /** One small card per installer, over the corner of the terminal it runs in. */
 export function AgentInstallCards({ jobs, onOpenAgent, onCheckAgain }: AgentInstallCardsProps) {
   return (
-    <div className="fixed bottom-5 right-5 z-[var(--velox-z-toast)] w-[340px] max-w-[calc(100vw-2.5rem)] space-y-2">
+    <div
+      // Left of a docked right panel: over the browser page, a card would hide it.
+      style={{ right: "calc(var(--velox-right-dock, 0px) + 1.25rem)" }}
+      className="fixed bottom-5 z-[var(--velox-z-toast)] w-[340px] max-w-[calc(100vw-2.5rem)] space-y-2"
+    >
       {jobs.map((job) => (
         <AgentInstallCard
           key={job.kind}

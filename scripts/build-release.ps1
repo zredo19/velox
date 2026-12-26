@@ -15,8 +15,13 @@ try {
 
     # The newest release tag this checkout contains, so the build only reports releases newer than
     # itself. `git pull` brings the tags.
-    $tag = git describe --tags --abbrev=0 --match "v[0-9]*" 2>$null
-    if ($env:VELOX_BUILD_VERSION) { $tag = $env:VELOX_BUILD_VERSION }
+    $tag = $env:VELOX_BUILD_VERSION
+    if (-not $tag) {
+        # Without tags git writes to stderr, which "Stop" turns into an error in PowerShell 5.1.
+        $ErrorActionPreference = "Continue"
+        $tag = git describe --tags --abbrev=0 --match "v[0-9]*" 2>$null
+        $ErrorActionPreference = "Stop"
+    }
     if ($tag -match '^v?(\d+\.\d+\.\d+)$') {
         $env:TAURI_CONFIG = '{"version":"' + $Matches[1] + '"}'
         Write-Host "Version: $($Matches[1])"

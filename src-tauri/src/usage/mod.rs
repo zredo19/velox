@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
+pub(crate) use claude::is_signed_in as is_claude_signed_in;
 pub use custom::evaluate as evaluate_custom;
 pub use custom::parse_custom_output;
 
@@ -84,6 +85,9 @@ pub struct UsageAccount {
     /// Ids of other profiles on this machine signed in to this same account.
     #[serde(skip)]
     pub aliases: Vec<String>,
+    /// Set by [`UsageService::recent`]: the numbers are too old to compare accounts with.
+    #[serde(skip)]
+    pub outdated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +113,7 @@ impl UsageAccount {
             message: None,
             updated_at: None,
             aliases: Vec::new(),
+            outdated: false,
         }
     }
 }
@@ -260,7 +265,7 @@ impl UsageService {
     }
 
     /// Last known accounts, without waiting for anything. Accounts whose numbers are stale or
-    /// too old are listed without windows.
+    /// too old are marked `outdated`: only a full window that has not reset still says something.
     pub fn recent(&self) -> Vec<UsageAccount> {
         let latest = self.latest.read().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now();
@@ -274,11 +279,8 @@ impl UsageService {
                 let is_recent = measured.is_some_and(|at| {
                     now.signed_duration_since(at).to_std().unwrap_or_default() <= l.max_age
                 });
-                if a.status == UsageStatus::Ok && is_recent {
-                    decay_expired(&mut a.windows, now);
-                } else {
-                    a.windows.clear();
-                }
+                decay_expired(&mut a.windows, now);
+                a.outdated = a.status != UsageStatus::Ok || !is_recent;
             }
             accounts
         })
@@ -374,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_usage_drops_stale_and_old_numbers() {
+    fn recent_usage_marks_stale_and_old_numbers() {
         let service = UsageService::new();
         assert!(service.recent().is_empty());
         let cfg = UsageConfig::default();
@@ -401,8 +403,8 @@ mod tests {
             &cfg,
         );
         assert!(service.is_fresh(&cfg));
-        let known: Vec<usize> = service.recent().iter().map(|a| a.windows.len()).collect();
-        assert_eq!(known, [1, 0, 0]);
+        let outdated: Vec<bool> = service.recent().iter().map(|a| a.outdated).collect();
+        assert_eq!(outdated, [false, true, true]);
     }
 
     #[test]

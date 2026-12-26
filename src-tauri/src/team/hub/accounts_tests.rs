@@ -53,6 +53,7 @@ fn meter(id: &str, windows: Vec<UsageWindow>) -> UsageAccount {
         message: None,
         updated_at: Some(Utc::now().to_rfc3339()),
         aliases: Vec::new(),
+        outdated: false,
     }
 }
 
@@ -252,6 +253,7 @@ struct Fake {
     cfg: Mutex<OrchestrationConfig>,
     root: PathBuf,
     fail_create: AtomicBool,
+    writes: Mutex<Vec<Vec<u8>>>,
 }
 
 impl Drop for Fake {
@@ -272,7 +274,8 @@ impl LocalSessions for Fake {
         let end_offset = bytes.len() as u64;
         (bytes, StreamPos { generation: 1, end_offset })
     }
-    fn write_pty_bytes(&self, _: &str, _: &[u8]) -> VeloxResult<()> {
+    fn write_pty_bytes(&self, _: &str, bytes: &[u8]) -> VeloxResult<()> {
+        self.writes.lock().unwrap().push(bytes.to_vec());
         Ok(())
     }
     fn is_pty_alive(&self, _: &str) -> bool {
@@ -337,6 +340,7 @@ fn setup(presets: Vec<AgentPreset>, auto: bool) -> (Arc<Fake>, Arc<TeamHub>) {
         }),
         root,
         fail_create: AtomicBool::new(false),
+        writes: Mutex::new(Vec::new()),
     });
     let hub = TeamHub::new_with_backends(fake.clone(), None, TeamConfig::default());
     (fake, hub)
@@ -388,6 +392,48 @@ async fn parallel_spawns_alternate_between_accounts() {
     let (_fake, hub) = setup(vec![claude("a"), claude("b"), claude("c")], true);
     let counts = spawn_together(&hub, 3).await;
     assert_eq!(counts.len(), 3, "one worker per account: {counts:?}");
+}
+
+#[test]
+fn old_numbers_only_count_while_a_full_window_lasts() {
+    let mut account = meter("claude:a", vec![window("7d", 100.0, 9), window("7d Opus", 40.0, 9)]);
+    account.outdated = true;
+    let weekly = |a: &UsageAccount| account_gauge(Some(a), WindowScope::Long, None).map(|g| g.used);
+    assert_eq!(weekly(&account), Some(100.0));
+    account.windows[0].used_percent = 60.0;
+    assert_eq!(weekly(&account), None);
+    // The full group does not stand in for the rest of the account.
+    account.windows[1].used_percent = 100.0;
+    assert_eq!(weekly(&account), None);
+    account.outdated = false;
+    assert_eq!(weekly(&account), Some(60.0));
+}
+
+#[tokio::test]
+async fn signed_out_accounts_get_no_workers_while_another_is_signed_in() {
+    let home = std::env::temp_dir().join(format!("velox-signed-out-{}", Uuid::new_v4()));
+    let with_dir = |name: &str, signed_in: bool| {
+        let dir = home.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        if signed_in {
+            let login = r#"{"claudeAiOauth":{"accessToken":"x","expiresAt":1}}"#;
+            std::fs::write(dir.join(".credentials.json"), login).unwrap();
+        }
+        let mut p = claude(name);
+        p.env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        p
+    };
+    let presets = vec![with_dir("a", false), with_dir("b", true)];
+    let ids = |list: Vec<&AgentPreset>| list.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(usable_presets(&presets, AgentKind::Claude)), ["claude-b"]);
+    // Nobody signed in: any of them, so the user sees the sign-in screen.
+    assert_eq!(usable_presets(&presets[..1], AgentKind::Claude).len(), 1);
+
+    let (_fake, hub) = setup(presets, true);
+    let per_account = spawn_together(&hub, 2).await;
+    assert_eq!(per_account.get("claude-b"), Some(&2), "{per_account:?}");
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[tokio::test]
@@ -481,4 +527,24 @@ async fn single_accounts_and_the_switch_off_behave_as_before() {
         let res = hub.spawn_session_inner(request(None, title)).await.unwrap();
         assert_eq!((res.preset_id.as_str(), res.account), ("claude-b", None));
     }
+}
+
+/// The first prompt quotes a GitHub issue: a shell would run it.
+#[tokio::test]
+async fn a_first_prompt_waits_while_the_tab_is_a_plain_shell() {
+    let (fake, hub) = setup(vec![claude("a")], true);
+    let set_agent = |kind| fake.sessions.lock().unwrap()[0].active_agent = Some(kind);
+    set_agent(AgentKind::Shell);
+    let tab = fake.list_sessions().remove(0);
+    hub.queue_initial_prompt(&tab, "issue #1", "bug; echo pwned".to_string());
+    tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL * 3).await;
+    assert!(fake.writes.lock().unwrap().is_empty());
+
+    set_agent(AgentKind::Claude);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fake.writes.lock().unwrap().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let writes = fake.writes.lock().unwrap();
+    assert!(writes.first().is_some_and(|w| w.starts_with(b"\x1b[200~")));
 }

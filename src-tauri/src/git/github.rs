@@ -3,12 +3,14 @@
 //! control sequences and bounded before it leaves this module.
 
 use crate::domain::error::{VeloxError, VeloxResult};
+use crate::domain::text::is_invisible;
 use crate::git::ops::{find_github_remote, toplevel_dir};
 use crate::git::runner::{
     run_gh, run_gh_tail, CommandOutput, DEFAULT_GIT_TIMEOUT, LONG_GIT_TIMEOUT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Failed-log budget for one check and for all checks of one prompt.
@@ -134,7 +136,7 @@ pub struct IssueDetail {
 // Sanitizing and bounding
 // ---------------------------------------------------------------------------
 
-/// Removes ANSI escape sequences, control characters and invisible direction overrides.
+/// Removes ANSI escape sequences, control characters and invisible characters.
 /// Newlines and tabs survive.
 pub fn sanitize_external(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -176,8 +178,7 @@ pub fn sanitize_external(raw: &str) -> String {
                 }
             }
             '\n' | '\t' => out.push(c),
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
-            c if c.is_control() => {}
+            c if c.is_control() || is_invisible(c) => {}
             c => out.push(c),
         }
     }
@@ -217,7 +218,16 @@ pub fn tail_bytes(s: &str, max: usize) -> &str {
     }
 }
 
-/// Drops the `job\tstep\t` columns and timestamps `gh` puts before every log line.
+/// Drops the timestamp GitHub puts before every log line.
+pub fn strip_log_timestamps(raw: &str) -> String {
+    raw.lines()
+        .map(|line| strip_timestamp(line.trim_start_matches('\u{feff}')))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Drops the `job\tstep\t` columns `gh run view` adds, and the timestamps. Only for its output:
+/// other logs can have tabs of their own.
 pub fn strip_log_prefixes(raw: &str) -> String {
     raw.lines()
         .map(|line| {
@@ -523,6 +533,16 @@ pub fn pr_status(path: &Path) -> PrStatus {
         Err(err) => return empty_status(GhState::Error, Some(err.to_string())),
     };
 
+    let checks = if has_repeated_failure(&checks) {
+        match checks_in_force(&top, number) {
+            Ok(links) => drop_superseded(checks, &links),
+            // Showing an old failure is better than hiding a real one.
+            Err(_) => checks,
+        }
+    } else {
+        checks
+    };
+
     let count = |o: CheckOutcome| checks.iter().filter(|c| c.outcome == o).count();
     let mut status = empty_status(GhState::Ok, None);
     status.number = number;
@@ -545,6 +565,42 @@ pub fn pr_status(path: &Path) -> PrStatus {
     }
     status.url = url;
     status
+}
+
+/// `gh pr view` lists every run of a check, including those a newer run replaced.
+fn has_repeated_failure(checks: &[PrCheck]) -> bool {
+    checks.iter().any(|c| {
+        c.outcome == CheckOutcome::Failed && checks.iter().filter(|o| o.name == c.name).count() > 1
+    })
+}
+
+/// Links of the runs that count. `gh pr checks` keeps the newest one per workflow, name and
+/// event; the event is not in the output of `gh pr view`, so this cannot be decided from there.
+fn checks_in_force(top: &Path, number: u64) -> Result<HashSet<String>, String> {
+    let json = stdout_or_error(run_gh(
+        top,
+        ["pr", "checks", &number.to_string(), "--json", "link"],
+        LONG_GIT_TIMEOUT,
+    ))
+    .map_err(|(_, m)| m)?;
+    parse_check_links(&json)
+}
+
+fn parse_check_links(json: &str) -> Result<HashSet<String>, String> {
+    let list: Vec<Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(list.iter().map(|c| line_field(text(c, "link"))).collect())
+}
+
+/// Removes the replaced runs. A check that appears once, or has no link, always stays.
+fn drop_superseded(checks: Vec<PrCheck>, in_force: &HashSet<String>) -> Vec<PrCheck> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for c in &checks {
+        *seen.entry(c.name.clone()).or_default() += 1;
+    }
+    checks
+        .into_iter()
+        .filter(|c| seen[&c.name] == 1 || c.url.is_empty() || in_force.contains(&c.url))
+        .collect()
 }
 
 fn review_threads(
@@ -606,8 +662,8 @@ fn job_log(top: &Path, url: &str, job: u64) -> Result<String, String> {
         LONG_GIT_TIMEOUT,
         RAW_LOG_TAIL,
     ));
-    let raw = match primary {
-        Ok(raw) if !raw.trim().is_empty() => raw,
+    let log = match primary {
+        Ok(raw) if !raw.trim().is_empty() => strip_log_prefixes(&raw),
         other => {
             // `gh run view` refuses while sibling jobs still run; the job log is already final.
             let (owner, repo) = url
@@ -625,7 +681,7 @@ fn job_log(top: &Path, url: &str, job: u64) -> Result<String, String> {
                 LONG_GIT_TIMEOUT,
                 RAW_LOG_TAIL,
             )) {
-                Ok(raw) if !raw.trim().is_empty() => raw,
+                Ok(raw) if !raw.trim().is_empty() => strip_log_timestamps(&raw),
                 _ => {
                     return Err(match other {
                         Err((_, m)) => format!("Log unavailable: {m}"),
@@ -635,11 +691,7 @@ fn job_log(top: &Path, url: &str, job: u64) -> Result<String, String> {
             }
         }
     };
-    Ok(tail_bytes(
-        &sanitize_external(&strip_log_prefixes(&raw)),
-        MAX_LOG_PER_CHECK,
-    )
-    .to_string())
+    Ok(tail_bytes(&sanitize_external(&log), MAX_LOG_PER_CHECK).to_string())
 }
 
 fn issue_list_error(state: GhState, message: Option<String>) -> IssueList {

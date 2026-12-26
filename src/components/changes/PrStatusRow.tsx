@@ -27,6 +27,9 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const watchedSinceRef = useRef(0);
+  // Counts finished fetches, so one that threw schedules the next too.
+  const [fetches, setFetches] = useState(0);
   const cwd = session.cwd;
 
   const load = useCallback(async () => {
@@ -40,12 +43,16 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
       if (seqRef.current === seq) setError(getErrorMessage(err, t("changes.prStatus.failed")));
       return null;
     } finally {
-      if (seqRef.current === seq) setLoading(false);
+      if (seqRef.current === seq) {
+        setLoading(false);
+        setFetches((n) => n + 1);
+      }
     }
   }, [cwd, t]);
 
   useEffect(() => {
     setError(null);
+    watchedSinceRef.current = Date.now();
     void load();
     return () => {
       seqRef.current += 1;
@@ -57,7 +64,8 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
     let timer: number | undefined;
     const schedule = () => {
       window.clearTimeout(timer);
-      if (shouldPollPr(status, document.visibilityState === "visible")) {
+      const watchedMs = Date.now() - watchedSinceRef.current;
+      if (shouldPollPr(status, document.visibilityState === "visible", watchedMs)) {
         timer = window.setTimeout(() => void load(), PR_POLL_MS);
       }
     };
@@ -67,7 +75,7 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [status, load]);
+  }, [status, fetches, load]);
 
   if (!status || status.state === "noPr" || status.state === "notGithub" || status.state === "ghMissing") {
     return null;

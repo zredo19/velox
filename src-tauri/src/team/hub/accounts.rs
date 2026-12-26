@@ -4,7 +4,12 @@
 
 use super::*;
 use crate::team::api::{AccountChoice, AccountReason};
-use crate::usage::{UsageAccount, UsageService, UsageWindow, WindowScope};
+use crate::domain::agent::{
+    agy_isolated_profile_dir, home_dir, is_isolated_agy_preset, AGY_FILE_TOKEN,
+};
+use crate::usage::{
+    is_claude_signed_in, UsageAccount, UsageService, UsageWindow, WindowScope,
+};
 use chrono::DateTime;
 
 /// A window this full counts as used up: the worker would hit the limit almost at once.
@@ -142,6 +147,45 @@ fn gauge(windows: &[UsageWindow], scope: WindowScope, model: Option<&str>) -> Op
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|d| d.with_timezone(&Utc)),
         })
+}
+
+/// [`gauge`] of an account. Old numbers only count while they show a full window that has not
+/// reset yet: usage never goes down before that.
+fn account_gauge(
+    account: Option<&UsageAccount>,
+    scope: WindowScope,
+    model: Option<&str>,
+) -> Option<Gauge> {
+    let account = account?;
+    gauge(&account.windows, scope, model).filter(|g| {
+        !account.outdated || (g.used >= EXHAUSTED_PERCENT && g.resets_at.is_some())
+    })
+}
+
+/// Whether the login of this account is missing, so a worker would stop at the sign-in screen.
+/// `false` when it cannot be told.
+fn is_signed_out(preset: &AgentPreset) -> bool {
+    match preset.kind {
+        AgentKind::Claude => preset
+            .env
+            .get("CLAUDE_CONFIG_DIR")
+            .is_some_and(|dir| !is_claude_signed_in(Path::new(dir))),
+        AgentKind::Agy if is_isolated_agy_preset(preset) => preset
+            .profile
+            .as_deref()
+            .and_then(|name| agy_isolated_profile_dir(&home_dir(), name))
+            .is_some_and(|dir| !dir.join(AGY_FILE_TOKEN).is_file()),
+        _ => false,
+    }
+}
+
+/// Installed presets of `kind`, without the signed-out accounts while another one is signed in.
+fn usable_presets(presets: &[AgentPreset], kind: AgentKind) -> Vec<&AgentPreset> {
+    let all: Vec<&AgentPreset> =
+        presets.iter().filter(|p| p.installed && p.kind == kind).collect();
+    let signed_in: Vec<&AgentPreset> =
+        all.iter().copied().filter(|p| !is_signed_out(p)).collect();
+    if signed_in.is_empty() { all } else { signed_in }
 }
 
 fn kind_name(kind: AgentKind) -> &'static str {
@@ -295,14 +339,14 @@ pub(super) fn agents_summary(presets: &[AgentPreset], usage: &[UsageAccount]) ->
     }
     let describe = |kind: &AgentKind| {
         let mut seen = HashSet::new();
-        let accounts: Vec<String> = presets
-            .iter()
-            .filter(|p| p.installed && p.kind == *kind && seen.insert(account_key(p, usage)))
+        let accounts: Vec<String> = usable_presets(presets, *kind)
+            .into_iter()
+            .filter(|p| seen.insert(account_key(p, usage)))
             .map(|p| {
-                let windows = usage_of(p, usage).map_or(&[][..], |a| &a.windows);
+                let account = usage_of(p, usage);
                 let known = [(WindowScope::Long, "weekly"), (WindowScope::Short, "5h")]
                     .into_iter()
-                    .filter_map(|(scope, name)| Some((gauge(windows, scope, None)?.used, name)));
+                    .filter_map(|(scope, name)| Some((account_gauge(account, scope, None)?.used, name)));
                 match known.reduce(|a, b| if b.0 > a.0 { b } else { a }) {
                     Some((used, window)) => format!("{} {used:.0}% {window}", account_name(p)),
                     None => account_name(p).to_string(),
@@ -420,17 +464,17 @@ impl TeamHub {
         usage: &[UsageAccount],
     ) -> Option<SpawnAccount> {
         let mut seen = HashSet::new();
-        let candidates: Vec<Candidate> = presets
-            .iter()
-            .filter(|p| p.installed && p.kind == kind && seen.insert(account_key(p, usage)))
+        let candidates: Vec<Candidate> = usable_presets(presets, kind)
+            .into_iter()
+            .filter(|p| seen.insert(account_key(p, usage)))
             .map(|p| {
-                let windows = usage_of(p, usage).map_or(&[][..], |a| &a.windows);
+                let used = usage_of(p, usage);
                 Candidate {
                     preset_id: p.id.clone(),
                     account: account_name(p).to_string(),
                     live: load.get(&account_key(p, usage)).copied().unwrap_or(0),
-                    short: gauge(windows, WindowScope::Short, model),
-                    weekly: gauge(windows, WindowScope::Long, model),
+                    short: account_gauge(used, WindowScope::Short, model),
+                    weekly: account_gauge(used, WindowScope::Long, model),
                 }
             })
             .collect();

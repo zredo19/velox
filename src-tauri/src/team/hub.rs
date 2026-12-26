@@ -470,6 +470,8 @@ struct QueuedLocalMessage {
     woke_up: bool,
     waiting_after_wake: bool,
     enqueued_at: Instant,
+    /// Quotes text from other people: never typed while the tab is a plain shell, which would run it.
+    agent_only: bool,
     done_tx: Option<oneshot::Sender<Result<(), String>>>,
 }
 
@@ -490,6 +492,10 @@ struct QueuedRemoteInput {
 struct TargetRemoteInputQueue {
     pending: VecDeque<QueuedRemoteInput>,
     worker_running: bool,
+}
+
+fn effective_kind(session: &SessionRecord) -> AgentKind {
+    session.active_agent.unwrap_or(session.agent_kind)
 }
 
 enum TargetReadiness {
@@ -3197,6 +3203,7 @@ impl TeamHub {
                         front.woke_up,
                         front.waiting_after_wake,
                         front.enqueued_at,
+                        front.agent_only,
                     ))
                 } else {
                     q.worker_running = false;
@@ -3216,6 +3223,7 @@ impl TeamHub {
                 woke_up,
                 waiting_after_wake,
                 enqueued_at,
+                agent_only,
             )) = front_meta
             else {
                 return;
@@ -3230,12 +3238,16 @@ impl TeamHub {
             let outcome: Option<Result<(), String>> = match session {
                 None => Some(Err("Target session no longer exists".to_string())),
                 Some(s) => match self.check_local_target_readiness(&s, waiting_after_wake).await {
-                    TargetReadiness::Ready => {
-                        let kind = s.active_agent.unwrap_or(s.agent_kind);
+                    TargetReadiness::Ready if !(agent_only && effective_kind(&s) == AgentKind::Shell) => {
+                        let kind = effective_kind(&s);
                         Some(self.write_prompt_to_pty(&target_id, kind, &payload).await)
                     }
                     TargetReadiness::Gone(reason) => Some(Err(reason)),
-                    TargetReadiness::Wait(reason) => {
+                    not_yet => {
+                        let reason = match not_yet {
+                            TargetReadiness::Wait(reason) => reason,
+                            _ => "The agent is not running in this tab".to_string(),
+                        };
                         if enqueued_at.elapsed() >= LOCAL_QUEUE_TIMEOUT {
                             Some(Err(format!(
                                 "Timed out waiting for \"{to_title}\": {reason}"
@@ -3421,6 +3433,7 @@ impl TeamHub {
                 woke_up,
                 waiting_after_wake: woke_up,
                 enqueued_at: Instant::now(),
+                agent_only: false,
                 done_tx: Some(done_tx),
             });
             if !entry.worker_running {
@@ -4752,6 +4765,7 @@ impl TeamHub {
                     woke_up: false,
                     waiting_after_wake: true,
                     enqueued_at: Instant::now(),
+                    agent_only: false,
                     done_tx: None,
                 });
                 if !entry.worker_running {

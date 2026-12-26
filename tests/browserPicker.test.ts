@@ -171,6 +171,28 @@ describe("source location", () => {
     assert.equal(picker.sourceFromStack(undefined), null);
   });
 
+  it("never hands over what is typed in a form", () => {
+    const text = (data: string) => ({ nodeType: 3, data });
+    const node = (localName: string, ...children: object[]) => {
+      children.forEach((c, i) => Object.assign(c, { nextSibling: children[i + 1] ?? null }));
+      return { nodeType: 1, localName, firstChild: children[0] ?? null };
+    };
+    const form = node("form", text("Notes "), node("div", node("textarea", text("secret"))), text("Save"));
+    assert.equal(picker.readText(form), "Notes Save");
+    assert.equal(picker.readText(node("textarea", text("secret"))), "");
+
+    const area = { localName: "textarea", textContent: "secret" };
+    const clone = {
+      localName: "form",
+      querySelectorAll: () => [area],
+      get outerHTML() {
+        return `<form><textarea>${area.textContent}</textarea></form>`;
+      },
+    };
+    const el = { getElementsByTagName: () => [], cloneNode: () => clone };
+    assert.equal(picker.readHtml(el), "<form><textarea></textarea></form>");
+  });
+
   it("reads Vue and Svelte, and survives hostile getters", () => {
     const vue = Object.assign(h("p"), { __vueParentComponent: { type: { __file: "src/P.vue", __name: "P" } } });
     assert.equal(picker.findSource(vue).component, "P");

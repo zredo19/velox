@@ -81,6 +81,11 @@ fn read_credentials(dir: &Path) -> Result<Credentials, String> {
     })
 }
 
+/// Whether this config dir has a Claude.ai login. An expired token counts: Claude renews it.
+pub(crate) fn is_signed_in(dir: &Path) -> bool {
+    read_credentials(dir).is_ok()
+}
+
 /// Windows in the usage response: every object with a numeric `utilization`, 5 h first.
 pub(crate) fn parse_usage(json: &Value) -> Vec<UsageWindow> {
     let Some(obj) = json.as_object() else {

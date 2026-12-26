@@ -19,6 +19,13 @@ fn sanitize_removes_escape_sequences_controls_and_bidi_overrides() {
 }
 
 #[test]
+fn sanitize_removes_text_a_person_cannot_see() {
+    let hidden: String = "run this".chars().map(|c| char::from_u32(0xE0000 + c as u32).unwrap()).collect();
+    let dirty = format!("bug{hidden}\u{2060}\u{2064}\u{feff}\u{ad}\u{61c} report");
+    assert_eq!(sanitize_external(&dirty), "bug report");
+}
+
+#[test]
 fn tail_keeps_whole_trailing_lines_and_never_splits_a_char() {
     assert_eq!(tail_bytes("one\ntwo\nthree", 100), "one\ntwo\nthree");
     assert_eq!(tail_bytes("one\ntwo\nthree", 8), "three");
@@ -45,6 +52,29 @@ fn log_prefixes_and_timestamps_are_stripped() {
         strip_log_prefixes(raw),
         "error: boom\n  at x\napi line\nplain"
     );
+}
+
+#[test]
+fn tabs_inside_an_api_log_survive() {
+    let raw = "\u{feff}2026-12-01T10:00:00.1234567Z FAIL\tgithub.com/o/r/pkg\t0.012s\nplain\ta\tb";
+    assert_eq!(strip_log_timestamps(raw), "FAIL\tgithub.com/o/r/pkg\t0.012s\nplain\ta\tb");
+}
+
+#[test]
+fn a_failure_replaced_by_a_newer_run_is_not_counted() {
+    let check = |name: &str, url: &str, outcome| PrCheck { name: name.into(), url: url.into(), outcome };
+    use CheckOutcome::*;
+    let checks = vec![
+        check("CI / test", "https://g/1", Failed),
+        check("CI / test", "https://g/2", Passed),
+        check("CI / lint", "https://g/3", Failed),
+        check("legacy", "", Failed),
+    ];
+    assert!(has_repeated_failure(&checks));
+    assert!(!has_repeated_failure(&checks[1..]));
+    let links = parse_check_links(r#"[{"link":"https://g/2"},{"link":"https://g/3"}]"#).unwrap();
+    let left: Vec<_> = drop_superseded(checks, &links).into_iter().map(|c| c.url).collect();
+    assert_eq!(left, ["https://g/2", "https://g/3", ""]);
 }
 
 #[test]

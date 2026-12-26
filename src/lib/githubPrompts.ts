@@ -4,8 +4,11 @@
  */
 import type { GhFailedCheckLog, GhIssueDetail, GhIssueSummary, GhPrStatus } from "../types/github.ts";
 import { slugifyBranchSegment } from "./gitReview.ts";
+import { INVISIBLE } from "./untrustedText.ts";
 
 export const PR_POLL_MS = 30_000;
+/** GitHub takes a while to register the checks of a new pull request or push. */
+export const PR_WAIT_FOR_CHECKS_MS = 5 * 60_000;
 /** Budget for all review comment text in one prompt. Logs are bounded by the backend. */
 export const MAX_PROMPT_COMMENT_CHARS = 16_000;
 
@@ -13,10 +16,10 @@ export const MAX_PROMPT_COMMENT_CHARS = 16_000;
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b/g;
 // eslint-disable-next-line no-control-regex
-const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
+const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
 export function sanitizeExternal(raw: string): string {
-  return raw.replace(/\r\n?/g, "\n").replace(ANSI, "").replace(CONTROLS, "");
+  return raw.replace(/\r\n?/g, "\n").replace(ANSI, "").replace(CONTROLS, "").replace(INVISIBLE, "");
 }
 
 const oneLine = (raw: string) => sanitizeExternal(raw).replace(/\s+/g, " ").trim();
@@ -116,7 +119,18 @@ export function prNeedsFix(status: GhPrStatus): boolean {
   return status.state === "ok" && (status.failed > 0 || status.unresolved > 0);
 }
 
-/** Poll only while someone is looking and there is something left to finish. */
-export function shouldPollPr(status: GhPrStatus | null, visible: boolean): boolean {
-  return visible && status?.state === "ok" && status.running > 0;
+/**
+ * Poll only while someone is looking and there is something left to finish: running checks, a
+ * failed fetch, or checks that may still appear. `watchedMs`: time since this PR was first shown.
+ */
+export function shouldPollPr(
+  status: GhPrStatus | null,
+  visible: boolean,
+  watchedMs: number,
+): boolean {
+  if (!visible || !status) return false;
+  if (status.state === "error") return true;
+  if (status.state !== "ok") return false;
+  const noChecks = status.passed + status.failed + status.running === 0;
+  return status.running > 0 || (noChecks && watchedMs < PR_WAIT_FOR_CHECKS_MS);
 }

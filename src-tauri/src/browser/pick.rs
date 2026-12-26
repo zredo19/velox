@@ -2,6 +2,7 @@
 //! bounded and stripped of characters that could drive a terminal or hide text from the user.
 
 use crate::domain::error::{VeloxError, VeloxResult};
+use crate::domain::text::is_invisible;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -104,14 +105,6 @@ impl PickedElement {
             }),
         }
     }
-}
-
-/// Invisible or direction-changing characters: they can hide text from the person who reviews
-/// the selection while the agent still reads it.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// One line of at most `max` characters, without control or invisible characters.

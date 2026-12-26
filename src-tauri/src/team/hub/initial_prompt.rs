@@ -1,5 +1,6 @@
 //! First prompt of a session the launcher just created (start from a GitHub issue). It reuses the
-//! local message queue, so it is typed only once the agent's prompt is ready.
+//! local message queue, so it is typed only once the agent's prompt is ready, and never into the
+//! plain shell that is left when the agent quits or does not start.
 
 use super::*;
 
@@ -28,6 +29,7 @@ impl TeamHub {
                 woke_up: false,
                 waiting_after_wake: true,
                 enqueued_at: Instant::now(),
+                agent_only: true,
                 done_tx: None,
             });
             !std::mem::replace(&mut entry.worker_running, true)

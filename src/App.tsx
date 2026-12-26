@@ -1531,6 +1531,8 @@ export function App() {
         {browserSession && (
           <Suspense fallback={null}>
             <BrowserPane
+              // Page, picks and notes belong to one session: never carry them to another agent.
+              key={browserSession.id}
               session={browserSession}
               hidden={!browserShown}
               onClose={handleCloseBrowser}

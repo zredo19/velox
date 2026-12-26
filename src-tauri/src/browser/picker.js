@@ -196,19 +196,32 @@ const veloxPicker = (() => {
     const big = el.getElementsByTagName("*").length > MAX_DESCENDANTS;
     const clone = el.cloneNode(!big);
     // Never hand form values to the agent (hidden tokens, passwords).
-    for (const field of [clone, ...clone.querySelectorAll("input")]) {
+    for (const field of [clone, ...clone.querySelectorAll("input, textarea")]) {
       if (field.localName === "input") field.removeAttribute("value");
+      if (field.localName === "textarea") field.textContent = "";
     }
     if (big) clone.textContent = "…";
     const html = clone.outerHTML.replace(/data:[^"'\s)]{80,}/g, "data:…").replace(/\s+/g, " ");
     return clip(html, LIMITS.html);
   };
 
+  const MAX_RAW_TEXT = 4000;
+  /** Like textContent, but short and without what is typed in a textarea. */
+  const plainText = (node) => {
+    if (node.nodeType === 3) return node.data;
+    if (node.localName === "textarea") return "";
+    let out = "";
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (out.length >= MAX_RAW_TEXT) break;
+      out += plainText(child);
+    }
+    return out;
+  };
+
   const readText = (el) => {
     const attr = (name) => el.getAttribute?.(name) || "";
-    // textContent, not innerText: innerText forces a layout of the whole subtree.
-    const raw = el.localName === "textarea" ? "" : (el.textContent ?? "").slice(0, 4000);
-    const text = raw.replace(/\s+/g, " ").trim();
+    // Not innerText: it forces a layout of the whole subtree.
+    const text = plainText(el).slice(0, MAX_RAW_TEXT).replace(/\s+/g, " ").trim();
     return clip(text || attr("aria-label") || attr("placeholder") || attr("alt"), LIMITS.text);
   };
 
@@ -337,5 +350,5 @@ const veloxPicker = (() => {
     });
   };
 
-  return { start, describe, buildSelector, findSource, sourceFromStack, splitLocation };
+  return { start, describe, readText, readHtml, buildSelector, findSource, sourceFromStack, splitLocation };
 })();
