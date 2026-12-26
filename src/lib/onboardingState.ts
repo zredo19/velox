@@ -32,10 +32,10 @@ export const ONBOARDING_AGENT_ORDER: readonly AgentKind[] = [
 
 /** Official installation / docs links shown when an agent CLI is not detected on the machine. */
 export const AGENT_INSTALL_URLS: Record<AgentKind, string | null> = {
-  claude: "https://docs.anthropic.com/en/docs/claude-code/overview",
-  agy: "https://antigravity.google",
+  claude: "https://code.claude.com/docs/en/setup",
+  agy: "https://antigravity.google/docs/getting-started",
   codex: "https://github.com/openai/codex",
-  opencode: "https://opencode.ai",
+  opencode: "https://opencode.ai/docs/",
   shell: null,
 };
 

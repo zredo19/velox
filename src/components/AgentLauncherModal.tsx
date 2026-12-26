@@ -7,6 +7,7 @@ import type { AgentKind, AgentPreset, WorkspaceConfig } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
 import { Badge, ModalShell } from "./ui";
 import { useT } from "../i18n";
+import { MissingAgentsRow } from "./onboarding/InstallAgentButton";
 // == Lane I ==
 import {
   WorktreeLauncherSection,
@@ -293,6 +294,8 @@ export function AgentLauncherModal({
               );
             })}
           </div>
+
+          <MissingAgentsRow presets={presets} beforeAsk={onClose} />
 
           {/* Folder picker + recent dirs */}
           <div>

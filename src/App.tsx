@@ -72,6 +72,7 @@ import type {
 } from "./types/ipc";
 // == Lane V2 ==
 import { OnboardingHost } from "./components/onboarding/OnboardingHost";
+import { AgentInstallHost } from "./components/onboarding/AgentInstallHost";
 import { loadHudMode, saveHudMode } from "./hud/hudPref";
 
 // Lazily code-split overlay modals & drawers to keep initial startup bundle lean
@@ -163,6 +164,8 @@ export function App() {
     error,
     clearError,
     createSession,
+    adoptSession,
+    setPresets,
     // == Lane I ==
     createWorktreeSession,
     closeWorktreeSession,
@@ -925,6 +928,15 @@ export function App() {
     [createSession, defaultCwd],
   );
 
+  const handleInstallTabStarted = useCallback(
+    (session: SessionRecord) => {
+      setSelectedRemote(null);
+      setGraphOpen(false);
+      adoptSession(session);
+    },
+    [adoptSession],
+  );
+
   const handleLaunchAgentKind = useCallback(
     (kind: AgentKind) => {
       openLauncher(kind);
@@ -1655,6 +1667,12 @@ export function App() {
         onSelectTheme={handleSelectTheme}
         onChangeColorMode={handleChangeColorMode}
         onToggleAnimated={handleToggleAnimated}
+        onLaunchPreset={handleQuickLaunch}
+      />
+      <AgentInstallHost
+        presets={presets}
+        onPresets={setPresets}
+        onSessionStarted={handleInstallTabStarted}
         onLaunchPreset={handleQuickLaunch}
       />
       {/* == Lane I == */}

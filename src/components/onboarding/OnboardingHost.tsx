@@ -7,6 +7,7 @@ import {
   shouldAutoOpenOnboarding,
   shouldSilentlyCompleteForExistingUser,
 } from "../../lib/onboardingState";
+import { useAgentInstall } from "../../lib/useAgentInstall";
 import type { ColorMode, ThemePreference } from "../../themes/types";
 import type { AgentPreset } from "../../types/ipc";
 
@@ -72,6 +73,12 @@ export const OnboardingHost = memo(function OnboardingHost({
       setOpen(true);
     }
   }, [loading, sessionCount]);
+
+  // An installer runs in a visible terminal: step aside so the user can follow it.
+  const { startedCount } = useAgentInstall();
+  useEffect(() => {
+    if (startedCount > 0) setOpen(false);
+  }, [startedCount]);
 
   const handleClose = useCallback(() => setOpen(false), []);
 

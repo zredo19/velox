@@ -41,12 +41,19 @@ export function isFindInTerminalShortcut(ev: KeyboardEvent): boolean {
   return ev.ctrlKey && ev.altKey && !ev.shiftKey && !ev.metaKey && ev.key.toLowerCase() === "f";
 }
 
+/** Opens Windows voice typing in the focused terminal. */
+export const VOICE_TYPING_SHORTCUT = "Ctrl+Shift+U";
+
+export function isVoiceTypingShortcut(ev: KeyboardEvent): boolean {
+  return ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.key.toLowerCase() === "u";
+}
+
 /**
  * Returns true when `ev` matches a Velox window-level shortcut that must NOT
  * be forwarded to xterm / PTY. Plain Ctrl+B/M/H/W and Ctrl+. stay with the terminal.
  */
 export function isVeloxGlobalShortcut(ev: KeyboardEvent): boolean {
-  if (isFindInTerminalShortcut(ev)) return true;
+  if (isFindInTerminalShortcut(ev) || isVoiceTypingShortcut(ev)) return true;
   if (!ev.ctrlKey || ev.altKey) return false;
   const key = ev.key.toLowerCase();
   return ev.shiftKey

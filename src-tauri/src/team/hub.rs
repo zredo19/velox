@@ -4642,6 +4642,7 @@ impl TeamHub {
             NewSessionExtras {
                 spawned_by: Some(ticket.from_session_id.clone()),
                 launch_options: ticket.launch_options.clone(),
+                ..Default::default()
             },
         ) {
             Ok(rec) => rec,

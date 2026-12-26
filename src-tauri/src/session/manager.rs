@@ -1,6 +1,7 @@
 use crate::domain::agent::{
     agy_auth_log_path, agy_isolated_profile_dir, apply_launch_options, build_default_presets,
-    home_dir, is_isolated_agy_preset, prepare_agent_profile, resolve_launch_spec_with_options,
+    encode_powershell_command, home_dir, is_isolated_agy_preset, prepare_agent_profile,
+    resolve_launch_spec_with_options,
     trust_agy_workspace, AgentKind, AgyProfileLease,
     AgentLaunch, AgentPreset, AgentSpawnSpec, SessionLaunchContext,
 };
@@ -48,7 +49,8 @@ pub struct SessionManager {
     sessions: Arc<RwLock<Vec<SessionRecord>>>,
     pty: Arc<PtyManager>,
     config: RwLock<VeloxConfig>,
-    presets: Vec<AgentPreset>,
+    /// Swapped whole by `refresh_presets` when an agent is installed while Velox runs.
+    presets: RwLock<Arc<Vec<AgentPreset>>>,
     activity_epoch: Instant,
     last_activity: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
     started_at: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
@@ -143,7 +145,7 @@ impl SessionManager {
             sessions: Arc::new(RwLock::new(initial_sessions)),
             pty: Arc::new(PtyManager::new(scrollback_bytes)),
             config: RwLock::new(config),
-            presets,
+            presets: RwLock::new(Arc::new(presets)),
             activity_epoch: Instant::now(),
             last_activity: Arc::new(RwLock::new(HashMap::new())),
             started_at: Arc::new(Mutex::new(HashMap::new())),
@@ -314,6 +316,7 @@ impl SessionManager {
             NewSessionExtras {
                 spawned_by: old.spawned_by,
                 launch_options: old.launch_options,
+                ..Default::default()
             },
         )?;
         let _ = app.emit(
@@ -537,7 +540,19 @@ impl SessionManager {
     }
 
     pub fn list_presets(&self) -> Vec<AgentPreset> {
-        self.presets.clone()
+        self.presets().as_ref().clone()
+    }
+
+    fn presets(&self) -> Arc<Vec<AgentPreset>> {
+        Arc::clone(&self.presets.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Detects the agents again (PATH changes included) and returns the new list.
+    pub fn refresh_presets(&self) -> Vec<AgentPreset> {
+        crate::agent_install::refresh_process_path();
+        let fresh = build_default_presets();
+        *self.presets.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh.clone());
+        fresh
     }
 
     pub fn list_recent_dirs(&self) -> Vec<String> {
@@ -577,10 +592,11 @@ impl SessionManager {
         Ok(next)
     }
 
-    fn find_preset(&self, preset_id: &str) -> VeloxResult<&AgentPreset> {
-        self.presets
+    fn find_preset(&self, preset_id: &str) -> VeloxResult<AgentPreset> {
+        self.presets()
             .iter()
             .find(|p| p.id == preset_id)
+            .cloned()
             .ok_or_else(|| VeloxError::InvalidInput(format!("Unknown agent preset: {preset_id}")))
     }
 
@@ -671,7 +687,7 @@ impl SessionManager {
         let shutting_down = Arc::clone(&self.shutting_down);
         let persistence_blocked = Arc::clone(&self.persistence_blocked);
         let save_lock = Arc::clone(&self.save_lock);
-        let presets_exit = self.presets.clone();
+        let presets_exit = self.presets();
         let app_exit = app;
 
         let on_exit: ExitCallback = Arc::new(move |session_id: &str, exit_code: Option<i32>| {
@@ -780,6 +796,31 @@ impl SessionManager {
         )
     }
 
+    /// Opens a visible PowerShell tab in the home folder that runs `script` once and stays open.
+    /// Waking the tab later opens a plain shell: the script is not part of the session record.
+    pub fn create_script_session(
+        &self,
+        app: &AppHandle,
+        title: Option<String>,
+        cols: u16,
+        rows: u16,
+        script: String,
+    ) -> VeloxResult<SessionRecord> {
+        self.create_session_with_worktree(
+            app,
+            "shell",
+            Some(home_dir().to_string_lossy().into_owned()),
+            title,
+            cols,
+            rows,
+            None,
+            NewSessionExtras {
+                startup_script: Some(script),
+                ..Default::default()
+            },
+        )
+    }
+
     // == Lane I ==
     #[allow(clippy::too_many_arguments)]
     pub fn create_session_with_worktree(
@@ -794,9 +835,16 @@ impl SessionManager {
         extras: NewSessionExtras,
     ) -> VeloxResult<SessionRecord> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let mut preset = self.find_preset(preset_id)?.clone();
+        let mut preset = self.find_preset(preset_id)?;
         if let Some(options) = &extras.launch_options {
             apply_launch_options(&mut preset, options);
+        }
+        if let (AgentKind::Shell, Some(script)) = (preset.kind, &extras.startup_script) {
+            preset.args.extend([
+                "-NoExit".to_string(),
+                "-EncodedCommand".to_string(),
+                encode_powershell_command(script),
+            ]);
         }
 
         // Resolve working directory and persist in recent_dirs without holding config lock across sync_all
@@ -1147,7 +1195,7 @@ impl SessionManager {
         }
 
         let (mut preset, resume_id, is_shell_wake) =
-            select_wake_preset_and_resume(&self.presets, &existing)?;
+            select_wake_preset_and_resume(&self.presets(), &existing)?;
 
         // If a Claude conversation was recorded under one profile (or none) and its transcript
         // lives in another profile directory, wake with the owning profile so `--resume` succeeds.
@@ -1160,7 +1208,7 @@ impl SessionManager {
                 {
                     if owner_profile.as_deref() != preset.profile.as_deref() {
                         if let Some(matching) =
-                            build_claude_preset_for_profile(&self.presets, owner_profile.as_deref())
+                            build_claude_preset_for_profile(&self.presets(), owner_profile.as_deref())
                         {
                             tracing::info!(
                                 session_id,
@@ -1391,7 +1439,7 @@ impl SessionManager {
                 .find(|s| s.id == session_id)
                 .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
             let promoted_by_link = if let Some(ref link) = hook_link {
-                apply_hook_link_to_record(record, link, &self.presets)
+                apply_hook_link_to_record(record, link, &self.presets())
             } else {
                 false
             };
@@ -1774,7 +1822,7 @@ impl SessionManager {
                             if kind == AgentKind::Claude && s.profile.is_none() {
                                 s.preset_id = "claude".to_string();
                             } else if let Some(preset) = find_preset_for_agent(
-                                &self.presets,
+                                &self.presets(),
                                 kind,
                                 s.profile.as_deref(),
                             ) {
@@ -1885,7 +1933,7 @@ impl SessionManager {
                 valid_hook_link_for_session(&links_dir, &record, min_ms, is_agy_subagent_conversation)
             {
                 let mut probe = record.clone();
-                if apply_hook_link_to_record(&mut probe, &link, &self.presets) {
+                if apply_hook_link_to_record(&mut probe, &link, &self.presets()) {
                     claimed.insert(link.agent_session_id.clone());
                     hook_links.push((record.id.clone(), link));
                 }
@@ -1942,7 +1990,7 @@ impl SessionManager {
         for (session_id, link) in hook_links {
             if let Some(record) = guard.iter_mut().find(|s| s.id == session_id) {
                 if !matches!(record.status, SessionStatus::Sleeping | SessionStatus::Exited)
-                    && apply_hook_link_to_record(record, &link, &self.presets)
+                    && apply_hook_link_to_record(record, &link, &self.presets())
                     && changed_ids.insert(record.id.clone())
                 {
                     changed.push(record.clone());

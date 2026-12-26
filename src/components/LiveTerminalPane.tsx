@@ -33,6 +33,8 @@ import { isVeloxGlobalShortcut } from "../lib/shortcuts";
 import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
 import { t } from "../i18n";
 import { onTerminalSearchRequest } from "../lib/terminalSearch";
+import { attachInsertedTextGuard, openVoiceTyping } from "../lib/voice";
+import { VoiceButton } from "./VoiceButton";
 
 const TerminalSearchBar = lazy(() => import("./TerminalSearchBar"));
 
@@ -476,6 +478,9 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       writeToPty(data);
     });
 
+    // Text typed by Windows voice typing or the emoji panel reaches the PTY exactly once.
+    const detachInsertedText = attachInsertedTextGuard(container, (data) => term.input(data));
+
     const detachSelectionCopy = attachTerminalSelectionCopy(
       term,
       container,
@@ -669,6 +674,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
         window.clearTimeout(resizeTimerRef.current);
       }
       unlistenOutput?.();
+      detachInsertedText();
       detachSelectionCopy();
       scrollDisposable.dispose();
       dataDisposable.dispose();
@@ -790,6 +796,11 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     if (refocusTerminal) termRef.current?.focus();
   }, []);
 
+  const handleVoiceTyping = useCallback(() => {
+    termRef.current?.focus();
+    openVoiceTyping().catch(() => showCopyNotice(t("voice.error")));
+  }, [showCopyNotice]);
+
   const handleContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -840,6 +851,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
           />
         </Suspense>
       )}
+      {isActive && !search && <VoiceButton kind={effectiveKind} onStart={handleVoiceTyping} />}
       {paneNotice && (
         <div
           key={paneNotice.key}

@@ -438,7 +438,11 @@ pub fn build_default_presets() -> Vec<AgentPreset> {
 
     let claude_fallback = [home.join(".local").join("bin").join("claude.exe")];
     let agy_fallback = [local_app.join("agy").join("bin").join("agy.exe")];
-    let codex_fallback = [npm_dir.join("codex.cmd")];
+    let codex_fallback = [
+        npm_dir.join("codex.cmd"),
+        // Default target of OpenAI's standalone installer.
+        local_app.join(r"Programs\OpenAI\Codex\bin\codex.exe"),
+    ];
     let opencode_fallback = [npm_dir.join("opencode.cmd")];
 
     let mut found = find_executables_batch(&[

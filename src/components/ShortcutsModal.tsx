@@ -51,6 +51,7 @@ const GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ["Ctrl", "Alt", "F"], labelKey: "shortcuts.item.find" },
       { keys: ["Enter", "Shift+Enter"], labelKey: "shortcuts.item.findNav" },
+      { keys: ["Ctrl", "Shift", "U"], labelKey: "shortcuts.item.voiceTyping" },
       { keys: [{ key: "shortcuts.key.click" }], labelKey: "shortcuts.item.promptClick" },
       { keys: [{ key: "shortcuts.key.select" }, "Backspace"], labelKey: "shortcuts.item.promptDelete" },
       { keys: [{ key: "shortcuts.key.select" }], labelKey: "shortcuts.item.autoCopy" },

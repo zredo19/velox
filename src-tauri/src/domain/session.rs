@@ -106,6 +106,8 @@ impl LaunchOptions {
 pub struct NewSessionExtras {
     pub spawned_by: Option<String>,
     pub launch_options: Option<LaunchOptions>,
+    /// PowerShell script a `shell` tab runs once when it opens (never persisted).
+    pub startup_script: Option<String>,
 }
 
 // == Lane I ==
