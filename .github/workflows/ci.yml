@@ -95,6 +95,8 @@ jobs:
           if ($tag -match '^v(\d+\.\d+\.\d+)$') {
             "TAURI_CONFIG={`"version`":`"$($Matches[1])`"}" >> $env:GITHUB_ENV
           }
+          # Forks can lack the tags: git's error must not fail the step.
+          exit 0
       - name: Build
         working-directory: src-tauri
         run: cargo build --release --features custom-protocol
