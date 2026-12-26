@@ -27,6 +27,10 @@ pub enum VeloxError {
     // == Lane I ==
     #[error("{0}")]
     Git(String),
+
+    // == Browser pane ==
+    #[error("{0}")]
+    Browser(String),
 }
 
 impl Serialize for VeloxError {

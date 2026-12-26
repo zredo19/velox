@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 // == Lane K ==
 import { Plug } from "lucide-react";
+import { AppWindow } from "lucide-react"; // == Browser pane ==
 import { openConnectorsPanel } from "../lib/connectors";
 import type { AgentPreset, SessionRecord } from "../types/ipc";
 import { THEME_OPTIONS } from "../themes/registry";
@@ -52,6 +53,7 @@ import { setKeepAwake } from "../lib/keepAwake"; // == Lane S ==
 import { openOnboarding } from "../lib/onboardingState";
 import {
   FIND_IN_TERMINAL_SHORTCUT,
+  TOGGLE_BROWSER_SHORTCUT,
   TOGGLE_CHANGES_SHORTCUT,
   TOGGLE_GRAPH_SHORTCUT,
   TOGGLE_HUD_SHORTCUT,
@@ -98,6 +100,9 @@ export interface CommandPaletteProps {
   // == Lane I ==
   changesOpen?: boolean;
   onToggleChanges?: () => void;
+  // == Browser pane ==
+  browserOpen?: boolean;
+  onToggleBrowser?: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomReset: () => void;
@@ -189,6 +194,8 @@ export function CommandPalette({
   // == Lane I ==
   changesOpen = false,
   onToggleChanges,
+  browserOpen = false,
+  onToggleBrowser,
   onZoomIn,
   onZoomOut,
   onZoomReset,
@@ -386,6 +393,21 @@ export function CommandPalette({
         shortcut: TOGGLE_CHANGES_SHORTCUT,
         icon: <FileDiff className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: onToggleChanges,
+      });
+    }
+
+    // == Browser pane ==
+    if (onToggleBrowser) {
+      out.push({
+        id: "action:browser",
+        section: "views",
+        label: browserOpen ? t("palette.action.browserClose") : t("palette.action.browserOpen"),
+        subtitle: t("palette.action.browser.sub"),
+        keywords:
+          "browser navegador web page pagina preview vista previa localhost pick element elemento inspect señalar",
+        shortcut: TOGGLE_BROWSER_SHORTCUT,
+        icon: <AppWindow className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: onToggleBrowser,
       });
     }
 

@@ -16,6 +16,8 @@ pub mod git;
 pub mod connectors;
 // == Lane V1 ==
 pub mod skills;
+// == Browser pane ==
+pub mod browser;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -259,6 +261,15 @@ pub fn run() {
             commands::agent_install::refresh_agent_presets,
             commands::agent_install::install_agent,
             commands::voice::open_voice_typing,
+            // == Browser pane ==
+            commands::browser::browser_open,
+            commands::browser::browser_layout,
+            commands::browser::browser_act,
+            commands::browser::browser_close,
+            commands::browser::browser_pick,
+            commands::browser::browser_cancel_pick,
+            commands::browser::browser_open_external,
+            commands::browser::browser_send_prompt,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

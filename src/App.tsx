@@ -129,6 +129,10 @@ const ChangesPanel = lazy(() =>
     default: m.ChangesPanel,
   })),
 );
+// == Browser pane ==
+const BrowserPane = lazy(() =>
+  import("./components/browser/BrowserPane").then((m) => ({ default: m.BrowserPane })),
+);
 const CloseWorktreeDialog = lazy(() =>
   import("./components/changes/CloseWorktreeDialog").then((m) => ({
     default: m.CloseWorktreeDialog,
@@ -216,6 +220,8 @@ export function App() {
   const sidebarBeforeHudRef = useRef<boolean | null>(null);
   // == Lane I ==
   const [changesOpen, setChangesOpen] = useState(false);
+  // == Browser pane == Session the open browser belongs to; null while it is closed.
+  const [browserOwnerId, setBrowserOwnerId] = useState<string | null>(null);
   const [closingWorktreeSession, setClosingWorktreeSession] =
     useState<SessionRecord | null>(null);
   const [leaderPicker, setLeaderPicker] = useState<{
@@ -748,6 +754,28 @@ export function App() {
   // == Lane I ==
   const handleToggleChanges = useCallback(() => setChangesOpen((v) => !v), []);
   const handleCloseChanges = useCallback(() => setChangesOpen(false), []);
+  // == Browser pane == It shows only next to its own session; elsewhere it waits, suspended.
+  const browserSession = sessions.find((s) => s.id === browserOwnerId) ?? null;
+  const browserShown =
+    browserSession !== null &&
+    paneIds.includes(browserSession.id) &&
+    !selectedRemote &&
+    !graphOpen &&
+    !hudOn &&
+    !changesOpen;
+  const handleCloseBrowser = useCallback(() => setBrowserOwnerId(null), []);
+  const handleToggleBrowser = useCallback(() => {
+    if (browserShown) {
+      setBrowserOwnerId(null);
+      return;
+    }
+    if (!activeSessionId) return;
+    if (hudStateRef.current === "on") handleToggleHud();
+    setSelectedRemote(null);
+    setGraphOpen(false);
+    setChangesOpen(false);
+    setBrowserOwnerId(activeSessionId);
+  }, [activeSessionId, browserShown, handleToggleHud]);
   const handleCancelCloseWorktree = useCallback(() => setClosingWorktreeSession(null), []);
   const handleConfirmCloseWorktree = useCallback(
     async (
@@ -1211,6 +1239,7 @@ export function App() {
         else if (key === "e") run(handleToggleHud);
         // == Lane I ==
         else if (key === "d") run(handleToggleChanges);
+        else if (key === "o") run(handleToggleBrowser); // == Browser pane ==
         else if (key === "tab") run(() => cycleSession(-1));
         else if (key === "s" && !selectedRemote && !graphOpen) run(toggleSplit);
         else if (key === "h" && activeSessionId && !selectedRemote) run(handleSleepActive);
@@ -1260,6 +1289,7 @@ export function App() {
     handleToggleGraph,
     handleToggleHud,
     handleToggleChanges,
+    handleToggleBrowser,
     graphOpen,
     toggleSplit,
   ]);
@@ -1297,6 +1327,8 @@ export function App() {
         onToggleHud={handleToggleHud}
         changesOpen={changesOpen}
         onToggleChanges={handleToggleChanges}
+        browserOpen={browserShown}
+        onToggleBrowser={activeSessionId ? handleToggleBrowser : undefined}
         onOpenConnectors={openConnectorsPanel}
         onOpenMobileSettings={handleOpenMobileSettings}
         onOpenSettings={handleOpenSettings}
@@ -1495,6 +1527,18 @@ export function App() {
           )}
         </main>
 
+        {/* == Browser pane == Stays mounted (hidden) while its session is off screen. */}
+        {browserSession && (
+          <Suspense fallback={null}>
+            <BrowserPane
+              session={browserSession}
+              hidden={!browserShown}
+              onClose={handleCloseBrowser}
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
+
         {/* == Lane I == Right-hand Git Changes & review panel */}
         {changesOpen && (
           <Suspense fallback={null}>
@@ -1517,7 +1561,9 @@ export function App() {
         <div
           role="status"
           aria-live="polite"
-          className="velox-toast pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-[var(--velox-z-popover)] flex items-center gap-3 px-3.5 py-2 rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in max-w-[calc(100vw-2rem)]"
+          // Centred on what a docked right panel leaves free: the browser page covers any HTML.
+          style={{ left: "calc(50% - var(--velox-right-dock, 0px) / 2)" }}
+          className="velox-toast pointer-events-none fixed bottom-5 -translate-x-1/2 z-[var(--velox-z-popover)] flex items-center gap-3 px-3.5 py-2 rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)]/95 border border-[var(--velox-border-strong)] text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink)] shadow-[var(--velox-shadow-toast)] animate-velox-toast-in max-w-[calc(100vw-2rem)]"
         >
           <span>{toast.message}</span>
           {toast.action && (
@@ -1619,6 +1665,8 @@ export function App() {
             onToggleHud={handleToggleHud}
             changesOpen={changesOpen}
             onToggleChanges={handleToggleChanges}
+            browserOpen={browserShown}
+            onToggleBrowser={activeSessionId ? handleToggleBrowser : undefined}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onZoomReset={handleZoomReset}
