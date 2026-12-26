@@ -7,7 +7,7 @@ export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
   autoApproveSpawn: false,
   autoOrchestrate: false,
   maxWorkersPerTask: 3,
-  relayTokens: 150_000,
+  relayTokens: 200_000,
 };
 
 function Toggle({ checked, label, onClick }: { checked: boolean; label: string; onClick: () => void }) {

@@ -232,7 +232,7 @@ function createDevMockApi() {
       autoApproveSpawn: false,
       autoOrchestrate: false,
       maxWorkersPerTask: 3,
-      relayTokens: 150_000,
+      relayTokens: 200_000,
     },
   };
 

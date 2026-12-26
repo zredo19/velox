@@ -228,6 +228,10 @@ async fn relaying_a_leader_moves_workers_and_redirects_messages() {
 
     let prompt = written(&fake, "fresh-1");
     assert!(prompt.contains("relevo de contexto") && prompt.contains("\"Worker\" (id w1"));
+    // Fresh sessions used to spend most of their context re-reading whole project documents.
+    assert!(prompt.contains("do not rebuild the old context") && prompt.contains("line range"));
+    let request = relay_request_text(200_000, 200_000, false);
+    assert!(request.contains("without opening anything else") && request.contains("line range"));
     let handoff = std::fs::read_dir(&fake.dir).unwrap().next().unwrap().unwrap().path();
     assert!(prompt.contains(&*handoff.to_string_lossy()));
     assert!(std::fs::read_to_string(handoff).unwrap().contains("seguir con T2"));

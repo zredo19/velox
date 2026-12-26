@@ -578,7 +578,7 @@ export function parseSettingsImport(rawJson: string): SettingsImportResult {
         autoApproveSpawn,
         autoOrchestrate: o.autoOrchestrate === true,
         maxWorkersPerTask: intIn(o.maxWorkersPerTask, 1, 20, 3),
-        relayTokens: intIn(o.relayTokens, 0, 2_000_000, 150_000),
+        relayTokens: intIn(o.relayTokens, 0, 2_000_000, 200_000),
       };
       appliedCount++;
     }

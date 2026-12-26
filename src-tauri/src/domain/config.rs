@@ -745,7 +745,7 @@ fullControl = true
         assert!(!legacy.orchestration.auto_approve_spawn);
         assert!(!legacy.orchestration.auto_orchestrate);
         assert_eq!(legacy.orchestration.max_workers_per_task, 3);
-        assert_eq!(legacy.orchestration.relay_tokens, 150_000);
+        assert_eq!(legacy.orchestration.relay_tokens, 200_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -769,7 +769,7 @@ pub fn default_max_workers_per_task() -> usize {
 }
 
 pub fn default_relay_tokens() -> u64 {
-    150_000
+    200_000
 }
 
 /// Agent orchestration settings (`[orchestration]` table in config.toml).

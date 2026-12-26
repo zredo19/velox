@@ -141,6 +141,7 @@ fn relay_request_text(tokens: u64, limit: u64, is_worker: bool) -> String {
     format!(
         "[Velox context relay] This conversation holds about {}k tokens; the user set the limit at {}k. Hand it over to a fresh session now:\n\
 1. Write a Markdown handoff to a temporary file outside the repository: the user's original request and later corrections quoted verbatim, decisions and their reasons, current state (branch, commits, uncommitted changes, key files), check results, the exact next step, and any question still waiting for the user's answer. No secrets.\n\
+   Make it enough to do the next step without opening anything else: copy in the few facts, values, commands, and code lines that step needs, and give any other source as a path with its line range and when it is needed. Never tell the fresh session to read a whole project document, log, or script. Aim for under 1,500 words; leave out finished work that no longer matters.\n\
 2. Run `velox relay --file \"<path>\"`.\n\
 3. When it succeeds, end your turn with one short line. Do no more work here: Velox moves your role, workers, and leader to the fresh session and puts this one to sleep.\n\
 Skip the relay only if {skip}.",
@@ -609,6 +610,7 @@ impl TeamHub {
     ) -> String {
         let mut text = format!(
             "[Velox · relevo de contexto] You are taking over the session \"{}\" in this same folder, because its context was full. First read the handoff it left for you: {}\n\
+             The handoff is your starting point: trust it, and do not rebuild the old context. Do not read whole project documents, logs, scripts, or past handoffs to catch up. Open a file only when the step in hand needs it, and then only the lines you need (search first, then a line range).\n\
              Then continue from its next step without redoing finished work. If the handoff says a question is waiting for the user's answer, ask it again and wait. If nothing is pending, say in one line that you are ready. Write to the user in the language they used.",
             old.title.replace(['\r', '\n'], " "),
             handoff.display()
