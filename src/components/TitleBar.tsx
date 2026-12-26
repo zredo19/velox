@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  AppWindow,
   Copy,
   FileDiff,
   Folder,
@@ -77,6 +78,9 @@ export interface TitleBarProps {
   onToggleHud?: () => void;
   changesOpen?: boolean;
   onToggleChanges?: () => void;
+  // == Browser pane ==
+  browserOpen?: boolean;
+  onToggleBrowser?: () => void;
   onOpenConnectors?: () => void;
   onOpenMobileSettings?: () => void;
   onOpenSettings?: () => void;
@@ -178,6 +182,8 @@ export const TitleBar = memo(function TitleBar({
   onToggleHud,
   changesOpen = false,
   onToggleChanges,
+  browserOpen = false,
+  onToggleBrowser,
   onOpenConnectors,
   onOpenMobileSettings,
   onOpenSettings,
@@ -527,6 +533,23 @@ export const TitleBar = memo(function TitleBar({
               <FileDiff className="w-3.5 h-3.5" />
             </button>
           )}
+          {/* == Browser pane == */}
+          {onToggleBrowser && (
+            <button
+              type="button"
+              onClick={onToggleBrowser}
+              title={t("titlebar.browser.tooltip")}
+              aria-label={t("titlebar.browser.aria")}
+              aria-pressed={browserOpen}
+              className={`h-6 w-6 hidden lg:flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+                browserOpen
+                  ? "bg-[var(--velox-active)] text-[var(--velox-accent-soft)]"
+                  : "text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+              }`}
+            >
+              <AppWindow className="w-3.5 h-3.5" />
+            </button>
+          )}
           {onOpenConnectors && (
             <button
               type="button"
@@ -743,6 +766,19 @@ export const TitleBar = memo(function TitleBar({
                     <FileDiff className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
                     <span className="flex-1 truncate">{t("titlebar.changes.aria")}</span>
                     <span className="velox-kbd shrink-0">Ctrl+Shift+D</span>
+                  </button>
+                )}
+                {/* == Browser pane == */}
+                {onToggleBrowser && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runMoreAction(onToggleBrowser)}
+                    className="lg:hidden w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                  >
+                    <AppWindow className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
+                    <span className="flex-1 truncate">{t("titlebar.browser.aria")}</span>
+                    <span className="velox-kbd shrink-0">Ctrl+Shift+O</span>
                   </button>
                 )}
                 {onOpenConnectors && (

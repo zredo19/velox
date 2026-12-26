@@ -26,6 +26,7 @@ const GROUPS: ShortcutGroup[] = [
       { keys: ["Ctrl", "Shift", "E"], labelKey: "shortcuts.item.hudMode" },
       // == Lane I ==
       { keys: ["Ctrl", "Shift", "D"], labelKey: "shortcuts.item.changesPanel" },
+      { keys: ["Ctrl", "Shift", "O"], labelKey: "shortcuts.item.browser" }, // == Browser pane ==
       { keys: ["Ctrl", "Shift", "Y"], labelKey: "shortcuts.item.dailyStats" },
       { keys: [{ key: "shortcuts.key.drag" }], labelKey: "shortcuts.item.dragSplitCompact" },
       { keys: ["Ctrl", "Shift", "B"], labelKey: "shortcuts.item.toggleSidebar" },
