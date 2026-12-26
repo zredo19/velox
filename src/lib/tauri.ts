@@ -1,3 +1,10 @@
+import type {
+  GhFailedCheckLog,
+  GhIssueDetail,
+  GhIssueList,
+  GhPrCheck,
+  GhPrStatus,
+} from "../types/github";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
@@ -1008,6 +1015,39 @@ function createDevMockApi() {
       remoteUrl: "https://github.com/velox/demo.git",
       currentBranch: "velox/demo-changes",
     }),
+    gitPrStatus: async (): Promise<GhPrStatus> => ({
+      state: "ok",
+      message: null,
+      number: 42,
+      url: "https://github.com/velox/demo/pull/42",
+      passed: 3,
+      failed: 1,
+      running: 0,
+      failedChecks: [
+        { name: "CI / test", url: "https://github.com/velox/demo/actions/runs/1/job/2", outcome: "failed" },
+      ],
+      threads: [],
+      unresolved: 0,
+      moreThreads: false,
+      threadsError: null,
+    }),
+    gitPrFailedLogs: async (): Promise<GhFailedCheckLog[]> => [
+      { name: "CI / test", url: "https://github.com/velox/demo/actions/runs/1/job/2", log: "1 test failed", note: null },
+    ],
+    ghIssueList: async (): Promise<GhIssueList> => ({
+      state: "ok",
+      message: null,
+      issues: [{ number: 12, title: "Login fails with an empty password", labels: ["bug"] }],
+    }),
+    ghIssueDetail: async (_path: string, number: number): Promise<GhIssueDetail> => ({
+      number,
+      title: "Login fails with an empty password",
+      url: `https://github.com/velox/demo/issues/${number}`,
+      body: "Steps to reproduce…",
+      bodyTruncated: false,
+    }),
+    sendExternalPromptToSession: async (): Promise<void> => {},
+    queueFirstPrompt: async (): Promise<void> => {},
     gitCreatePr: async (): Promise<GitPrResult> => ({
       url: "https://github.com/velox/demo/pull/42",
       stdout: "https://github.com/velox/demo/pull/42",
@@ -1271,6 +1311,17 @@ const tauriApi = {
     }),
   gitPrInfo: (path: string) =>
     invoke<GitPrInfo>("git_pr_info", { path }),
+  gitPrStatus: (path: string) => invoke<GhPrStatus>("git_pr_status", { path }),
+  gitPrFailedLogs: (path: string, checks: GhPrCheck[]) =>
+    invoke<GhFailedCheckLog[]>("git_pr_failed_logs", { path, checks }),
+  ghIssueList: (path: string, assignedToMe: boolean) =>
+    invoke<GhIssueList>("gh_issue_list", { path, assignedToMe }),
+  ghIssueDetail: (path: string, number: number) =>
+    invoke<GhIssueDetail>("gh_issue_detail", { path, number }),
+  sendExternalPromptToSession: (sessionId: string, text: string) =>
+    invoke<void>("send_external_prompt_to_session", { sessionId, text }),
+  queueFirstPrompt: (sessionId: string, text: string, source: string) =>
+    invoke<void>("queue_first_prompt", { sessionId, text, source }),
   gitCreatePr: (
     path: string,
     baseBranch?: string | null,

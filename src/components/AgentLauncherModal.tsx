@@ -27,7 +27,13 @@ export interface AgentLauncherModalProps {
     presetId: string,
     cwd: string,
     title?: string,
-    worktree?: { repoRoot: string; branchName: string; baseBranch: string },
+    worktree?: {
+      repoRoot: string;
+      branchName: string;
+      baseBranch: string;
+      firstPrompt?: string;
+      promptSource?: string;
+    },
   ) => void;
 }
 
@@ -92,6 +98,8 @@ export function AgentLauncherModal({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") return;
+      // Fields inside the dialog that use Enter for themselves.
+      if (e.target instanceof HTMLElement && e.target.hasAttribute("data-velox-no-launch")) return;
 
       const isXtermHelper =
         e.target instanceof HTMLElement &&
@@ -105,10 +113,15 @@ export function AgentLauncherModal({
       const triggerLaunch = (presetId: string) => {
         if (worktreeConfig?.enabled) {
           if (!worktreeConfig.valid) return;
+          // Issue text must never reach a shell.
+          const kind = sortedPresets.find((p) => p.id === presetId)?.kind;
+          if (worktreeConfig.firstPrompt && kind === "shell") return;
           onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined, {
             repoRoot: worktreeConfig.repoRoot,
             branchName: worktreeConfig.branchName,
             baseBranch: worktreeConfig.baseBranch,
+            firstPrompt: worktreeConfig.firstPrompt,
+            promptSource: worktreeConfig.promptSource,
           });
         } else {
           onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined);
@@ -168,14 +181,20 @@ export function AgentLauncherModal({
   if (!open) return null;
 
   const activePreset = sortedPresets[selectedIndex];
-  const worktreeInvalid = Boolean(worktreeConfig?.enabled && !worktreeConfig.valid);
+  const shellWithIssue = Boolean(worktreeConfig?.firstPrompt && activePreset?.kind === "shell");
+  const worktreeInvalid =
+    Boolean(worktreeConfig?.enabled && !worktreeConfig.valid) || shellWithIssue;
   const submitLaunch = (presetId: string) => {
     if (worktreeConfig?.enabled) {
       if (!worktreeConfig.valid) return;
+      const kind = sortedPresets.find((p) => p.id === presetId)?.kind;
+      if (worktreeConfig.firstPrompt && kind === "shell") return;
       onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined, {
         repoRoot: worktreeConfig.repoRoot,
         branchName: worktreeConfig.branchName,
         baseBranch: worktreeConfig.baseBranch,
+        firstPrompt: worktreeConfig.firstPrompt,
+        promptSource: worktreeConfig.promptSource,
       });
     } else {
       onLaunch(presetId, cwd.trim() || defaultCwd, title.trim() || undefined);
@@ -400,7 +419,13 @@ export function AgentLauncherModal({
             cwd={cwd.trim() || defaultCwd}
             title={title}
             onChange={setWorktreeConfig}
+            onTitleSuggest={setTitle}
           />
+          {shellWithIssue && (
+            <p role="alert" className="text-[11.5px] text-[var(--velox-warning-text)]">
+              {t("github.issues.needsAgent")}
+            </p>
+          )}
         </div>
     </ModalShell>
   );

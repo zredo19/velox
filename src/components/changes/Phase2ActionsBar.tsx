@@ -9,6 +9,7 @@ export interface Phase2ActionsBarProps {
   session: SessionRecord;
   currentBranch: string;
   onMerged: () => void;
+  onPrCreated: () => void;
   onToast: (message: string, durationMs?: number) => void;
 }
 
@@ -16,6 +17,7 @@ export function Phase2ActionsBar({
   session,
   currentBranch,
   onMerged,
+  onPrCreated,
   onToast,
 }: Phase2ActionsBarProps) {
   const t = useT();
@@ -94,6 +96,7 @@ export function Phase2ActionsBar({
       );
       setConfirmKind(null);
       setCreatedPrUrl(res.url);
+      onPrCreated();
       onToast(t("changes.pr.created"), 3500);
     } catch (err) {
       setError(getErrorMessage(err, "PR creation failed"));

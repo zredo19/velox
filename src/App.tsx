@@ -52,6 +52,7 @@ import {
   toggleFocus,
 } from "./hooks/useFlow";
 import { useT } from "./i18n";
+import { getErrorMessage } from "./lib/errors";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
 import {
   onReleaseAvailable,
@@ -827,7 +828,13 @@ export function App() {
       presetId: string,
       cwd: string,
       title?: string,
-      worktree?: { repoRoot: string; branchName: string; baseBranch: string },
+      worktree?: {
+        repoRoot: string;
+        branchName: string;
+        baseBranch: string;
+        firstPrompt?: string;
+        promptSource?: string;
+      },
     ) => {
       closeLauncher();
       setSelectedRemote(null);
@@ -839,12 +846,19 @@ export function App() {
           worktree.branchName,
           worktree.baseBranch,
           title,
-        ).catch(() => {});
+        )
+          .then(async (session) => {
+            if (!worktree.firstPrompt) return;
+            await veloxApi
+              .queueFirstPrompt(session.id, worktree.firstPrompt, worktree.promptSource ?? "GitHub")
+              .catch((err) => showToast(getErrorMessage(err, t("github.issues.promptFailed")), 6000));
+          })
+          .catch(() => {});
       } else {
         void createSession(presetId, cwd, title);
       }
     },
-    [closeLauncher, createSession, createWorktreeSession],
+    [closeLauncher, createSession, createWorktreeSession, showToast, t],
   );
 
   // A running agent keeps its original working directory; sleeping and waking it relaunches

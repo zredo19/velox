@@ -2,6 +2,7 @@
 //! Owned by Lane I.
 
 pub mod diff;
+pub mod github;
 pub mod ops;
 pub mod runner;
 pub mod slug;

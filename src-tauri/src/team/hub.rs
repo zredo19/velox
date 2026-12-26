@@ -60,6 +60,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 mod accounts;
+mod initial_prompt;
 mod orchestration;
 pub(crate) use accounts::exact_preset_id;
 use orchestration::RelayPhase;
