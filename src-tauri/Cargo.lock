@@ -7377,9 +7377,11 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vt100",
+ "webview2-com",
  "windows 0.62.2",
  "windows-registry",
  "windows-sys 0.61.2",
+ "wry",
 ]
 
 [[package]]

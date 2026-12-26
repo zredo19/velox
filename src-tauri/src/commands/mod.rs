@@ -19,3 +19,5 @@ pub mod connectors;
 pub mod skills;
 // == Lane V3 ==
 pub mod updater;
+// == Browser pane ==
+pub mod browser;
