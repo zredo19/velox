@@ -1,0 +1,106 @@
+name: CI
+
+# Runs every test on each pull request and leaves its velox.exe ready to download, so nobody has
+# to build on their own PC.
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "landing/**"
+      - "deploy/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend build and tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node --test tests/*.test.ts
+
+  rust:
+    name: Rust tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      # GNU, because build.rs links the manifest that test programs need to start only for GNU.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - run: pnpm install --frozen-lockfile
+      # Tauri embeds dist/ when it compiles.
+      - run: pnpm build
+      - name: cargo test
+        working-directory: src-tauri
+        env:
+          # Smaller test programs link much faster.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo +stable-x86_64-pc-windows-gnu test --no-fail-fast
+
+  exe:
+    name: Build velox.exe
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The tags give the build its version.
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # Same version rule as scripts/build-release.ps1: the newest release this branch contains.
+      - name: Set version
+        run: |
+          $tag = git describe --tags --abbrev=0 --match "v[0-9]*"
+          if ($tag -match '^v(\d+\.\d+\.\d+)$') {
+            "TAURI_CONFIG={`"version`":`"$($Matches[1])`"}" >> $env:GITHUB_ENV
+          }
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build --release --features custom-protocol
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velox-exe
+          path: src-tauri/target/release/velox.exe
+          if-no-files-found: error
+          retention-days: 7
