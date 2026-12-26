@@ -17,7 +17,7 @@ Los cambios que solo tocan documentación, `landing/` o `deploy/` no publican ve
 
 - Busca versiones nuevas 20 segundos después de abrir y luego cada 30 minutos, y las descarga en segundo plano.
 - Avisa cuando la descarga está lista. **Nunca se cierra sola:** instala cuando cierras Velox, o al pulsar **Reiniciar Velox** en el aviso o en **Ajustes → Acerca de**.
-- Las compilaciones locales no llevan la clave pública, así que no se actualizan solas.
+- Las compilaciones locales no llevan la clave pública, así que no se actualizan solas. Solo avisan de que hay una versión nueva, con un botón que abre la página de descarga. `scripts/build-release.ps1` les pone como versión el último tag que contiene la rama (o `VELOX_BUILD_VERSION`).
 
 La primera vez hay que instalar a mano `Velox_<versión>_x64-setup.exe` desde GitHub Releases.
 

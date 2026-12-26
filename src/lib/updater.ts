@@ -15,6 +15,7 @@ export * from "./updaterModel";
 
 const EVT_UPDATER_PROGRESS = "updater-progress";
 const EVT_UPDATER_READY = "updater-ready";
+const EVT_UPDATER_RELEASE = "updater-release";
 const DEFAULT_ENDPOINT =
   "https://github.com/zredo19/velox/releases/latest/download/latest.json";
 const FALLBACK_VERSION = "0.1.0";
@@ -95,6 +96,19 @@ export function onUpdateReady(onReady: (version: string) => void): () => void {
   return () => {
     void unlisten.then((stop) => stop());
   };
+}
+
+/** Calls `onRelease` when a copy built from source is older than the newest published release. */
+export function onReleaseAvailable(onRelease: (version: string) => void): () => void {
+  if (!isTauriRuntime()) return () => {};
+  const unlisten = listen<string>(EVT_UPDATER_RELEASE, (event) => onRelease(event.payload));
+  return () => {
+    void unlisten.then((stop) => stop());
+  };
+}
+
+export async function openReleasesPage(): Promise<void> {
+  if (isTauriRuntime()) await invoke<void>("open_releases_page");
 }
 
 export async function downloadUpdate(

@@ -243,16 +243,17 @@ pub fn run() {
             commands::updater::download_update,
             commands::updater::restart_for_update,
             commands::updater::open_config_dir,
+            commands::updater::open_releases_page,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             // == Lane V3 ==
-            if commands::updater::is_updater_configured(&handle) {
-                if let Err(err) = handle.plugin(tauri_plugin_updater::Builder::new().build()) {
-                    tracing::warn!(error = %err, "failed to register updater plugin");
-                } else {
-                    commands::updater::spawn_auto_update(handle.clone());
-                }
+            if let Err(err) = handle.plugin(tauri_plugin_updater::Builder::new().build()) {
+                tracing::warn!(error = %err, "failed to register updater plugin");
+            } else if commands::updater::is_updater_configured(&handle) {
+                commands::updater::spawn_auto_update(handle.clone());
+            } else if !cfg!(debug_assertions) {
+                commands::updater::spawn_release_notice(handle.clone());
             }
             commands::notify::init(&handle);
             let setup_state = state.clone();

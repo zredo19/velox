@@ -53,7 +53,12 @@ import {
 } from "./hooks/useFlow";
 import { useT } from "./i18n";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
-import { onUpdateReady, restartForUpdate } from "./lib/updater";
+import {
+  onReleaseAvailable,
+  onUpdateReady,
+  openReleasesPage,
+  restartForUpdate,
+} from "./lib/updater";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
@@ -302,9 +307,20 @@ export function App() {
   useEffect(
     () =>
       onUpdateReady((version) =>
-        showToast(t("app.toast.updateReady", { version }), 15_000, {
+        showToast(t("app.toast.updateReady", { version }), 60_000, {
           label: t("updater.action.restart"),
           run: () => void restartForUpdate(),
+        }),
+      ),
+    [showToast, t],
+  );
+
+  useEffect(
+    () =>
+      onReleaseAvailable((version) =>
+        showToast(t("app.toast.releaseAvailable", { version }), 60_000, {
+          label: t("updater.action.install"),
+          run: () => void openReleasesPage(),
         }),
       ),
     [showToast, t],

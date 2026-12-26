@@ -13,6 +13,15 @@ try {
     pnpm build
     if ($LASTEXITCODE -ne 0) { throw "pnpm build failed" }
 
+    # The newest release tag this checkout contains, so the build only reports releases newer than
+    # itself. `git pull` brings the tags.
+    $tag = git describe --tags --abbrev=0 --match "v[0-9]*" 2>$null
+    if ($env:VELOX_BUILD_VERSION) { $tag = $env:VELOX_BUILD_VERSION }
+    if ($tag -match '^v?(\d+\.\d+\.\d+)$') {
+        $env:TAURI_CONFIG = '{"version":"' + $Matches[1] + '"}'
+        Write-Host "Version: $($Matches[1])"
+    }
+
     Set-Location $tauri
     cargo +stable-x86_64-pc-windows-gnu build --release --features custom-protocol --target-dir target/gnu-check
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
@@ -32,5 +41,6 @@ try {
     Write-Host "Listo: $exe. Cierra y abre Velox."
 }
 finally {
+    Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
     Pop-Location
 }

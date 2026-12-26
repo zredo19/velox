@@ -13,6 +13,9 @@ pub const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/zredo19/velox/releases/latest/download/latest.json";
 pub const EVT_UPDATER_PROGRESS: &str = "updater-progress";
 pub const EVT_UPDATER_READY: &str = "updater-ready";
+/// A copy built from source found a newer published release: payload is its version.
+pub const EVT_UPDATER_RELEASE: &str = "updater-release";
+const RELEASES_PAGE: &str = "https://github.com/zredo19/velox/releases/latest";
 
 /// Let startup and session restore settle before the first background check.
 const AUTO_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(20);
@@ -305,6 +308,47 @@ pub fn spawn_auto_update(app: AppHandle) {
             tokio::time::sleep(AUTO_CHECK_INTERVAL).await;
         }
     });
+}
+
+/// Copies built from source have no signing key, so they cannot update themselves: only tell the
+/// user, once per version, that a newer release is out. Nothing is downloaded.
+pub fn spawn_release_notice(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(AUTO_CHECK_INITIAL_DELAY).await;
+        let mut announced: Option<String> = None;
+        loop {
+            match newest_release(&app).await {
+                Ok(Some(version)) if announced.as_deref() != Some(version.as_str()) => {
+                    let _ = app.emit(EVT_UPDATER_RELEASE, version.clone());
+                    announced = Some(version);
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(error = %err, "release check failed"),
+            }
+            tokio::time::sleep(AUTO_CHECK_INTERVAL).await;
+        }
+    });
+}
+
+async fn newest_release(app: &AppHandle) -> Result<Option<String>, tauri_plugin_updater::Error> {
+    let update = app.updater_builder().build()?.check().await?;
+    Ok(update.map(|u| u.version))
+}
+
+/// Opens the fixed page with the newest installer in the default browser.
+#[tauri::command]
+pub fn open_releases_page() -> VeloxResult<()> {
+    #[cfg(target_os = "windows")]
+    let opener = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
+        .arg(RELEASES_PAGE)
+        .spawn()
+        .map_err(VeloxError::Io)?;
+    Ok(())
 }
 
 /// Closes Velox through the normal shutdown path, installs the staged update and reopens it.
