@@ -223,6 +223,7 @@ pub fn run() {
             commands::spotify::spotify_connect,
             commands::spotify::spotify_logout,
             commands::spotify::spotify_play,
+            commands::spotify::spotify_play_desktop,
             commands::spotify::spotify_control,
             commands::spotify::spotify_set_volume,
             commands::spotify::spotify_seek,
@@ -287,6 +288,7 @@ pub fn run() {
             }
             setup_state.spotify.set_app_handle(handle.clone());
             setup_state.spotify.start_smtc();
+            setup_state.spotify.restore_login();
 
             let bootstrap_port = if mcp_enabled { mcp_port } else { 0 };
             let sessions_for_hooks = Arc::clone(&setup_state.sessions);

@@ -3,12 +3,13 @@
 //! Reads the active Spotify Desktop (or browser music) media session directly from Windows
 //! with zero OAuth login, zero Client ID, and zero Premium requirement, feeding Now Playing,
 //! cover art, accurate timeline anchors for synced lyrics, and transport controls.
+//!
+//! The worker thread sleeps until Windows reports a change (or a command arrives): no polling.
 
-use super::NowPlaying;
+use super::{problem, NowPlaying};
 #[cfg(windows)]
 use super::now_ms;
 use std::sync::mpsc;
-#[cfg(windows)]
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -21,10 +22,16 @@ const POSITION_DRIFT_EMIT_THRESHOLD_MS: i64 = 1200;
 /// Cap thumbnail reads to 2 MiB to prevent unbounded memory allocations from malformed streams.
 #[cfg(windows)]
 const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+/// Safety net only: changes arrive as events. Covers a lost subscription (e.g. Explorer restart).
+const RESYNC: Duration = Duration::from_secs(30);
+/// Retry when Windows media control is not available yet.
+const RETRY_MANAGER: Duration = Duration::from_secs(5);
+/// Spotify publishes the cover a moment after the title, sometimes without another event.
+const RETRY_COVER: Duration = Duration::from_millis(900);
+const MAX_COVER_RETRIES: u32 = 4;
+/// One song change fires several events: read once after they settle.
 #[cfg(windows)]
-const POLL_ACTIVE: Duration = Duration::from_millis(650);
-#[cfg(windows)]
-const POLL_IDLE: Duration = Duration::from_millis(1800);
+const SETTLE: Duration = Duration::from_millis(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SmtcSnapshot {
@@ -38,6 +45,8 @@ pub(crate) struct SmtcSnapshot {
 
 #[derive(Debug)]
 pub(crate) enum SmtcCommand {
+    /// Windows reported a change; `sessions` when apps appeared or went away.
+    Changed { sessions: bool },
     Control {
         action: String,
         reply: oneshot::Sender<Result<(), String>>,
@@ -61,10 +70,10 @@ impl SmtcHandle {
                 action: action.to_string(),
                 reply: reply_tx,
             })
-            .map_err(|_| "Windows media sync is unavailable".to_string())?;
+            .map_err(|_| problem::DESKTOP_FAILED.to_string())?;
         reply_rx
             .await
-            .map_err(|_| "Windows media sync did not respond".to_string())?
+            .map_err(|_| problem::DESKTOP_FAILED.to_string())?
     }
 
     pub(crate) async fn seek(&self, position_ms: u32) -> Result<(), String> {
@@ -74,10 +83,10 @@ impl SmtcHandle {
                 position_ms,
                 reply: reply_tx,
             })
-            .map_err(|_| "Windows media sync is unavailable".to_string())?;
+            .map_err(|_| problem::DESKTOP_FAILED.to_string())?;
         reply_rx
             .await
-            .map_err(|_| "Windows media sync did not respond".to_string())?
+            .map_err(|_| problem::DESKTOP_FAILED.to_string())?
     }
 }
 
@@ -216,6 +225,17 @@ pub(crate) fn should_emit_smtc_update(
     }
 }
 
+/// How long the worker sleeps when nothing happens.
+pub(crate) fn next_wait(has_manager: bool, missing_cover: bool, cover_retries: u32) -> Duration {
+    if !has_manager {
+        RETRY_MANAGER
+    } else if missing_cover && cover_retries < MAX_COVER_RETRIES {
+        RETRY_COVER
+    } else {
+        RESYNC
+    }
+}
+
 /// Sniff MIME type from image magic bytes for thumbnail data URLs.
 pub(crate) fn detect_image_mime(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -240,9 +260,10 @@ where
     F: Fn(Option<SmtcSnapshot>) + Send + 'static,
 {
     let (tx, rx) = mpsc::channel();
+    let events = tx.clone();
     let _ = std::thread::Builder::new()
         .name("velox-smtc".into())
-        .spawn(move || win::run_loop(rx, on_update));
+        .spawn(move || win::run_loop(rx, events, on_update));
     SmtcHandle { tx }
 }
 
@@ -259,6 +280,7 @@ where
 mod win {
     use super::*;
     use base64::Engine as _;
+    use windows::Foundation::TypedEventHandler;
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession,
         GlobalSystemMediaTransportControlsSessionManager,
@@ -289,59 +311,183 @@ mod win {
         data_url: Option<String>,
     }
 
-    pub(super) fn run_loop<F>(rx: mpsc::Receiver<SmtcCommand>, on_update: F)
-    where
+    type Manager = GlobalSystemMediaTransportControlsSessionManager;
+    type MediaSession = GlobalSystemMediaTransportControlsSession;
+
+    /// Event handler that only wakes the worker thread up.
+    macro_rules! wake {
+        ($tx:expr, $sessions:expr) => {{
+            let tx = $tx.clone();
+            TypedEventHandler::new(move |_, _| {
+                let _ = tx.send(SmtcCommand::Changed {
+                    sessions: $sessions,
+                });
+                Ok(())
+            })
+        }};
+    }
+
+    /// Change events of one media session; unsubscribed on drop.
+    struct SessionEvents {
+        session: MediaSession,
+        media: Option<i64>,
+        playback: Option<i64>,
+        timeline: Option<i64>,
+    }
+
+    impl SessionEvents {
+        fn new(session: MediaSession, tx: &mpsc::Sender<SmtcCommand>) -> Self {
+            Self {
+                media: session.MediaPropertiesChanged(&wake!(tx, false)).ok(),
+                playback: session.PlaybackInfoChanged(&wake!(tx, false)).ok(),
+                timeline: session.TimelinePropertiesChanged(&wake!(tx, false)).ok(),
+                session,
+            }
+        }
+    }
+
+    impl Drop for SessionEvents {
+        fn drop(&mut self) {
+            if let Some(t) = self.media {
+                let _ = self.session.RemoveMediaPropertiesChanged(t);
+            }
+            if let Some(t) = self.playback {
+                let _ = self.session.RemovePlaybackInfoChanged(t);
+            }
+            if let Some(t) = self.timeline {
+                let _ = self.session.RemoveTimelinePropertiesChanged(t);
+            }
+        }
+    }
+
+    /// Windows media manager plus the subscriptions to the apps Velox cares about.
+    struct Watch {
+        manager: Manager,
+        sessions_token: Option<i64>,
+        sessions: Vec<SessionEvents>,
+    }
+
+    impl Watch {
+        fn new(tx: &mpsc::Sender<SmtcCommand>) -> Option<Self> {
+            let manager = Manager::RequestAsync().ok()?.join().ok()?;
+            let sessions_token = manager.SessionsChanged(&wake!(tx, true)).ok();
+            let mut watch = Self {
+                manager,
+                sessions_token,
+                sessions: Vec::new(),
+            };
+            watch.subscribe(tx);
+            Some(watch)
+        }
+
+        fn subscribe(&mut self, tx: &mpsc::Sender<SmtcCommand>) {
+            self.sessions.clear();
+            let Ok(list) = self.manager.GetSessions() else {
+                return;
+            };
+            for idx in 0..list.Size().unwrap_or(0) {
+                let Ok(session) = list.GetAt(idx) else {
+                    continue;
+                };
+                let aumid = session
+                    .SourceAppUserModelId()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default();
+                if select_session_rank(&aumid, true, true, true).is_some() {
+                    self.sessions.push(SessionEvents::new(session, tx));
+                }
+            }
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            if let Some(t) = self.sessions_token {
+                let _ = self.manager.RemoveSessionsChanged(t);
+            }
+        }
+    }
+
+    pub(super) fn run_loop<F>(
+        rx: mpsc::Receiver<SmtcCommand>,
+        tx: mpsc::Sender<SmtcCommand>,
+        on_update: F,
+    ) where
         F: Fn(Option<SmtcSnapshot>) + Send + 'static,
     {
         let _com = ComGuard::init_mta();
-        let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
+        let mut watch: Option<Watch> = None;
         let mut last_emitted: Option<SmtcSnapshot> = None;
         let mut prev_timeline: Option<(String, u32, bool, i64)> = None;
         let mut cover_cache: Option<CoverCache> = None;
+        let mut cover_retries: (String, u32) = Default::default();
+        let mut pending: Option<SmtcCommand> = None;
 
         loop {
-            if manager.is_none() {
-                manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .ok()
-                    .and_then(|op| op.join().ok());
+            if watch.is_none() {
+                watch = Watch::new(&tx);
             }
-
-            let next = match manager.as_ref() {
-                Some(mgr) => match read_best_snapshot(mgr, &mut prev_timeline, &mut cover_cache) {
-                    Ok(snap) => snap,
-                    Err(()) => {
-                        // Manager handle went stale (e.g. Explorer restart); re-acquire next tick.
-                        manager = None;
-                        None
+            let next = match watch.as_ref() {
+                Some(w) => {
+                    match read_best_snapshot(&w.manager, &mut prev_timeline, &mut cover_cache) {
+                        Ok(snap) => snap,
+                        Err(()) => {
+                            // Manager handle went stale (e.g. Explorer restart): start over.
+                            watch = None;
+                            None
+                        }
                     }
-                },
+                }
                 None => None,
             };
-            let now = now_ms();
-            if should_emit_smtc_update(last_emitted.as_ref(), next.as_ref(), now) {
+
+            let missing_cover = match next.as_ref().filter(|s| s.track.image.is_none()) {
+                Some(snap) => {
+                    if cover_retries.0 != snap.track.uri {
+                        cover_retries = (snap.track.uri.clone(), 0);
+                    }
+                    true
+                }
+                None => false,
+            };
+            let wait = next_wait(watch.is_some(), missing_cover, cover_retries.1);
+
+            if should_emit_smtc_update(last_emitted.as_ref(), next.as_ref(), now_ms()) {
                 last_emitted = next.clone();
                 on_update(next);
             } else if next.is_none() {
                 prev_timeline = None;
             }
 
-            let wait = if last_emitted.is_some() {
-                POLL_ACTIVE
-            } else {
-                POLL_IDLE
+            let command = match pending.take() {
+                Some(cmd) => Ok(cmd),
+                None => rx.recv_timeout(wait),
             };
-
-            match rx.recv_timeout(wait) {
+            match command {
+                Ok(SmtcCommand::Changed { mut sessions }) => {
+                    std::thread::sleep(SETTLE);
+                    // Merge the burst; a user command in between runs right after this read.
+                    while let Ok(cmd) = rx.try_recv() {
+                        if let SmtcCommand::Changed { sessions: s } = cmd {
+                            sessions |= s;
+                        } else {
+                            pending = Some(cmd);
+                            break;
+                        }
+                    }
+                    if sessions {
+                        if let Some(w) = watch.as_mut() {
+                            w.subscribe(&tx);
+                        }
+                    }
+                }
                 Ok(cmd) => {
                     let is_seek = matches!(cmd, SmtcCommand::Seek { .. });
-                    let res = match manager.as_ref() {
-                        Some(mgr) => execute_command(mgr, cmd),
-                        None => {
-                            reply_err(cmd, "Windows media sync is not ready yet".to_string());
-                            continue;
-                        }
+                    let Some(w) = watch.as_ref() else {
+                        reply_err(cmd, problem::DESKTOP_FAILED.to_string());
+                        continue;
                     };
-                    if let Err(err) = res {
+                    if let Err(err) = execute_command(&w.manager, cmd) {
                         tracing::debug!(error = %err, "SMTC command failed");
                     }
                     // Force a fresh authoritative state emit after seek so rejected/clamped seeks
@@ -354,7 +500,16 @@ mod win {
                         std::thread::sleep(Duration::from_millis(80));
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if missing_cover {
+                        cover_retries.1 += 1;
+                    }
+                    if wait == RESYNC {
+                        if let Some(w) = watch.as_mut() {
+                            w.subscribe(&tx);
+                        }
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -365,6 +520,7 @@ mod win {
             SmtcCommand::Control { reply, .. } | SmtcCommand::Seek { reply, .. } => {
                 let _ = reply.send(Err(msg));
             }
+            SmtcCommand::Changed { .. } => {}
         }
     }
 
@@ -559,12 +715,13 @@ mod win {
         cmd: SmtcCommand,
     ) -> Result<(), String> {
         let Some((session, _)) = find_best_session(mgr).ok().flatten() else {
-            let msg = "No active Spotify session found on Windows".to_string();
+            let msg = problem::DESKTOP_CLOSED.to_string();
             reply_err(cmd, msg.clone());
             return Err(msg);
         };
 
         match cmd {
+            SmtcCommand::Changed { .. } => Ok(()),
             SmtcCommand::Control { action, reply } => {
                 let res = match action.as_str() {
                     "toggle" => session.TryTogglePlayPauseAsync().and_then(|op| op.join()),
@@ -578,14 +735,14 @@ mod win {
                     "shuffle_off" => session
                         .TryChangeShuffleActiveAsync(false)
                         .and_then(|op| op.join()),
-                    other => {
-                        let msg = format!("Unsupported Windows media action: {other}");
+                    _ => {
+                        let msg = problem::UNKNOWN.to_string();
                         let _ = reply.send(Err(msg.clone()));
                         return Err(msg);
                     }
                 }
                 .map(|_| ())
-                .map_err(|e| format!("Windows media command failed: {e}"));
+                .map_err(|_| problem::DESKTOP_FAILED.to_string());
                 let _ = reply.send(res.clone());
                 res
             }
@@ -607,7 +764,7 @@ mod win {
                         // timeline snapshot emit right after this command so the UI snaps back.
                         Ok(())
                     }
-                    Err(e) => Err(format!("Windows media seek failed: {e}")),
+                    Err(_) => Err(problem::DESKTOP_FAILED.to_string()),
                 };
                 let _ = reply.send(res.clone());
                 res
@@ -655,6 +812,37 @@ mod tests {
         // Velox's own embedded WebView2 must never self-match as a browser SMTC session
         assert_eq!(select_session_rank("msedgewebview2.exe", true, true, true), None);
         assert_eq!(select_session_rank("Velox.exe", true, true, true), None);
+    }
+
+    #[test]
+    fn worker_sleeps_unless_something_is_missing() {
+        assert_eq!(next_wait(true, false, 0), RESYNC);
+        assert_eq!(next_wait(false, false, 0), RETRY_MANAGER);
+        assert_eq!(next_wait(true, true, 0), RETRY_COVER);
+        // A song without a cover does not keep the worker awake.
+        assert_eq!(next_wait(true, true, MAX_COVER_RETRIES), RESYNC);
+    }
+
+    /// Reads the real Spotify app of this PC (no commands). Run by hand with music playing:
+    /// `cargo test --lib spotify::smtc::tests::live -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs Spotify playing on this PC"]
+    #[cfg(windows)]
+    fn live_session_is_seen_without_polling() {
+        let (seen_tx, seen) = mpsc::channel();
+        let _handle = spawn_monitor(move |snap| {
+            let _ = seen_tx.send(snap);
+        });
+        let first = seen.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        println!(
+            "source={} playing={} duration={} cover={}",
+            first.source_label,
+            first.playing,
+            first.track.duration_ms,
+            first.track.image.is_some()
+        );
+        std::thread::sleep(Duration::from_secs(10));
+        println!("updates in the next 10 s: {}", seen.try_iter().count());
     }
 
     #[test]

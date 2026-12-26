@@ -40,12 +40,13 @@ import {
   type SpotifyState,
   type SpotifyTrack,
 } from "../lib/spotify";
+import { accountUsable, desktopStep, problemOf } from "../lib/spotifyMode";
 import {
   clearSpotifyError,
   spotifyAppLogin,
   spotifyCancelLogin,
-  spotifyConnect,
   spotifyControl,
+  spotifyFind,
   spotifyLogout,
   spotifyOpenApp,
   spotifyPlay,
@@ -54,6 +55,7 @@ import {
   spotifySeek,
   spotifySetVolume,
   useSpotify,
+  useSpotifyNotice,
 } from "../hooks/useSpotify";
 
 import { SPOTIFY_GREEN, SpotifyGlyph } from "./icons/SpotifyGlyph";
@@ -200,6 +202,65 @@ function Bars({ color = SPOTIFY_GREEN }: { color?: string }) {
   );
 }
 
+/** Plain words for a `spotify:<code>` error. */
+function useProblemText(): (raw: string) => string {
+  const t = useT();
+  return (raw) => {
+    const { code, seconds } = problemOf(raw);
+    return t(`spotify.problem.${code}`, { seconds: seconds ?? 60 });
+  };
+}
+
+/** Neutral hint about what the Spotify app is doing. */
+function NoticeLine() {
+  const t = useT();
+  const notice = useSpotifyNotice();
+  if (!notice) return null;
+  return (
+    <div
+      role="status"
+      className="relative z-10 w-full flex items-center gap-2 text-left text-[11.5px] text-[var(--velox-ink-secondary)] bg-[var(--velox-canvas)]/55 px-3.5 py-1.5 border-b border-[var(--velox-border-subtle)]/50"
+    >
+      {notice === "opening" && <Loader2 className="w-3 h-3 shrink-0 animate-spin" />}
+      <span>{t(`spotify.notice.${notice}`)}</span>
+    </div>
+  );
+}
+
+/** Choose music without an account: search in the Spotify app, or play a pasted link. */
+function DesktopFinder() {
+  const t = useT();
+  const [text, setText] = useState("");
+  return (
+    <form
+      className="relative w-full"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (text.trim()) void spotifyFind(text);
+      }}
+    >
+      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
+      <input
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={t("spotify.finder.placeholder")}
+        aria-label={t("spotify.finder.placeholder")}
+        spellCheck={false}
+        className="w-full h-8 pl-8 pr-9 rounded-full bg-[var(--velox-canvas)]/70 border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] focus:outline-none focus:border-[var(--velox-border-strong)]"
+      />
+      <button
+        type="submit"
+        disabled={!text.trim()}
+        title={t("spotify.finder.go")}
+        aria-label={t("spotify.finder.go")}
+        className="absolute right-1 top-1/2 -translate-y-1/2 h-6 w-6 flex items-center justify-center rounded-full text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-default"
+      >
+        <ExternalLink className="w-3.5 h-3.5" />
+      </button>
+    </form>
+  );
+}
+
 /* ---- Advanced optional custom Spotify Developer App disclosure ---- */
 
 const REDIRECT_URI = "http://127.0.0.1:8898/login";
@@ -307,6 +368,7 @@ function CustomAppDisclosure({ sp }: { sp: SpotifyState }) {
 
 function InstantConnectView({ sp }: { sp: SpotifyState }) {
   const t = useT();
+  const installed = desktopStep(sp) !== "missing";
   return (
     <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center text-center px-6 py-7 gap-4 whitespace-normal">
       <div className="relative flex items-center justify-center">
@@ -322,7 +384,7 @@ function InstantConnectView({ sp }: { sp: SpotifyState }) {
           {t("spotify.connect.title")}
         </div>
         <div className="text-[12px] text-[var(--velox-ink-muted)] leading-relaxed">
-          {t("spotify.connect.subtitle")}
+          {t(installed ? "spotify.connect.subtitle" : "spotify.connect.subtitleMissing")}
         </div>
       </div>
 
@@ -342,25 +404,32 @@ function InstantConnectView({ sp }: { sp: SpotifyState }) {
         </div>
       ) : (
         <div className="w-full max-w-[260px] flex flex-col gap-2">
+          {installed && (
+            <button
+              type="button"
+              onClick={() => void spotifyOpenApp()}
+              className="h-10 px-5 rounded-full text-[13px] font-bold text-black hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
+              style={{ background: SPOTIFY_GREEN }}
+            >
+              {t("spotify.connect.openAndContinue")}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void spotifyQuickLogin()}
-            className="h-10 px-5 rounded-full text-[13px] font-bold text-black hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer shadow-sm"
-            style={{ background: SPOTIFY_GREEN }}
-          >
-            {t("spotify.connect.button")}
-          </button>
-          <button
-            type="button"
-            onClick={() => void spotifyOpenApp()}
             className="h-9 px-4 rounded-full border border-[var(--velox-border-strong)] bg-[var(--velox-tint-subtle)] hover:bg-[var(--velox-hover)] text-[12px] font-medium text-[var(--velox-ink)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
-            <ExternalLink className="w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
-            {t("spotify.connect.openDesktop")}
+            {t("spotify.connect.button")}
           </button>
         </div>
       )}
 
+      {installed && (
+        <div className="w-full max-w-[300px]">
+          <DesktopFinder />
+        </div>
+      )}
+      <NoticeLine />
       {sp.error && <ErrorLine text={sp.error} />}
 
       <div className="text-[11px] text-[var(--velox-ink-faint)] max-w-[280px] leading-snug">
@@ -376,6 +445,7 @@ function InstantConnectView({ sp }: { sp: SpotifyState }) {
 
 function ErrorLine({ text }: { text: string }) {
   const t = useT();
+  const problemText = useProblemText();
   return (
     <button
       type="button"
@@ -383,7 +453,7 @@ function ErrorLine({ text }: { text: string }) {
       title={t("spotify.footer.dismissError")}
       className="relative z-10 w-full text-left text-[11.5px] text-[var(--velox-danger-text)] bg-[var(--velox-canvas)]/55 px-3.5 py-1.5 border-b border-[var(--velox-border-subtle)]/50 cursor-pointer"
     >
-      {text}
+      {problemText(text)}
     </button>
   );
 }
@@ -541,6 +611,8 @@ function NowPlaying({
   if (sp.volume > 0.01) lastNonZeroVolRef.current = sp.volume;
 
   const isSmtc = sp.source === "smtc";
+  /** Velox can take over what plays elsewhere. */
+  const canPlayHere = accountUsable(sp) && (sp.webMode || sp.connected);
   const VolumeIcon = sp.volume === 0 ? VolumeX : sp.volume < 0.5 ? Volume1 : Volume2;
   const iconBtn =
     "h-8 w-8 flex items-center justify-center rounded-full text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]/80 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default";
@@ -559,7 +631,7 @@ function NowPlaying({
           <div className="text-[13px] font-medium text-[var(--velox-ink)]">
             {sp.connecting ? t("spotify.nowPlaying.connecting") : t("spotify.nowPlaying.nothing")}
           </div>
-          {sp.connected ? (
+          {canPlayHere ? (
             <button
               type="button"
               onClick={() => void spotifyControl("here")}
@@ -568,7 +640,7 @@ function NowPlaying({
               <Smartphone className="w-3 h-3" />
               {t("spotify.nowPlaying.transferHere")}
             </button>
-          ) : (
+          ) : desktopStep(sp) === "missing" ? null : (
             <button
               type="button"
               onClick={() => void spotifyOpenApp()}
@@ -669,7 +741,7 @@ function NowPlaying({
 
         {isSmtc ? (
           <div className="flex-1 flex items-center justify-end gap-1.5 pl-2">
-            {sp.connected ? (
+            {canPlayHere ? (
               <button
                 type="button"
                 onClick={() => void spotifyControl("here")}
@@ -806,10 +878,11 @@ function ListStatus({
   onRetry: () => void;
 }) {
   const t = useT();
+  const problemText = useProblemText();
   if (error)
     return (
       <div className="px-3 py-4 text-center text-[11.5px] text-[var(--velox-danger-text)] space-y-1.5">
-        <div>{error}</div>
+        <div>{problemText(error)}</div>
         <button type="button" onClick={onRetry} className="underline cursor-pointer">
           {t("spotify.list.retry")}
         </button>
@@ -931,10 +1004,12 @@ function SearchView({
   const [results, setResults] = useState<SpotifySearchResults | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError(null);
     const timer = window.setTimeout(() => {
       spotifyApi
         .search(query)
@@ -950,12 +1025,12 @@ function SearchView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, attempt]);
 
   const onPlayTrack = useCallback((track: SpotifyTrack) => void spotifyPlay(null, track.uri), []);
   const heading = "px-2 pt-2.5 pb-1 text-[11px] font-medium text-[var(--velox-ink-muted)]";
 
-  if (error) return <ListStatus loading={false} error={error} empty={false} onRetry={() => setResults(null)} />;
+  if (error) return <ListStatus loading={false} error={error} empty={false} onRetry={() => setAttempt((n) => n + 1)} />;
   if (!results) return <ListStatus loading empty={false} error={null} onRetry={() => {}} />;
   const empty = !results.tracks.length && !results.playlists.length && !results.albums.length;
   return (
@@ -1017,6 +1092,7 @@ function LyricsView({
   expanded: boolean;
 }) {
   const t = useT();
+  const problemText = useProblemText();
   const track = sp.track;
   const trackKey = track ? trackLyricsKey(track) : null;
 
@@ -1276,7 +1352,7 @@ function LyricsView({
         <LyricsSkeleton />
       ) : error ? (
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-[var(--velox-danger-text)]">
-          <span>{error}</span>
+          <span>{problemText(error)}</span>
           <button
             type="button"
             onClick={() => setRetryToken((n) => n + 1)}
@@ -1434,10 +1510,10 @@ function LibraryLoginPrompt({ sp }: { sp: SpotifyState }) {
       <SpotifyGlyph className="w-9 h-9" />
       <div className="space-y-1 max-w-[270px]">
         <div className="text-[13.5px] font-semibold text-[var(--velox-ink)]">
-          {t("spotify.library.loginTitle")}
+          {t(sp.reconnect ? "spotify.library.reconnectTitle" : "spotify.library.loginTitle")}
         </div>
         <div className="text-[11.5px] text-[var(--velox-ink-muted)] leading-relaxed">
-          {t("spotify.library.loginSubtitle")}
+          {t(sp.reconnect ? "spotify.library.reconnectSubtitle" : "spotify.library.loginSubtitle")}
         </div>
       </div>
 
@@ -1462,7 +1538,7 @@ function LibraryLoginPrompt({ sp }: { sp: SpotifyState }) {
           className="h-9 px-5 rounded-full text-[12.5px] font-bold text-black hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer"
           style={{ background: SPOTIFY_GREEN }}
         >
-          {t("spotify.library.loginButton")}
+          {t(sp.reconnect ? "spotify.library.reconnect" : "spotify.library.loginButton")}
         </button>
       )}
 
@@ -1517,13 +1593,15 @@ function Library({
     );
   };
 
-  const searching = sp.loggedIn && sp.connected && query.trim().length > 0;
+  const usable = accountUsable(sp);
+  const searching = usable && query.trim().length > 0;
   const showingLyrics = tab === "lyrics" && !open && !searching;
 
   return (
     <div className="relative z-10 flex-1 min-h-0 flex flex-col">
       <div className="px-3.5 pt-2.5 pb-2 space-y-2 border-b border-[var(--velox-border-subtle)]/50">
-        {!showingLyrics && sp.loggedIn && sp.connected && (
+        {!usable && desktopStep(sp) !== "missing" && <DesktopFinder />}
+        {!showingLyrics && usable && (
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--velox-ink-muted)]" />
             <input
@@ -1556,26 +1634,8 @@ function Library({
 
       {showingLyrics ? (
         <LyricsView sp={sp} accent={accent} colorMode={colorMode} expanded={expanded} />
-      ) : !sp.loggedIn ? (
+      ) : !usable ? (
         <LibraryLoginPrompt sp={sp} />
-      ) : !sp.connected ? (
-        <div className="flex-1 flex flex-col items-center justify-center gap-2 text-[12px] text-[var(--velox-ink-muted)]">
-          {sp.connecting ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{t("spotify.library.connecting")}</span>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void spotifyConnect(true)}
-              className="h-8 px-4 rounded-full text-[12px] font-semibold text-black cursor-pointer"
-              style={{ background: SPOTIFY_GREEN }}
-            >
-              {t("spotify.library.reconnect")}
-            </button>
-          )}
-        </div>
       ) : (
         <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-2 pb-2.5 pt-1.5">
           {open ? (
@@ -1648,11 +1708,6 @@ export default function SpotifyPanel({ expanded = false }: { expanded?: boolean 
     [albumPalette, colorMode],
   );
 
-  // Opening the tab connects with the saved OAuth login when present.
-  useEffect(() => {
-    if (sp.loggedIn && !sp.connected && !sp.connecting) void spotifyConnect();
-  }, [sp.loggedIn, sp.connected, sp.connecting]);
-
   if (!spotifyAvailable) {
     return (
       <div className="flex-1 flex items-center justify-center p-6 text-center text-[12px] text-[var(--velox-ink-muted)] whitespace-normal">
@@ -1670,25 +1725,31 @@ export default function SpotifyPanel({ expanded = false }: { expanded?: boolean 
     <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden whitespace-normal">
       <PaletteBackdrop background={backdrop} />
       <NowPlaying sp={sp} accent={accent} expanded={expanded} />
+      <NoticeLine />
       {sp.error && <ErrorLine text={sp.error} />}
       <Library sp={sp} accent={accent} colorMode={colorMode} expanded={expanded} />
       <div className="relative z-10 px-3.5 py-2 border-t border-[var(--velox-border-subtle)]/65 bg-[var(--velox-elevated)]/55 backdrop-blur-sm flex items-center gap-2 text-[11px] text-[var(--velox-ink-muted)]">
         <SpotifyGlyph className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate flex-1">
-          {sp.loggedIn
-            ? `${sp.user ? `${sp.user} · ` : ""}${
-                sp.connected
-                  ? t("spotify.footer.connected")
-                  : sp.source === "smtc" && sp.sourceName
-                    ? t("spotify.footer.syncedDesktop", { source: sp.sourceName })
-                    : t("spotify.footer.disconnected")
-              }`
-            : t("spotify.footer.syncedDesktop", { source: sp.sourceName ?? "Spotify Desktop" })}
+          {sp.reconnect
+            ? t("spotify.footer.reconnectHint")
+            : sp.loggedIn
+              ? `${sp.user ? `${sp.user} · ` : ""}${
+                  sp.connected
+                    ? t("spotify.footer.connected")
+                    : sp.source === "smtc" && sp.sourceName
+                      ? t("spotify.footer.syncedDesktop", { source: sp.sourceName })
+                      : t("spotify.footer.accountReady")
+                }`
+              : t("spotify.footer.syncedDesktop", { source: sp.sourceName ?? "Spotify Desktop" })}
         </span>
-        {sp.loggedIn ? (
+        {accountUsable(sp) ? (
           <button
             type="button"
-            onClick={() => void spotifyLogout()}
+            onClick={() => {
+              pageCache.clear();
+              void spotifyLogout();
+            }}
             title={t("spotify.footer.logoutTooltip")}
             className="h-6 px-1.5 flex items-center gap-1 rounded hover:bg-[var(--velox-hover)] hover:text-[var(--velox-ink)] cursor-pointer"
           >
@@ -1710,7 +1771,7 @@ export default function SpotifyPanel({ expanded = false }: { expanded?: boolean 
             className="h-6 px-2.5 rounded-full text-[11px] font-semibold text-black hover:brightness-110 transition-all cursor-pointer"
             style={{ background: SPOTIFY_GREEN }}
           >
-            {t("spotify.footer.connectAccount")}
+            {t(sp.reconnect ? "spotify.library.reconnect" : "spotify.footer.connectAccount")}
           </button>
         )}
       </div>

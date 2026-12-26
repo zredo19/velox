@@ -1,11 +1,9 @@
 //! Spotify Web API reads (playlists, liked songs, search), trimmed to what the UI draws.
 
-use super::SpotifyService;
+use super::{problem, SpotifyService};
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
-
-pub(super) const NOT_FOUND: &str = "Spotify no encontró ese contenido";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,7 +151,19 @@ fn check_id(id: &str) -> Result<&str, String> {
     if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) {
         Ok(id)
     } else {
-        Err("Id de Spotify inválido".into())
+        Err(problem::NOT_FOUND.into())
+    }
+}
+
+/// Where the songs of a playlist are, best first.
+fn playlist_paths(id: &str, offset: u64, user_app: bool) -> [String; 2] {
+    let path = |name: &str, limit: u32| {
+        format!("/playlists/{id}/{name}?limit={limit}&offset={offset}")
+    };
+    if user_app {
+        [path("items", 50), path("tracks", 50)]
+    } else {
+        [path("tracks", 100), path("items", 50)]
     }
 }
 
@@ -182,14 +192,11 @@ impl SpotifyService {
             }
             "playlist" => {
                 let id = check_id(id)?;
-                match self
-                    .api_get(&format!("/playlists/{id}/tracks?limit=100&offset={offset}"))
-                    .await
-                {
-                    Err(e) if e == NOT_FOUND => {
-                        self.api_get(&format!("/playlists/{id}/items?limit=100&offset={offset}"))
-                            .await?
-                    }
+                // `/tracks` was removed for user apps (Feb 2026) and answers 403 there; the
+                // legacy login still has it.
+                let [first, second] = playlist_paths(id, offset, self.state().web_mode);
+                match self.api_get(&first).await {
+                    Err(e) if e == problem::NOT_FOUND => self.api_get(&second).await?,
                     other => other?,
                 }
             }
@@ -198,7 +205,7 @@ impl SpotifyService {
                 self.api_get(&format!("/albums/{id}/tracks?limit=50&offset={offset}"))
                     .await?
             }
-            other => return Err(format!("Lista desconocida: {other}")),
+            _ => return Err(problem::NOT_FOUND.into()),
         };
         let list = items(&json)
             .filter_map(|it| {
@@ -273,6 +280,14 @@ mod tests {
         assert_eq!(list[0].artists, "A, B");
         assert_eq!(list[0].image.as_deref(), Some("small"));
         assert_eq!(page(&json, list).next_offset, None);
+    }
+
+    #[test]
+    fn user_apps_read_playlists_from_the_current_endpoint() {
+        let [first, _] = playlist_paths("abc", 50, true);
+        assert_eq!(first, "/playlists/abc/items?limit=50&offset=50");
+        let [legacy, _] = playlist_paths("abc", 0, false);
+        assert!(legacy.starts_with("/playlists/abc/tracks?"));
     }
 
     #[test]
