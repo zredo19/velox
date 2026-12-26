@@ -28,6 +28,7 @@ import type {
   PtyOutputEvent,
   SessionGraphSnapshot,
   SessionRecord,
+  SessionClosedEvent,
   SessionSpawnFailedEvent,
   SessionUpdatedEvent,
   SystemTelemetry,
@@ -867,6 +868,7 @@ function createDevMockApi() {
     onSessionGraphUpdated: sessionGraph.onSessionGraphUpdated,
     onSessionUpdated: async (): Promise<UnlistenFn> => () => {},
     onSessionSpawnFailed: async (): Promise<UnlistenFn> => () => {},
+    onSessionClosed: async (): Promise<UnlistenFn> => () => {},
     onTelemetryUpdated: async (): Promise<UnlistenFn> => () => {},
     onMcpUpdated: async (): Promise<UnlistenFn> => () => {},
     // == Lane I ==
@@ -1254,6 +1256,8 @@ const tauriApi = {
     cb: (ev: SessionSpawnFailedEvent) => void,
   ): Promise<UnlistenFn> =>
     listen<SessionSpawnFailedEvent>("session-spawn-failed", (e) => cb(e.payload)),
+  onSessionClosed: (cb: (ev: SessionClosedEvent) => void): Promise<UnlistenFn> =>
+    listen<SessionClosedEvent>("session-closed", (e) => cb(e.payload)),
   onTelemetryUpdated: (
     cb: (ev: SystemTelemetry) => void,
   ): Promise<UnlistenFn> =>

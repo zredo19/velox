@@ -15,6 +15,12 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+/// Deleting a worktree with big `node_modules` or build folders can take minutes.
+const REMOVE_WORKTREE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Left in a worktree folder that could not be deleted completely, so that a retry knows the rest
+/// are leftovers and not a folder of someone else.
+const REMOVAL_MARKER: &str = ".velox-removing";
+
 pub(crate) fn toplevel_dir(path: &Path) -> Option<PathBuf> {
     if !path.is_dir() {
         return None;
@@ -637,6 +643,75 @@ fn count_unmerged_commits(
     Ok(count)
 }
 
+/// Git's own data folder for a linked worktree, as its `.git` file names it.
+fn worktree_admin_dir(wt_path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(wt_path.join(".git")).ok()?;
+    Some(wt_path.join(text.trim().strip_prefix("gitdir:")?.trim()))
+}
+
+/// What an earlier removal could not delete: git no longer knows this folder.
+fn is_removal_leftover(wt_path: &Path) -> bool {
+    wt_path.join(REMOVAL_MARKER).is_file()
+        && !worktree_admin_dir(wt_path).is_some_and(|dir| dir.is_dir())
+}
+
+/// Deletes the folder without following links or junctions. Retries for a while, because
+/// just-terminated processes take a moment to release their files on Windows.
+fn delete_worktree_folder(wt_path: &Path) -> VeloxResult<()> {
+    let mut last_err = String::new();
+    for attempt in 0..15 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        match std::fs::remove_dir_all(wt_path) {
+            Ok(()) => return Ok(()),
+            Err(_) if !wt_path.exists() => return Ok(()),
+            Err(err) => last_err = err.to_string(),
+        }
+    }
+    let _ = std::fs::write(wt_path.join(REMOVAL_MARKER), "");
+    Err(VeloxError::Git(format!(
+        "Could not delete all of {}: {last_err} Close the program that is using it and remove the worktree again.",
+        wt_path.display()
+    )))
+}
+
+/// Uncommitted files (modified or untracked, not ignored) in a session's worktree.
+pub fn worktree_dirty_files(worktree: &WorktreeInfo) -> VeloxResult<usize> {
+    let wt_path = Path::new(&worktree.path);
+    if !wt_path.is_dir() || is_removal_leftover(wt_path) {
+        return Ok(0);
+    }
+    Ok(read_status_entries(wt_path)?.len())
+}
+
+/// Whether another branch, local or remote, contains every commit of `branch`, so deleting it
+/// loses nothing. Unlike `git branch -d`, it does not depend on what the main checkout has open.
+pub fn branch_is_saved_elsewhere(repo_root: &Path, branch: &str) -> bool {
+    let own = format!("refs/heads/{}", branch.trim());
+    run_git(
+        repo_root,
+        [
+            "for-each-ref",
+            "--format=%(refname)",
+            "--contains",
+            own.as_str(),
+            "refs/heads",
+            "refs/remotes",
+        ],
+        true,
+        DEFAULT_GIT_TIMEOUT,
+    )
+    .is_ok_and(|out| {
+        out.success
+            && out
+                .stdout_lossy()
+                .lines()
+                .map(str::trim)
+                .any(|name| !name.is_empty() && name != own)
+    })
+}
+
 /// Computes uncommitted file count and unmerged commit count (`base..branch`) before removing
 /// a session's worktree. Propagates git status errors instead of assuming 0.
 pub fn worktree_removal_preview(worktree: &WorktreeInfo) -> VeloxResult<WorktreeRemovalPreview> {
@@ -644,11 +719,7 @@ pub fn worktree_removal_preview(worktree: &WorktreeInfo) -> VeloxResult<Worktree
     let wt_path = Path::new(&worktree.path);
     let worktree_exists = wt_path.is_dir();
 
-    let dirty_files = if worktree_exists {
-        read_status_entries(wt_path)?.len()
-    } else {
-        0
-    };
+    let dirty_files = worktree_dirty_files(worktree)?;
     let unmerged_commits =
         count_unmerged_commits(repo_root, &worktree.base_branch, &worktree.branch)?;
 
@@ -664,6 +735,7 @@ pub fn worktree_removal_preview(worktree: &WorktreeInfo) -> VeloxResult<Worktree
 /// Removes a Velox-created worktree (or keeps it when `mode == Keep`).
 /// - Refuses deletion when uncommitted changes exist unless `discard_uncommitted` is true.
 /// - Propagates `git status` errors instead of treating them as 0 dirty files.
+/// - Succeeds only once the folder is gone from disk, ignored files included.
 /// - Deletes the branch with `-d` (merged only) unless `delete_unmerged_branch` is explicitly true (`-D`).
 pub fn remove_worktree(
     worktree: &WorktreeInfo,
@@ -683,35 +755,32 @@ pub fn remove_worktree(
     let wt_path = Path::new(&worktree.path);
 
     if wt_path.is_dir() {
-        let dirty = read_status_entries(wt_path)?.len();
+        let dirty = worktree_dirty_files(worktree)?;
         if dirty > 0 && !discard_uncommitted {
             return Err(VeloxError::Git(format!(
                 "Worktree has {dirty} uncommitted change(s). Confirm discarding uncommitted changes to remove it."
             )));
         }
 
-        // Retry briefly on Windows in case a just-terminated PTY process is still releasing its CWD handle.
-        let mut last_err = String::new();
-        let mut removed = false;
-        for attempt in 0..5 {
+        if !is_removal_leftover(wt_path) {
+            let admin_dir = worktree_admin_dir(wt_path);
             let mut args = vec!["worktree", "remove"];
             if discard_uncommitted {
                 args.push("--force");
             }
             args.push(worktree.path.as_str());
 
-            let out = run_git(repo_root, args, false, LONG_GIT_TIMEOUT)?;
-            if out.success {
-                removed = true;
-                break;
-            }
-            last_err = out.error_text();
-            if attempt < 4 {
-                std::thread::sleep(Duration::from_millis(120));
+            let out = run_git(repo_root, args, false, REMOVE_WORKTREE_TIMEOUT)?;
+            // Git forgets the worktree even when it could not delete every file. Only a worktree
+            // it still knows means that it refused.
+            if !out.success && admin_dir.is_none_or(|dir| dir.is_dir()) {
+                return Err(VeloxError::Git(out.error_text()));
             }
         }
-        if !removed {
-            return Err(VeloxError::Git(last_err));
+        // Git leaves files in use behind and, while reporting success, folders with junctions
+        // (pnpm's `node_modules`).
+        if wt_path.exists() {
+            delete_worktree_folder(wt_path)?;
         }
     } else {
         // Folder already gone on disk: prune stale worktree metadata.
@@ -1068,6 +1137,70 @@ mod tests {
         assert!(removed2.removed_worktree);
         assert!(removed2.deleted_branch);
         assert!(removed2.branch_delete_note.is_none());
+    }
+
+    #[test]
+    fn branch_is_saved_only_when_another_branch_has_its_commits() {
+        let repo = init_temp_repo("saved");
+        git_ok(&repo.0, &["branch", "work"]);
+        assert!(branch_is_saved_elsewhere(&repo.0, "work"), "main has the same commit");
+        git_ok(&repo.0, &["checkout", "-q", "work"]);
+        git_ok(&repo.0, &["commit", "-q", "--allow-empty", "-m", "new work"]);
+        git_ok(&repo.0, &["checkout", "-q", "main"]);
+        assert!(!branch_is_saved_elsewhere(&repo.0, "work"));
+        // Merged into a feature branch that is not checked out.
+        git_ok(&repo.0, &["branch", "feature", "work"]);
+        assert!(branch_is_saved_elsewhere(&repo.0, "work"));
+        assert!(!branch_is_saved_elsewhere(&repo.0, "missing"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_worktree_deletes_junctions_without_following_them_and_can_retry_locked_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let repo = init_temp_repo("wt-folder");
+        std::fs::write(repo.0.join(".gitignore"), "node_modules/\n").unwrap();
+        git_ok(&repo.0, &["add", "."]);
+        git_ok(&repo.0, &["commit", "-q", "-m", "ignore"]);
+        let wt_root = TempDirGuard::new("wt-folder-root");
+        let add = |branch: &str| {
+            let wt = create_worktree(&repo.0, wt_root.0.to_str().unwrap(), branch, "main", None)
+                .expect("create worktree");
+            let modules = Path::new(&wt.path).join("node_modules");
+            std::fs::create_dir_all(&modules).unwrap();
+            (wt, modules)
+        };
+
+        let outside = TempDirGuard::new("wt-junction-target");
+        std::fs::write(outside.0.join("keep.txt"), "keep").unwrap();
+        let (wt, modules) = add("velox/junction");
+        let linked = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(modules.join("pkg"))
+            .arg(&outside.0)
+            .output()
+            .unwrap();
+        assert!(linked.status.success());
+        remove_worktree(&wt, RemoveWorktreeMode::Delete, false, false).expect("remove");
+        assert!(!Path::new(&wt.path).exists());
+        assert!(outside.0.join("keep.txt").is_file(), "junction target must survive");
+
+        let (wt, modules) = add("velox/locked");
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(modules.join("in-use.log"))
+            .unwrap();
+        let err = remove_worktree(&wt, RemoveWorktreeMode::Delete, false, false).unwrap_err();
+        assert!(err.to_string().contains("Could not delete all"), "{err}");
+        drop(lock);
+        assert_eq!(worktree_removal_preview(&wt).unwrap().dirty_files, 0);
+        let retried = remove_worktree(&wt, RemoveWorktreeMode::Delete, false, false).expect("retry");
+        assert!(retried.removed_worktree && retried.deleted_branch);
+        assert!(!Path::new(&wt.path).exists());
     }
 
     #[test]

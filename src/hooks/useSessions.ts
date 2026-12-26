@@ -75,9 +75,24 @@ export function useSessions() {
   const activeIdRef = useRef<string | null>(null);
   activeIdRef.current = activeSessionId;
 
+  /** Drops the tab of a session that no longer exists and picks another active one. */
+  const dropSession = useCallback((id: string) => {
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (activeIdRef.current === id) {
+        const awake = next.find(
+          (s) => s.status !== "sleeping" && s.status !== "exited",
+        );
+        setActiveSessionId(awake?.id ?? next[next.length - 1]?.id ?? null);
+      }
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     let unlistenSession: (() => void) | undefined;
+    let unlistenClosed: (() => void) | undefined;
     let unlistenSpawnFailed: (() => void) | undefined;
 
     async function init() {
@@ -115,7 +130,7 @@ export function useSessions() {
 
       try {
         // create/wake return as soon as the tab exists; a spawn that then fails is reported here.
-        const [uSession, uSpawnFailed] = await Promise.all([
+        const [uSession, uSpawnFailed, uClosed] = await Promise.all([
           veloxApi.onSessionUpdated((ev: SessionUpdatedEvent) => {
             if (!mounted) return;
             setSessions((prev) => upsertSession(prev, ev.session));
@@ -123,26 +138,21 @@ export function useSessions() {
           veloxApi.onSessionSpawnFailed((ev) => {
             if (!mounted) return;
             setError(ev.message || "Failed to start session");
-            if (!ev.removed) return;
-            setSessions((prev) => {
-              const next = prev.filter((s) => s.id !== ev.sessionId);
-              if (activeIdRef.current === ev.sessionId) {
-                const awake = next.find(
-                  (s) => s.status !== "sleeping" && s.status !== "exited",
-                );
-                setActiveSessionId(awake?.id ?? next[next.length - 1]?.id ?? null);
-              }
-              return next;
-            });
+            if (ev.removed) dropSession(ev.sessionId);
+          }),
+          veloxApi.onSessionClosed((ev) => {
+            if (mounted) dropSession(ev.sessionId);
           }),
         ]);
         if (!mounted) {
           uSession();
           uSpawnFailed();
+          uClosed();
           return;
         }
         unlistenSession = uSession;
         unlistenSpawnFailed = uSpawnFailed;
+        unlistenClosed = uClosed;
       } catch {
         // Ignore event subscription failures outside Tauri runtime
       }
@@ -154,8 +164,9 @@ export function useSessions() {
       mounted = false;
       unlistenSession?.();
       unlistenSpawnFailed?.();
+      unlistenClosed?.();
     };
-  }, []);
+  }, [dropSession]);
 
   // == Lane S == "always awake" toggles made from the sidebar, menu, palette or settings.
   useEffect(
@@ -274,19 +285,10 @@ export function useSessions() {
         discardUncommitted,
         deleteUnmergedBranch,
       );
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.id !== id);
-        if (activeIdRef.current === id) {
-          const awake = next.find(
-            (s) => s.status !== "sleeping" && s.status !== "exited",
-          );
-          setActiveSessionId(awake?.id ?? next[next.length - 1]?.id ?? null);
-        }
-        return next;
-      });
+      dropSession(id);
       return result;
     },
-    [],
+    [dropSession],
   );
 
   const wakeSession = useCallback(async (id: string, cols = 120, rows = 34) => {
@@ -344,21 +346,12 @@ export function useSessions() {
     try {
       setError(null);
       await veloxApi.closeSession(id);
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.id !== id);
-        if (activeIdRef.current === id) {
-          const awake = next.find(
-            (s) => s.status !== "sleeping" && s.status !== "exited",
-          );
-          setActiveSessionId(awake?.id ?? next[next.length - 1]?.id ?? null);
-        }
-        return next;
-      });
+      dropSession(id);
     } catch (err) {
       setError(getErrorMessage(err, "Failed to close session"));
       throw err;
     }
-  }, []);
+  }, [dropSession]);
 
   const renameSession = useCallback(async (id: string, title: string) => {
     try {

@@ -110,6 +110,7 @@ impl TeamMcp {
             "session_spawn" => self.tool_session_spawn(&args, caller_session_id).await,
             "session_spawn_result" => self.tool_session_spawn_result(&args),
             "session_sleep" => self.tool_session_sleep(&args, caller_session_id).await,
+            "session_remove" => self.tool_session_remove(&args, caller_session_id).await,
             "session_relay" => self.tool_session_relay(&args, caller_session_id),
             "team_list" => self.tool_list(),
             "team_send_task" => self.tool_send_task(&args, caller_session_id).await,
@@ -540,6 +541,28 @@ impl TeamMcp {
                 "Worker \"{title}\" is asleep. Its branch and conversation are kept; a message wakes it."
             )),
             Err(err) => tool_error(format!("Failed to put worker to sleep: {err}")),
+        }
+    }
+
+    async fn tool_session_remove(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        caller_session_id: Option<&str>,
+    ) -> Value {
+        let Some(caller) = caller_session_id else {
+            return tool_error("Could not identify calling session (missing X-Velox-Session header)");
+        };
+        let Some(worker) = args.get("session").and_then(Value::as_str) else {
+            return tool_error("Missing required string argument: session");
+        };
+        let discard = match args.get("discardUncommitted") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return tool_error("discardUncommitted must be a boolean"),
+        };
+        match self.api.remove_worker_session(caller, worker, discard).await {
+            Ok(done) => tool_text(done),
+            Err(err) => tool_error(format!("Failed to remove worker \"{worker}\": {err}")),
         }
     }
 
@@ -1552,6 +1575,24 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "session_remove",
+            "description": "Permanently delete a worker you spawned: its session, its worktree folder on disk, and its branch if another branch already has its commits (otherwise the branch is kept). Use it when the work is integrated and you do not need the worker again; use session_sleep to keep it. Refused while there are uncommitted files, unless discardUncommitted is true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session": {
+                        "type": "string",
+                        "description": "Title or ID of one of your workers, live or asleep."
+                    },
+                    "discardUncommitted": {
+                        "type": "boolean",
+                        "description": "Also delete uncommitted files, which cannot be recovered. Check them first. Defaults to false."
+                    }
+                },
+                "required": ["session"]
+            }
+        },
+        {
             "name": "session_relay",
             "description": "Hand your session over to a fresh one with empty context, which takes your title, role, leader, and workers. Use it when Velox asks for a context relay or the user requests it. End your turn after it succeeds.",
             "inputSchema": {
@@ -1981,7 +2022,7 @@ mod tests {
             .await
             .expect("tools/list");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
 
         let names: Vec<&str> = tools
             .iter()
@@ -2001,6 +2042,7 @@ mod tests {
                 "session_spawn",
                 "session_spawn_result",
                 "session_sleep",
+                "session_remove",
                 "session_relay"
             ]
         );
