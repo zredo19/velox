@@ -1,3 +1,4 @@
+pub mod agent_install;
 pub mod commands;
 pub mod domain;
 pub mod hud;
@@ -247,6 +248,11 @@ pub fn run() {
             commands::updater::restart_for_update,
             commands::updater::open_config_dir,
             commands::updater::open_releases_page,
+            // Agent installers & voice typing
+            commands::agent_install::list_agent_installers,
+            commands::agent_install::refresh_agent_presets,
+            commands::agent_install::install_agent,
+            commands::voice::open_voice_typing,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

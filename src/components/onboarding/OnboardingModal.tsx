@@ -11,6 +11,7 @@ import {
   prevOnboardingStep,
   savePreferredAgentId,
 } from "../../lib/onboardingState";
+import { useAgentInstall } from "../../lib/useAgentInstall";
 import type { ColorMode, ThemePreference } from "../../themes/types";
 import type { AgentPreset } from "../../types/ipc";
 import { VeloxLogo } from "../icons/AgentIcons";
@@ -60,6 +61,11 @@ export function OnboardingModal({
     if (!open) return;
     setStep(0);
     setOpenHubOnFinish(false);
+  }, [open]);
+
+  // Agents can appear while the guide is open (an installer finished): keep the step.
+  useEffect(() => {
+    if (!open) return;
     const saved = loadPreferredAgentId();
     setPreferredPresetId((prev) => {
       if (prev && presets.some((p) => p.id === prev && p.installed)) return prev;
@@ -97,12 +103,14 @@ export function OnboardingModal({
     }
   }, [onClose, onLaunchPreset, openHubOnFinish, preferredPreset, sessionCount]);
 
+  // The install confirmation opens on top of the guide and gets the keyboard meanwhile.
+  const covered = useAgentInstall().asking !== null;
   const isLastStep = step === ONBOARDING_STEPS.length - 1;
   const stepId = ONBOARDING_STEPS[step];
 
   // Subtle keyboard navigation: Alt+Left/Right steps back/forward; Enter on dialog root advances.
   useEffect(() => {
-    if (!open) return;
+    if (!open || covered) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.key === "ArrowRight") {
         e.preventDefault();
@@ -126,7 +134,7 @@ export function OnboardingModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, isLastStep, handleFinish]);
+  }, [open, covered, isLastStep, handleFinish]);
 
   const finishLabel =
     sessionCount === 0 && preferredPreset?.installed
@@ -137,6 +145,7 @@ export function OnboardingModal({
     <ModalShell
       open={open}
       onClose={handleSkip}
+      closeOnEscape={!covered}
       title={t(`onboarding.step.${stepId}`)}
       subtitle={t("onboarding.stepCounter", {
         current: step + 1,

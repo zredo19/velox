@@ -5,6 +5,7 @@ import { AGENT_INSTALL_URLS, sortOnboardingPresets } from "../../lib/onboardingS
 import type { AgentPreset } from "../../types/ipc";
 import { AgentIcon } from "../icons/AgentIcons";
 import { Badge } from "../ui";
+import { InstallAgentButton } from "./InstallAgentButton";
 
 export interface AgentsStepProps {
   presets: AgentPreset[];
@@ -119,15 +120,18 @@ export function AgentsStep({
               )}
 
               {!preset.installed && installUrl && (
-                <a
-                  href={installUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="shrink-0 h-7 px-2 rounded-[var(--velox-radius-sm)] border border-[var(--velox-border-strong)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-accent-text,var(--velox-accent-soft))] inline-flex items-center gap-1 transition-colors"
-                >
-                  <span>{t("onboarding.agents.howToInstall")}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                <div className="shrink-0 flex flex-col items-stretch gap-1.5 [&>*]:justify-center">
+                  <InstallAgentButton kind={preset.kind} />
+                  <a
+                    href={installUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-7 px-2 rounded-[var(--velox-radius-sm)] border border-[var(--velox-border-strong)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-accent-text,var(--velox-accent-soft))] inline-flex items-center gap-1 transition-colors"
+                  >
+                    <span>{t("onboarding.agents.howToInstall")}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
               )}
             </div>
           );

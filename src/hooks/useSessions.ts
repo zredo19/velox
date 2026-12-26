@@ -212,6 +212,15 @@ export function useSessions() {
     [refreshRecentDirs],
   );
 
+  /** Shows a tab that another command already created (an agent installer). */
+  const adoptSession = useCallback((session: SessionRecord) => {
+    setSessions((prev) =>
+      // Its first `session-updated` may have arrived already and is newer than this copy.
+      prev.some((s) => s.id === session.id) ? prev : [...prev, session],
+    );
+    setActiveSessionId(session.id);
+  }, []);
+
   // == Lane I ==
   const createWorktreeSession = useCallback(
     async (
@@ -440,5 +449,7 @@ export function useSessions() {
     reorderSessions,
     updateConfig,
     applyLoadedConfig,
+    adoptSession,
+    setPresets,
   };
 }

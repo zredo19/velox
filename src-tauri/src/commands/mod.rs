@@ -1,3 +1,4 @@
+pub mod agent_install;
 pub mod agents;
 pub mod graph;
 pub mod hud;
@@ -9,6 +10,7 @@ pub mod system;
 pub mod team;
 pub mod spotify;
 pub mod usage;
+pub mod voice;
 // == Lane L ==
 pub mod mobile;
 // == Lane I ==
