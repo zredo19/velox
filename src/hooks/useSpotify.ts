@@ -11,7 +11,18 @@ import {
   type SpotifyState,
 } from "../lib/spotify";
 import {
-  startWebPlayer,
+  accountUsable,
+  errorAfterState,
+  mergeWebPlayer,
+  parseSpotifyLink,
+  playRoutes,
+  problemOf,
+  searchUri,
+  type PlayRoute,
+} from "../lib/spotifyMode";
+import type { WebPlayerState } from "../lib/spotifyPlayer";
+import {
+  ensureWebPlayer,
   stopWebPlayer,
   unlockWebAudio,
   webNext,
@@ -22,17 +33,27 @@ import {
   webSeek,
   webSetVolume,
   webToggle,
-  type WebPlayerState,
 } from "../lib/spotifyWeb";
 import { getFlowState, registerExternalPlayer, stopFlowMusic, subscribeFlow } from "./useFlow";
 
-/** Last state from the backend (librespot device, login, volume, errors). */
+/** Last state from the backend (desktop app, login, volume). */
 let backend: SpotifyState = EMPTY_SPOTIFY_STATE;
-/** App mode: what the Web Playback SDK reports (null until it starts). */
+/** What the player inside Velox reports (null until something plays in it). */
 let web: WebPlayerState | null = null;
 let webStarting = false;
-/** The SDK failed to start: wait for a manual "Conectar" instead of retrying in a loop. */
-let webFailed = false;
+/** When the player inside Velox last failed: for a while the desktop app goes first. */
+let webFailedAt = 0;
+const WEB_RETRY_MS = 5 * 60_000;
+/** Error of the last action; goes away by itself when things work again. */
+let actionError: string | null = null;
+/** Backend error the user closed: hidden until it changes. */
+let dismissedError: string | null = null;
+
+/** Neutral hints about the desktop app (not errors). */
+export type SpotifyNotice = "opening" | "pressPlay" | "searchOpened";
+let notice: SpotifyNotice | null = null;
+let playSeq = 0;
+
 /** What the UI sees: the backend state, with playback from the SDK in app mode. */
 let state: SpotifyState = EMPTY_SPOTIFY_STATE;
 /** Spotify was the last thing played: Ctrl+Shift+F and the play button act on it. */
@@ -84,24 +105,12 @@ function emit() {
 }
 
 function recompute() {
-  if (!backend.webMode) {
-    state = backend;
-  } else {
-    const w = web;
-    const useSmtcFallback = !w?.track && backend.source === "smtc" && backend.track !== null;
-    state = {
-      ...backend,
-      connected: w?.ready ?? false,
-      connecting: !(w?.ready ?? false) && webStarting,
-      source: w?.track ? "web" : useSmtcFallback ? "smtc" : w?.ready ? "web" : "none",
-      sourceName: useSmtcFallback ? backend.sourceName : null,
-      track: w?.track ?? (useSmtcFallback ? backend.track : null),
-      playing: w?.track ? w.playing : useSmtcFallback ? backend.playing : false,
-      positionMs: w?.track ? w.positionMs : useSmtcFallback ? backend.positionMs : 0,
-      positionAt: w?.track ? w.positionAt : useSmtcFallback ? backend.positionAt : 0,
-      shuffle: w?.track ? w.shuffle : useSmtcFallback ? backend.shuffle : backend.shuffle,
-    };
-  }
+  const prev = state;
+  const next = backend.webMode ? mergeWebPlayer(backend, web, webStarting) : backend;
+  actionError = errorAfterState(actionError, prev, next);
+  if (notice && next.playing && errorAfterState(notice, prev, next) === null) notice = null;
+  if (backend.error !== dismissedError) dismissedError = null;
+  state = { ...next, error: actionError ?? (dismissedError ? null : backend.error) };
   syncAmbientMusicPlaying();
   syncAmbientPalette();
   emit();
@@ -109,41 +118,52 @@ function recompute() {
 
 function setBackend(next: SpotifyState) {
   backend = next;
-  if (backend.webMode) {
-    if (!webFailed) void startWeb();
-  } else if (web) {
+  // Logged out: the player inside Velox goes away.
+  if (!backend.webMode && web) {
     web = null;
-    webFailed = false;
     stopWebPlayer();
   }
   recompute();
 }
 
 function setError(e: unknown) {
-  backend = { ...backend, error: errorText(e) };
+  const text = errorText(e);
+  if (problemOf(text).code === "unknown") console.warn("[spotify]", text);
+  actionError = text;
   recompute();
 }
 
-/** App mode: start the SDK player (once). */
+function setNotice(next: SpotifyNotice | null) {
+  notice = next;
+  recompute();
+}
+
+/** A new action starts, or the last one worked. */
+function clearProblems() {
+  if (!actionError && !notice) return;
+  actionError = null;
+  notice = null;
+  recompute();
+}
+
+/** Player inside Velox: load it on first use and wait until it is ready. */
 async function startWeb(): Promise<void> {
-  if (webStarting || webPlayerReady()) return;
+  if (webPlayerReady()) return;
   webStarting = true;
   recompute();
   try {
-    await startWebPlayer(
-      {
-        onState: (s) => {
-          web = s;
-          recompute();
-        },
-        onError: (message) => setError(message),
-      },
+    await ensureWebPlayer(
       backend.volume,
+      (s) => {
+        web = s;
+        recompute();
+      },
+      setError,
     );
-    webFailed = false;
+    webFailedAt = 0;
   } catch (e) {
-    webFailed = true;
-    setError(e);
+    webFailedAt = Date.now();
+    throw e;
   } finally {
     webStarting = false;
     recompute();
@@ -173,6 +193,12 @@ export function useSpotify(): SpotifyState {
   return useSyncExternalStore(subscribe, getState, getState);
 }
 
+const getNotice = () => notice;
+
+export function useSpotifyNotice(): SpotifyNotice | null {
+  return useSyncExternalStore(subscribe, getNotice, getNotice);
+}
+
 /** Current position, advanced locally while playing (no position events from the backend). */
 export function spotifyPosition(s: SpotifyState, now = Date.now()): number {
   return interpolatedPositionMs(
@@ -193,44 +219,66 @@ function claimAudio() {
   if (state.webMode) unlockWebAudio();
 }
 
-export async function spotifyLogin(): Promise<void> {
+/** 1-click login (reuses the saved Spotify app when there is one). Also "Reconnect". */
+export async function spotifyQuickLogin(): Promise<void> {
+  clearProblems();
   try {
     await spotifyApi.login();
+    webFailedAt = 0;
   } catch (e) {
     setError(e);
   }
 }
 
-/**
- * 1-click Spotify login: reuses a saved custom app Client ID when present (zero 429s),
- * otherwise launches the built-in 1-click OAuth browser flow directly.
- */
-export async function spotifyQuickLogin(): Promise<void> {
-  try {
-    const savedId = await spotifyApi.appClientId().catch(() => null);
-    if (savedId && /^[0-9a-fA-F]{32}$/.test(savedId.trim())) {
-      await spotifyApi.appLogin(savedId.trim());
-    } else {
-      await spotifyApi.login();
-    }
-  } catch (e) {
-    setError(e);
-  }
+const OPEN_WAIT_MS = 20_000;
+
+/** Resolves true when the desktop app shows up in Windows, false after the wait. */
+function desktopAppears(): Promise<boolean> {
+  if (state.desktopDetected) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const done = (found: boolean) => {
+      window.clearTimeout(timer);
+      listeners.delete(check);
+      resolve(found);
+    };
+    const check = () => {
+      if (state.desktopDetected) done(true);
+    };
+    const timer = window.setTimeout(() => done(false), OPEN_WAIT_MS);
+    listeners.add(check);
+  });
 }
 
-/** Launch the local Spotify desktop application via `spotify:` URI. */
+/** Open the Spotify app; when it was closed, continue with the last song. */
 export async function spotifyOpenApp(): Promise<void> {
+  const wasClosed = !state.desktopDetected;
+  clearProblems();
+  const seq = ++playSeq;
   try {
     await spotifyApi.openApp();
+    if (!wasClosed) return;
+    setNotice("opening");
+    const found = await desktopAppears();
+    if (seq !== playSeq) return;
+    if (!found) return setNotice("pressPlay");
+    if (!state.playing && state.source === "smtc") {
+      claimAudio();
+      await spotifyApi.control("play", true);
+    }
+    setNotice(null);
   } catch (e) {
+    if (seq !== playSeq) return;
+    notice = null;
     setError(e);
   }
 }
 
 /** App mode: connect the user's own Spotify app (opens the browser). */
 export async function spotifyAppLogin(clientId: string): Promise<void> {
+  clearProblems();
   try {
     await spotifyApi.appLogin(clientId);
+    webFailedAt = 0;
   } catch (e) {
     setError(e);
   }
@@ -240,50 +288,73 @@ export function spotifyCancelLogin(): void {
   void spotifyApi.cancelLogin().catch(() => {});
 }
 
-/** Connect the player; `manual` retries an app-mode player that failed to start. */
-export async function spotifyConnect(manual = false): Promise<void> {
-  if (state.webMode) {
-    if (manual) webFailed = false;
-    if (!webFailed) await startWeb();
-    return;
-  }
-  if (state.connected || state.connecting || !state.loggedIn) return;
-  try {
-    await spotifyApi.connect();
-  } catch (e) {
-    setError(e);
-  }
-}
-
 export async function spotifyLogout(): Promise<void> {
   lastUsed = false;
+  clearProblems();
   await spotifyApi.logout().catch(setError);
 }
 
-/** App mode: make sure the SDK device exists before the backend points playback at it. */
-async function webReady(): Promise<boolean> {
-  if (webPlayerReady()) return true;
-  webFailed = false;
+async function playInVelox(contextUri: string | null, trackUri: string | null, shuffle: boolean) {
   await startWeb();
-  if (webPlayerReady()) return true;
-  // The device id reaches Spotify a moment after `ready`.
-  for (let i = 0; i < 20 && !webPlayerReady(); i++) {
-    await new Promise((r) => setTimeout(r, 250));
+  unlockWebAudio();
+  try {
+    await spotifyApi.play(contextUri, trackUri, shuffle);
+  } catch (e) {
+    if (problemOf(errorText(e)).code !== "player_lost") throw e;
+    // Spotify forgot this device: register it again, once.
+    stopWebPlayer();
+    await startWeb();
+    unlockWebAudio();
+    await spotifyApi.play(contextUri, trackUri, shuffle);
   }
-  return webPlayerReady();
 }
 
+/** Play in the best place available; when one fails, the next one takes over. */
 export async function spotifyPlay(
   contextUri: string | null,
   trackUri: string | null,
   shuffle = false,
 ): Promise<void> {
   claimAudio();
-  try {
-    if (state.webMode && !(await webReady())) {
-      throw new Error("El reproductor de Velox todavía está cargando; prueba en unos segundos");
+  clearProblems();
+  const seq = ++playSeq;
+  const run: Record<PlayRoute, () => Promise<SpotifyNotice | null>> = {
+    velox: () => playInVelox(contextUri, trackUri, shuffle).then(() => null),
+    librespot: () => spotifyApi.play(contextUri, trackUri, shuffle).then(() => null),
+    desktop: () =>
+      spotifyApi
+        .playDesktop(contextUri, trackUri, shuffle)
+        .then((r) => (r === "opened" ? "pressPlay" : null)),
+  };
+  let failure: unknown = "spotify:no_player";
+  for (const route of playRoutes(state, Date.now() - webFailedAt < WEB_RETRY_MS)) {
+    try {
+      const hint = await run[route]();
+      if (seq === playSeq) setNotice(hint);
+      return;
+    } catch (e) {
+      failure = e;
+      console.warn(`[spotify] ${route}`, errorText(e));
+      if (seq !== playSeq) return;
     }
-    await spotifyApi.play(contextUri, trackUri, shuffle);
+  }
+  setError(failure);
+}
+
+/** Without an account: play a pasted link, or show the results in the Spotify app. */
+export async function spotifyFind(text: string): Promise<void> {
+  const link = parseSpotifyLink(text);
+  if (link) {
+    const single = /^spotify:(track|episode):/.test(link);
+    return spotifyPlay(single ? null : link, single ? link : null);
+  }
+  const uri = searchUri(text);
+  if (!uri) return;
+  clearProblems();
+  const seq = ++playSeq;
+  try {
+    await spotifyApi.playDesktop(uri, null);
+    if (seq === playSeq) setNotice("searchOpened");
   } catch (e) {
     setError(e);
   }
@@ -296,13 +367,12 @@ export async function spotifyControl(action: SpotifyAction): Promise<void> {
   try {
     if (state.source === "smtc" && action !== "here") {
       await spotifyApi.control(action, true);
-      return;
-    }
-    if (state.webMode) {
+    } else if (state.webMode) {
       await webControl(action);
-      return;
+    } else {
+      await spotifyApi.control(action, false);
     }
-    await spotifyApi.control(action, false);
+    clearProblems();
   } catch (e) {
     setError(e);
   }
@@ -330,9 +400,9 @@ async function webControl(action: SpotifyAction): Promise<void> {
     default:
       break;
   }
-  if (!(await webReady())) {
-    throw new Error("El reproductor de Velox todavía está cargando; prueba en unos segundos");
-  }
+  if (!accountUsable(state)) throw "spotify:session_expired";
+  await startWeb();
+  unlockWebAudio();
   await spotifyApi.control(action === "toggle" && !local ? "here" : action, false);
 }
 
@@ -343,7 +413,7 @@ export function spotifySetVolume(volume: number): void {
   recompute();
   window.clearTimeout(volumeTimer);
   volumeTimer = window.setTimeout(() => {
-    if (state.webMode) void webSetVolume(volume).catch(setError);
+    if (state.source === "web") void webSetVolume(volume).catch(setError);
     else void spotifyApi.setVolume(volume).catch(setError);
   }, 120);
 }
@@ -360,7 +430,7 @@ export function spotifySeek(positionMs: number): void {
     });
     return;
   }
-  if (state.webMode) {
+  if (state.source === "web") {
     if (web) web = { ...web, positionMs, positionAt: Date.now() };
     recompute();
     void webSeek(positionMs).catch(setError);
@@ -372,10 +442,10 @@ export function spotifySeek(positionMs: number): void {
 }
 
 export function clearSpotifyError(): void {
-  if (state.error) {
-    backend = { ...backend, error: null };
-    recompute();
-  }
+  if (!state.error) return;
+  actionError = null;
+  dismissedError = backend.error;
+  recompute();
 }
 
 /** Decide whether shared play/pause controls (Ctrl+Shift+F / Flow play) should act on Spotify. */

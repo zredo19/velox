@@ -1,16 +1,24 @@
-//! Spotify inside Velox: Velox becomes a Spotify Connect device ("Velox") with librespot, so the
-//! audio plays from this process, and the Web API lists the user's playlists, liked songs and
-//! search results. Spotify Premium is required (Spotify only streams to Connect devices on it).
+//! Spotify inside Velox, from least to most setup:
 //!
-//! Nothing runs until the user opens Spotify or plays something: no session, no audio thread,
-//! no network. After [`IDLE_DISCONNECT`] without playing, the session is closed again.
+//! 1. Desktop mode (default, no login): the Spotify app of this PC, seen and controlled through
+//!    Windows (`smtc.rs`) and given music with `spotify:` links (`desktop.rs`).
+//! 2. App mode: a login with the user's own Spotify app adds playlists, search and sound from
+//!    Velox itself (`web.rs`). If Spotify refuses the saved login, `reconnect` is set and
+//!    everything keeps working in desktop mode.
+//! 3. librespot (legacy login, Premium): Velox as a Connect device. Many accounts get no audio
+//!    keys and its shared client id is throttled, so it is only the last resort. Nothing of it
+//!    runs until needed; after [`IDLE_DISCONNECT`] without playing, the session is closed.
 
 mod api;
+mod desktop;
 mod lyrics;
+mod problem;
 mod smtc;
 mod web;
 
 pub use api::{Page, PlaylistItem, SearchResults, TrackItem};
+pub use desktop::DesktopPlay;
+pub(crate) use desktop::open_uri;
 pub use lyrics::SpotifyLyrics;
 pub use web::app_client_id as saved_app_client_id;
 
@@ -57,6 +65,8 @@ const SCOPES: &[&str] = &[
 const IDLE_DISCONNECT: Duration = Duration::from_secs(20 * 60);
 /// Give up on a browser login nobody finished.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Let the app start before checking the saved login.
+const RESTORE_DELAY: Duration = Duration::from_secs(5);
 pub const STATE_EVENT: &str = "spotify-state";
 
 const LOGIN_DONE_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Velox</title></head>\
@@ -103,6 +113,10 @@ pub struct SpotifyState {
     pub source_name: Option<String>,
     /// True when Windows SMTC currently detects a Spotify media session.
     pub desktop_detected: bool,
+    /// The Spotify desktop app is installed on this PC.
+    pub desktop_installed: bool,
+    /// Spotify refused the saved login: desktop mode until the user logs in again.
+    pub reconnect: bool,
 }
 
 struct Connection {
@@ -159,12 +173,12 @@ fn should_route_to_smtc(
     match target_smtc {
         Some(true) => true,
         Some(false) => false,
-        None => !st.web_mode && st.source == "smtc",
+        None => (!st.web_mode || st.reconnect) && st.source == "smtc",
     }
 }
 
 /// Longest `Retry-After` Velox waits out by itself; longer ones are reported to the user.
-const MAX_AUTO_WAIT: Duration = Duration::from_secs(90);
+const MAX_AUTO_WAIT: Duration = Duration::from_secs(8);
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -182,7 +196,10 @@ fn open_cache() -> Result<Cache, String> {
     let dir = cache_dir();
     // Credentials and volume only: no audio file cache on disk.
     Cache::new(Some(&dir), Some(&dir), None, None)
-        .map_err(|e| format!("No se pudo abrir la caché de Spotify: {e}"))
+        .map_err(|e| {
+            tracing::warn!(error = %e, "could not open the Spotify cache");
+            problem::UNKNOWN.to_string()
+        })
 }
 
 /// Same device id every launch, so Spotify keeps one "Velox" device instead of a new one.
@@ -209,7 +226,7 @@ fn oauth_client() -> Result<librespot_oauth::OAuthClient, String> {
     .open_in_browser()
     .with_custom_message(LOGIN_DONE_HTML)
     .build()
-    .map_err(|e| format!("No se pudo preparar el login de Spotify: {e}"))
+    .map_err(|_| problem::LOGIN_FAILED.to_string())
 }
 
 /// Smallest cover at least `min` px wide (lists use tiny covers to keep memory low).
@@ -245,14 +262,14 @@ fn now_playing(item: &AudioItem) -> NowPlaying {
     }
 }
 
-fn friendly_connect_error(e: &librespot_core::Error) -> String {
-    let text = e.to_string();
-    if text.to_ascii_lowercase().contains("premium") {
-        "Spotify solo permite reproducir en otros dispositivos con Premium".to_string()
-    } else if text.to_ascii_lowercase().contains("credentials") {
-        "La sesión de Spotify caducó: vuelve a conectar tu cuenta".to_string()
+fn connect_error_code(text: &str) -> &'static str {
+    let text = text.to_ascii_lowercase();
+    if text.contains("premium") {
+        problem::PREMIUM
+    } else if text.contains("credentials") {
+        problem::SESSION_EXPIRED
     } else {
-        format!("No se pudo conectar con Spotify: {text}")
+        problem::OFFLINE
     }
 }
 
@@ -271,7 +288,8 @@ impl SpotifyService {
                     logged_in,
                     web_mode,
                     volume: 0.5,
-                    source: if web_mode { "web" } else { "none" }.to_string(),
+                    source: "none".to_string(),
+                    desktop_installed: desktop::installed(),
                     ..Default::default()
                 },
                 librespot_has_track: false,
@@ -306,6 +324,27 @@ impl SpotifyService {
         let _ = self.smtc.set(handle);
     }
 
+    /// Check the saved app login shortly after launch, in silence. A refused login only sets
+    /// `reconnect`; without a network nothing changes and the next use tries again.
+    pub fn restore_login(self: &Arc<Self>) {
+        if !self.state().web_mode {
+            return;
+        }
+        let svc = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(RESTORE_DELAY).await;
+            if svc.app_token(false).await.is_ok() {
+                svc.fetch_profile().await;
+            }
+        });
+    }
+
+    /// App login saved and not refused by Spotify.
+    fn account_usable(&self) -> bool {
+        let st = self.state();
+        st.web_mode && !st.reconnect
+    }
+
     fn on_smtc_update(&self, snap: Option<smtc::SmtcSnapshot>) {
         if let Ok(mut guard) = self.smtc_snapshot.lock() {
             *guard = snap.clone();
@@ -317,6 +356,10 @@ impl SpotifyService {
         self.update_inner(|inner| {
             let s = &mut inner.state;
             s.desktop_detected = snap.is_some();
+            // Installed while Velox was open.
+            s.desktop_installed |= snap
+                .as_ref()
+                .is_some_and(|snap| snap.source_label == "Spotify Desktop");
             if inner.librespot_has_track && s.connected && !s.web_mode {
                 return;
             }
@@ -332,9 +375,7 @@ impl SpotifyService {
                 }
                 None => {
                     if s.source == "smtc" {
-                        s.source = if s.web_mode {
-                            "web"
-                        } else if s.connected {
+                        s.source = if s.connected {
                             "librespot"
                         } else {
                             "none"
@@ -395,13 +436,6 @@ impl SpotifyService {
         self.reapply_cached_smtc();
     }
 
-    fn fail(&self, message: impl Into<String>) -> String {
-        let message = message.into();
-        let m = message.clone();
-        self.update(|s| s.error = Some(m));
-        message
-    }
-
     // ---------------------------------------------------------------- login / connection
 
     /// Run a browser OAuth login; `None` when the user cancelled it.
@@ -410,7 +444,7 @@ impl SpotifyService {
         client: librespot_oauth::OAuthClient,
     ) -> Result<Option<librespot_oauth::OAuthToken>, String> {
         if self.state().logging_in {
-            return Err("Termina el inicio de sesión que está abierto en el navegador".into());
+            return Err(problem::LOGIN_BUSY.into());
         }
         self.update(|s| {
             s.logging_in = true;
@@ -437,12 +471,19 @@ impl SpotifyService {
         match result {
             Ok(token) => Ok(Some(token)),
             Err(_) if was_cancelled => Ok(None),
-            Err(e) => Err(self.fail(format!("No se completó el login de Spotify: {e}"))),
+            Err(e) => {
+                tracing::warn!(error = %e, "Spotify login failed");
+                Err(problem::LOGIN_FAILED.into())
+            }
         }
     }
 
-    /// Open the browser for the Spotify login, then connect with the new credentials.
+    /// One-click login. With a saved client id it is always the app login: the legacy one must
+    /// never replace a working app configuration.
     pub async fn login(self: &Arc<Self>) -> Result<(), String> {
+        if let Some(client_id) = web::app_client_id() {
+            return self.app_login(client_id).await;
+        }
         let client = oauth_client()?;
         let Some(token) = self.browser_login(client).await? else {
             return Ok(()); // cancelled
@@ -452,16 +493,6 @@ impl SpotifyService {
             let _ = std::fs::write(refresh_token_path(), &token.refresh_token);
         }
         self.tokens.lock().await.oauth = Some((token.access_token.clone(), token.expires_at));
-
-        // Drop any old session or app-mode state: the new 1-click credentials replace it.
-        self.app_forget();
-        self.set_web_device(None);
-        {
-            let mut tokens = self.tokens.lock().await;
-            tokens.app = None;
-            tokens.app_user = None;
-        }
-        self.update(|s| s.web_mode = false);
         self.disconnect().await;
         self.connect(Some(Credentials::with_access_token(token.access_token)))
             .await
@@ -497,10 +528,10 @@ impl SpotifyService {
         if guard.is_some() {
             return Ok(());
         }
-        let cache = open_cache().map_err(|e| self.fail(e))?;
+        let cache = open_cache()?;
         let Some(credentials) = credentials.or_else(|| cache.credentials()) else {
             self.update(|s| s.logged_in = false);
-            return Err("Conecta tu cuenta de Spotify".to_string());
+            return Err(problem::SESSION_EXPIRED.to_string());
         };
         self.update(|s| {
             s.connecting = true;
@@ -537,7 +568,8 @@ impl SpotifyService {
             Ok(parts) => parts,
             Err(e) => {
                 self.update(|s| s.connecting = false);
-                return Err(self.fail(e));
+                tracing::warn!(error = %e, "could not start the Spotify player");
+                return Err(problem::PLAYER_FAILED.into());
             }
         };
         let events = player.get_player_event_channel();
@@ -553,9 +585,9 @@ impl SpotifyService {
             match Spirc::new(connect_config, session.clone(), credentials, player, mixer).await {
                 Ok(parts) => parts,
                 Err(e) => {
-                    let message = friendly_connect_error(&e);
+                    tracing::warn!(error = %e, "could not connect to Spotify");
                     self.update(|s| s.connecting = false);
-                    return Err(self.fail(message));
+                    return Err(connect_error_code(&e.to_string()).into());
                 }
             };
 
@@ -587,7 +619,7 @@ impl SpotifyService {
         Ok(())
     }
 
-    /// Name and plan of the account. Boxed with an explicit `Send` type: it calls back into
+    /// Name of the account. Boxed with an explicit `Send` type: it calls back into
     /// `api_get` (which may `connect`), and the compiler cannot prove `Send` through that cycle.
     fn fetch_profile(self: Arc<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let svc = self;
@@ -598,15 +630,9 @@ impl SpotifyService {
                     .and_then(|v| v.as_str())
                     .or_else(|| me.get("id").and_then(|v| v.as_str()))
                     .map(ToOwned::to_owned);
-                let premium = me.get("product").and_then(|v| v.as_str()) == Some("premium");
-                svc.update(|s| {
-                    s.user = name;
-                    if !premium {
-                        s.error = Some(
-                            "Tu cuenta no es Premium: Spotify no deja reproducir en Velox".into(),
-                        );
-                    }
-                });
+                // No warning about the plan here: `product` is missing for Personal tier apps, and
+                // the desktop app works without Premium. Playing in Velox reports it if needed.
+                svc.update(|s| s.user = name);
             }
         })
     }
@@ -669,6 +695,7 @@ impl SpotifyService {
             inner.state = SpotifyState {
                 volume: vol,
                 source: "none".to_string(),
+                desktop_installed: inner.state.desktop_installed,
                 ..Default::default()
             };
         });
@@ -764,7 +791,7 @@ impl SpotifyService {
                     });
                 }
                 PlayerEvent::Unavailable { .. } => {
-                    self.update(|s| s.error = Some("Esa canción no está disponible".into()));
+                    self.update(|s| s.error = Some(problem::TRACK_UNAVAILABLE.into()));
                 }
                 _ => {}
             }
@@ -774,7 +801,7 @@ impl SpotifyService {
     async fn spirc(self: &Arc<Self>) -> Result<(Arc<Spirc>, String), String> {
         self.ensure_connected().await?;
         let guard = self.conn.lock().await;
-        let conn = guard.as_ref().ok_or("Spotify no está conectado")?;
+        let conn = guard.as_ref().ok_or(problem::OFFLINE)?;
         Ok((Arc::clone(&conn.spirc), conn.session.username()))
     }
 
@@ -815,14 +842,14 @@ impl SpotifyService {
         let request = match (context_uri, track_uri) {
             (Some(context), _) => LoadRequest::from_context_uri(context, options),
             (None, Some(track)) => LoadRequest::from_tracks(vec![track], options),
-            (None, None) => return Err("Nada que reproducir".into()),
+            (None, None) => return Err(problem::NOT_FOUND.into()),
         };
         let send = || -> Result<(), librespot_core::Error> {
             spirc.activate()?;
             spirc.load(request)?;
             Ok(())
         };
-        send().map_err(|e| self.fail(format!("Spotify no aceptó la orden: {e}")))
+        send().map_err(|_| problem::PLAYBACK.to_string())
     }
 
     /// `toggle`, `play`, `pause`, `next`, `prev`, `shuffle_on`, `shuffle_off`, `here`.
@@ -836,7 +863,7 @@ impl SpotifyService {
             let smtc = self
                 .smtc
                 .get()
-                .ok_or_else(|| "Windows media sync is unavailable".to_string())?;
+                .ok_or(problem::DESKTOP_FAILED)?;
             return smtc.control(action).await;
         }
         if st.web_mode {
@@ -859,9 +886,9 @@ impl SpotifyService {
             "prev" => spirc.prev(),
             "shuffle_on" => spirc.shuffle(true),
             "shuffle_off" => spirc.shuffle(false),
-            other => return Err(format!("Acción desconocida: {other}")),
+            _ => return Err(problem::UNKNOWN.into()),
         };
-        result.map_err(|e| self.fail(format!("Spotify no aceptó la orden: {e}")))
+        result.map_err(|_| problem::PLAYBACK.to_string())
     }
 
     pub async fn set_volume(self: &Arc<Self>, volume: f32) -> Result<(), String> {
@@ -871,7 +898,7 @@ impl SpotifyService {
         let (spirc, _) = self.spirc().await?;
         let v = (volume.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
         self.update(|s| s.volume = volume.clamp(0.0, 1.0));
-        spirc.set_volume(v).map_err(|e| e.to_string())
+        spirc.set_volume(v).map_err(|_| problem::PLAYBACK.to_string())
     }
 
     pub async fn seek(
@@ -884,14 +911,16 @@ impl SpotifyService {
             let smtc = self
                 .smtc
                 .get()
-                .ok_or_else(|| "Windows media sync is unavailable".to_string())?;
+                .ok_or(problem::DESKTOP_FAILED)?;
             return smtc.seek(position_ms).await;
         }
         if st.web_mode {
             return self.web_seek(position_ms).await;
         }
         let (spirc, _) = self.spirc().await?;
-        spirc.set_position_ms(position_ms).map_err(|e| e.to_string())
+        spirc
+            .set_position_ms(position_ms)
+            .map_err(|_| problem::PLAYBACK.to_string())
     }
 
     // ---------------------------------------------------------------- Web API token
@@ -930,7 +959,7 @@ impl SpotifyService {
             let guard = self.conn.lock().await;
             guard.as_ref().map(|c| c.session.clone())
         }
-        .ok_or("Spotify no está conectado")?;
+        .ok_or(problem::OFFLINE)?;
         if let Ok(token) = session.login5().auth_token().await {
             return Ok(token.access_token);
         }
@@ -939,7 +968,7 @@ impl SpotifyService {
             .get_token(&SCOPES.join(","))
             .await
             .map(|t| t.access_token)
-            .map_err(|e| format!("Spotify no entregó un token: {e}"))
+            .map_err(|_| problem::SESSION_EXPIRED.to_string())
     }
 
     pub(crate) async fn api_get(self: &Arc<Self>, path: &str) -> Result<serde_json::Value, String> {
@@ -955,8 +984,7 @@ impl SpotifyService {
     ) -> Result<serde_json::Value, String> {
         let url = format!("https://api.spotify.com/v1{path}");
         let method = reqwest::Method::from_bytes(method.as_bytes())
-            .map_err(|_| format!("Método HTTP inválido: {method}"))?;
-        let mut last_error = String::new();
+            .map_err(|_| problem::UNKNOWN.to_string())?;
         let mut auth_retries = 0;
         let mut rate_retries = 0;
         loop {
@@ -968,7 +996,7 @@ impl SpotifyService {
                 .and_then(|until| until.checked_duration_since(Instant::now()));
             if let Some(wait) = blocked {
                 if wait > MAX_AUTO_WAIT {
-                    return Err(format!("Spotify pide esperar {} segundos", wait.as_secs() + 1));
+                    return Err(problem::rate_limited(wait.as_secs() + 1));
                 }
                 tokio::time::sleep(wait).await;
             }
@@ -984,26 +1012,31 @@ impl SpotifyService {
             let resp = req
                 .send()
                 .await
-                .map_err(|e| format!("Sin conexión con Spotify: {e}"))?;
+                .map_err(|_| problem::OFFLINE.to_string())?;
             let status = resp.status();
             if status.is_success() {
                 let bytes = resp
                     .bytes()
                     .await
-                    .map_err(|_| "Respuesta inesperada de Spotify".to_string())?;
+                    .map_err(|_| problem::UNKNOWN.to_string())?;
                 if bytes.iter().all(u8::is_ascii_whitespace) {
                     return Ok(serde_json::Value::Null);
                 }
                 return serde_json::from_slice(&bytes)
-                    .map_err(|_| "Respuesta inesperada de Spotify".to_string());
+                    .map_err(|_| problem::UNKNOWN.to_string());
             }
             match status.as_u16() {
                 401 if auth_retries == 0 => {
                     self.tokens.lock().await.oauth = None;
-                    last_error = "Spotify rechazó la sesión: vuelve a conectar tu cuenta".into();
                     auth_retries += 1;
                 }
-                401 => return Err(last_error),
+                401 => {
+                    // A token renewed a moment ago is refused too: the login is no longer good.
+                    if self.state().web_mode {
+                        self.update(|s| s.reconnect = true);
+                    }
+                    return Err(problem::SESSION_EXPIRED.into());
+                }
                 429 => {
                     let secs = resp
                         .headers()
@@ -1023,23 +1056,28 @@ impl SpotifyService {
                     }
                     rate_retries += 1;
                     if wait > MAX_AUTO_WAIT || rate_retries > 3 {
-                        return Err(format!("Spotify pide esperar {secs} segundos"));
+                        return Err(problem::rate_limited(secs));
                     }
                     // Loop: the check at the top sleeps until the window passes.
                 }
                 403 if self.state().web_mode => {
                     let detail = resp.text().await.unwrap_or_default();
                     return Err(if detail.to_ascii_lowercase().contains("premium") {
-                        "Spotify Premium es necesario para escuchar en Velox".to_string()
+                        problem::PREMIUM.to_string()
+                    } else if path.starts_with("/playlists/") {
+                        problem::PRIVATE_LIST.to_string()
                     } else {
-                        "Spotify no le dio permiso a tu app: revisa que tu cuenta esté en «User Management» de la app".to_string()
+                        problem::APP_ACCESS.to_string()
                     });
                 }
                 404 if path.starts_with("/me/player") => {
-                    return Err("Spotify no encuentra el reproductor de Velox; espera unos segundos y vuelve a intentar".to_string());
+                    return Err(problem::PLAYER_LOST.to_string());
                 }
-                404 => return Err(api::NOT_FOUND.to_string()),
-                code => return Err(format!("Spotify respondió HTTP {code}")),
+                404 => return Err(problem::NOT_FOUND.to_string()),
+                code => {
+                    tracing::warn!(code, "unexpected answer from the Spotify Web API");
+                    return Err(if code >= 500 { problem::OFFLINE } else { problem::UNKNOWN }.into());
+                }
             }
         }
     }
@@ -1151,5 +1189,28 @@ mod tests {
         // Explicit SMTC target (when frontend shows SMTC fallback) routes to SMTC
         assert!(should_route_to_smtc(&web_with_smtc_bg, Some("toggle"), Some(true)));
         assert!(should_route_to_smtc(&web_with_smtc_bg, None, Some(true)));
+    }
+    #[test]
+    fn desktop_mode_keeps_working_with_a_refused_login() {
+        let svc = SpotifyService::new();
+        svc.update(|s| {
+            s.logged_in = true;
+            s.web_mode = true;
+            s.reconnect = false;
+        });
+        assert!(svc.account_usable());
+        svc.note_refresh_failure(problem::RefreshFailure::Temporary);
+        assert!(svc.account_usable(), "a network failure keeps the login");
+
+        svc.note_refresh_failure(problem::RefreshFailure::Expired);
+        assert!(!svc.account_usable());
+        let st = svc.state();
+        assert!(st.reconnect && st.logged_in && st.web_mode);
+        assert_eq!(st.error, None, "no error on screen, only the reconnect action");
+
+        svc.on_smtc_update(Some(test_smtc_snap("Song", true)));
+        let st = svc.state();
+        assert_eq!(st.source, "smtc");
+        assert!(should_route_to_smtc(&st, Some("toggle"), None));
     }
 }

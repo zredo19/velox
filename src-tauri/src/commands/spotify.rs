@@ -1,5 +1,5 @@
 use crate::domain::error::{VeloxError, VeloxResult};
-use crate::spotify::{Page, PlaylistItem, SearchResults, SpotifyLyrics, SpotifyState, TrackItem};
+use crate::spotify::{DesktopPlay, Page, PlaylistItem, SearchResults, SpotifyLyrics, SpotifyState, TrackItem};
 use crate::AppState;
 use tauri::State;
 
@@ -44,6 +44,21 @@ pub async fn spotify_play(
     state
         .spotify
         .play(context_uri, track_uri, shuffle.unwrap_or(false))
+        .await
+        .map_err(err)
+}
+
+/// Play on the Spotify desktop app of this PC (works without an account).
+#[tauri::command]
+pub async fn spotify_play_desktop(
+    state: State<'_, AppState>,
+    context_uri: Option<String>,
+    track_uri: Option<String>,
+    shuffle: Option<bool>,
+) -> VeloxResult<DesktopPlay> {
+    state
+        .spotify
+        .play_desktop(context_uri, track_uri, shuffle.unwrap_or(false))
         .await
         .map_err(err)
 }
@@ -149,14 +164,7 @@ pub fn spotify_open_dashboard() -> VeloxResult<()> {
 /// Launch the local Spotify desktop application via its URI scheme.
 #[tauri::command]
 pub fn spotify_open_app() -> VeloxResult<()> {
-    const URI: &str = "spotify:";
-    #[cfg(windows)]
-    let result = std::process::Command::new("explorer.exe").arg(URI).spawn();
-    #[cfg(not(windows))]
-    let result = std::process::Command::new("xdg-open").arg(URI).spawn();
-    result
-        .map(|_| ())
-        .map_err(|e| VeloxError::InvalidInput(format!("Could not launch Spotify: {e}")))
+    crate::spotify::open_uri("spotify:").map_err(err)
 }
 
 /// Fetch synchronized or plain lyrics from LRCLIB (cached in memory).

@@ -1,6 +1,7 @@
 /**
- * Spotify IPC: Velox is a Spotify Connect device (librespot in the backend, or the Web Playback
- * SDK in app mode: see spotifyWeb.ts). The backend does every Web API call.
+ * Spotify IPC. By default Velox shows and controls the Spotify desktop app of this PC; with an
+ * account it can also play by itself (Web Playback SDK, see spotifyWeb.ts). The backend does
+ * every Web API call and reports errors as `spotify:<code>` (see spotifyMode.ts).
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -39,7 +40,14 @@ export interface SpotifyState {
   sourceName: string | null;
   /** True when Windows SMTC currently detects a Spotify session. */
   desktopDetected: boolean;
+  /** The Spotify desktop app is installed on this PC. */
+  desktopInstalled: boolean;
+  /** Spotify refused the saved login: everything works in desktop mode until a new login. */
+  reconnect: boolean;
 }
+
+/** What happened after asking the desktop app to play: it sounds, or it only opened the page. */
+export type DesktopPlayResult = "playing" | "opened";
 
 export interface SpotifyTrack {
   uri: string;
@@ -107,12 +115,14 @@ export const EMPTY_SPOTIFY_STATE: SpotifyState = {
   source: "none",
   sourceName: null,
   desktopDetected: false,
+  desktopInstalled: false,
+  reconnect: false,
 };
 
 export const spotifyAvailable = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!spotifyAvailable) return Promise.reject(new Error("Spotify solo funciona en la app"));
+  if (!spotifyAvailable) return Promise.reject(new Error("spotify:unknown"));
   return invoke<T>(cmd, args);
 }
 
@@ -120,10 +130,11 @@ export const spotifyApi = {
   state: () => call<SpotifyState>("spotify_state"),
   login: () => call<void>("spotify_login"),
   cancelLogin: () => call<void>("spotify_cancel_login"),
-  connect: () => call<void>("spotify_connect"),
   logout: () => call<void>("spotify_logout"),
   play: (contextUri: string | null, trackUri: string | null, shuffle = false) =>
     call<void>("spotify_play", { contextUri, trackUri, shuffle }),
+  playDesktop: (contextUri: string | null, trackUri: string | null, shuffle = false) =>
+    call<DesktopPlayResult>("spotify_play_desktop", { contextUri, trackUri, shuffle }),
   control: (action: SpotifyAction, targetSmtc?: boolean) =>
     call<void>("spotify_control", targetSmtc === undefined ? { action } : { action, targetSmtc }),
   setVolume: (volume: number) => call<void>("spotify_set_volume", { volume }),
@@ -162,7 +173,7 @@ export const spotifyApi = {
 export function errorText(e: unknown): string {
   if (typeof e === "string") return e.replace(/^Invalid input: /, "");
   if (e instanceof Error) return e.message;
-  return "Error de Spotify";
+  return "spotify:unknown";
 }
 
 /** "3:07" */

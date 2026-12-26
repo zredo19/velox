@@ -6,6 +6,7 @@
 //! which registers Velox as the Connect device "Velox". The backend keeps the tokens; the
 //! WebView only receives short-lived access tokens for the SDK.
 
+use super::problem::{self, RefreshFailure};
 use super::{cache_dir, SpotifyService, LOGIN_DONE_HTML, REDIRECT_URI};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -25,7 +26,17 @@ const APP_SCOPES: &[&str] = &[
     "user-read-currently-playing",
 ];
 
-const NO_DEVICE: &str = "El reproductor de Velox todavía está cargando; prueba en unos segundos";
+/// A device that just registered can answer 404 for a moment.
+const DEVICE_RETRIES: u32 = 3;
+const DEVICE_RETRY_WAIT: Duration = Duration::from_millis(700);
+
+/// What to play: a context (playlist, album, "liked") from a track, or a single track.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PlayRequest {
+    pub context_uri: Option<String>,
+    pub track_uri: Option<String>,
+    pub shuffle: bool,
+}
 
 fn client_id_path() -> PathBuf {
     cache_dir().join("app_client_id")
@@ -62,7 +73,24 @@ fn app_oauth_client(client_id: &str) -> Result<librespot_oauth::OAuthClient, Str
         .open_in_browser()
         .with_custom_message(LOGIN_DONE_HTML)
         .build()
-        .map_err(|e| format!("No se pudo preparar el login de Spotify: {e}"))
+        .map_err(|_| problem::LOGIN_FAILED.to_string())
+}
+
+/// Replace the saved token in one step: a half-written file would log the user out.
+fn save_refresh_token(token: &str) -> std::io::Result<()> {
+    let path = app_refresh_path();
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, token)?;
+    std::fs::rename(&tmp, &path)
+}
+
+async fn refresh(client_id: &str, token: &str) -> Result<librespot_oauth::OAuthToken, RefreshFailure> {
+    let client = app_oauth_client(client_id).map_err(|_| RefreshFailure::AppRejected)?;
+    client.refresh_token_async(token).await.map_err(|e| {
+        let failure = RefreshFailure::from_text(&e.to_string());
+        tracing::info!(?failure, "Spotify did not renew the saved login");
+        failure
+    })
 }
 
 /// Volume from the state (0..1) as the Web API's 0..100.
@@ -75,21 +103,22 @@ impl SpotifyService {
     pub async fn app_login(self: &Arc<Self>, client_id: String) -> Result<(), String> {
         let client_id = client_id.trim().to_ascii_lowercase();
         if !is_client_id(&client_id) {
-            return Err(self.fail(
-                "Ese Client ID no es válido: son 32 letras y números (Spotify Developer → tu app → Settings)",
-            ));
+            return Err(problem::BAD_CLIENT_ID.into());
         }
-        let client = app_oauth_client(&client_id).map_err(|e| self.fail(e))?;
+        let client = app_oauth_client(&client_id)?;
         let Some(token) = self.browser_login(client).await? else {
             return Ok(()); // cancelled
         };
         if token.refresh_token.is_empty() {
-            return Err(self.fail("Spotify no entregó una sesión duradera; vuelve a intentarlo"));
+            return Err(problem::LOGIN_FAILED.into());
         }
         let _ = std::fs::create_dir_all(cache_dir());
         std::fs::write(client_id_path(), &client_id)
-            .and_then(|_| std::fs::write(app_refresh_path(), &token.refresh_token))
-            .map_err(|e| self.fail(format!("No se pudo guardar la sesión de Spotify: {e}")))?;
+            .and_then(|_| save_refresh_token(&token.refresh_token))
+            .map_err(|e| {
+                tracing::warn!(error = %e, "could not save the Spotify login");
+                problem::LOGIN_FAILED.to_string()
+            })?;
         {
             let mut tokens = self.tokens.lock().await;
             tokens.app = Some((token.access_token, token.expires_at));
@@ -100,26 +129,18 @@ impl SpotifyService {
         self.update(|s| {
             s.logged_in = true;
             s.web_mode = true;
-            if s.source == "none" {
-                s.source = "web".to_string();
-            }
+            s.reconnect = false;
             s.error = None;
         });
-        if let Ok(me) = self.api_get("/me").await {
-            let name = me
-                .get("display_name")
-                .and_then(Value::as_str)
-                .or_else(|| me.get("id").and_then(Value::as_str))
-                .map(ToOwned::to_owned);
-            self.update(|s| s.user = name);
-        }
+        self.reapply_cached_smtc();
+        tauri::async_runtime::spawn(Arc::clone(self).fetch_profile());
         Ok(())
     }
 
     /// Access token for the Web Playback SDK (only in app mode).
     pub async fn web_token(self: &Arc<Self>) -> Result<String, String> {
         if !self.state().web_mode {
-            return Err("Configura tu app de Spotify".into());
+            return Err(problem::SESSION_EXPIRED.into());
         }
         self.app_token(false).await
     }
@@ -139,18 +160,42 @@ impl SpotifyService {
                 }
             }
         }
-        let client_id = app_client_id().ok_or("Configura tu app de Spotify")?;
-        let refresh = read_trimmed(app_refresh_path())
-            .ok_or("La sesión de tu app de Spotify se cerró: vuelve a conectarla")?;
-        let client = app_oauth_client(&client_id)?;
-        let new = client.refresh_token_async(&refresh).await.map_err(|e| {
-            format!("Spotify no renovó la sesión de tu app ({e}): vuelve a conectarla")
+        let (Some(client_id), Some(saved)) = (app_client_id(), read_trimmed(app_refresh_path()))
+        else {
+            self.note_refresh_failure(RefreshFailure::Expired);
+            return Err(problem::SESSION_EXPIRED.into());
+        };
+        let mut used = saved;
+        let mut result = refresh(&client_id, &used).await;
+        if matches!(result, Err(RefreshFailure::Expired)) {
+            // Another Velox window may have renewed it: the old token stops working then.
+            if let Some(newer) = read_trimmed(app_refresh_path()).filter(|t| *t != used) {
+                used = newer;
+                result = refresh(&client_id, &used).await;
+            }
+        }
+        let new = result.map_err(|failure| {
+            self.note_refresh_failure(failure);
+            failure.code().to_string()
         })?;
-        if !new.refresh_token.is_empty() && new.refresh_token != refresh {
-            let _ = std::fs::write(app_refresh_path(), &new.refresh_token);
+        if !new.refresh_token.is_empty() && new.refresh_token != used {
+            if let Err(e) = save_refresh_token(&new.refresh_token) {
+                tracing::warn!(error = %e, "could not save the renewed Spotify login");
+            }
         }
         tokens.app = Some((new.access_token.clone(), new.expires_at));
+        if self.state().reconnect {
+            self.update(|s| s.reconnect = false);
+        }
         Ok(new.access_token)
+    }
+
+    /// A refused login switches to desktop mode; the saved files stay as they are.
+    pub(super) fn note_refresh_failure(&self, failure: RefreshFailure) {
+        let st = self.state();
+        if failure.needs_login() && st.web_mode && !st.reconnect {
+            self.update(|s| s.reconnect = true);
+        }
     }
 
     /// Spotify user id of the app login (for the "liked songs" context).
@@ -162,7 +207,7 @@ impl SpotifyService {
         let id = me
             .get("id")
             .and_then(Value::as_str)
-            .ok_or("Spotify no devolvió tu usuario")?
+            .ok_or(problem::UNKNOWN)?
             .to_string();
         self.tokens.lock().await.app_user = Some(id.clone());
         Ok(id)
@@ -179,7 +224,7 @@ impl SpotifyService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-            .ok_or_else(|| NO_DEVICE.to_string())
+            .ok_or_else(|| problem::PLAYER_LOST.to_string())
     }
 
     /// Play a context or a track on the Velox web device.
@@ -190,6 +235,41 @@ impl SpotifyService {
         shuffle: bool,
     ) -> Result<(), String> {
         let device = self.web_device()?;
+        let request = PlayRequest {
+            context_uri,
+            track_uri,
+            shuffle,
+        };
+        self.play_on_device(&device, request).await?;
+        self.update(|s| s.shuffle = shuffle);
+        Ok(())
+    }
+
+    async fn put_play(self: &Arc<Self>, device: &str, body: Value) -> Result<(), String> {
+        let path = format!("/me/player/play?device_id={device}");
+        let mut tries = 0;
+        loop {
+            match self.api_send("PUT", &path, Some(body.clone())).await {
+                Err(e) if e == problem::PLAYER_LOST && tries < DEVICE_RETRIES => {
+                    tries += 1;
+                    tokio::time::sleep(DEVICE_RETRY_WAIT).await;
+                }
+                other => return other.map(|_| ()),
+            }
+        }
+    }
+
+    /// Play on any Connect device of the account (the player in Velox or the desktop app).
+    pub(super) async fn play_on_device(
+        self: &Arc<Self>,
+        device: &str,
+        request: PlayRequest,
+    ) -> Result<(), String> {
+        let PlayRequest {
+            context_uri,
+            track_uri,
+            shuffle,
+        } = request;
         let liked = context_uri.as_deref() == Some("liked");
         let context_uri = match context_uri {
             Some(c) if c == "liked" => {
@@ -204,17 +284,15 @@ impl SpotifyService {
                 None => json!({ "context_uri": context }),
             },
             (None, Some(track)) => json!({ "uris": [track] }),
-            (None, None) => return Err("Nada que reproducir".into()),
+            (None, None) => return Err(problem::NOT_FOUND.into()),
         };
-        let path = format!("/me/player/play?device_id={device}");
         // Shuffle first so the context starts on a random track.
-        let _ = self
-            .api_send("PUT", &format!("/me/player/shuffle?state={shuffle}&device_id={device}"), None)
-            .await;
-        match self.api_send("PUT", &path, Some(body)).await {
-            Ok(_) => {}
+        let shuffle_path = format!("/me/player/shuffle?state={shuffle}&device_id={device}");
+        let _ = self.api_send("PUT", &shuffle_path, None).await;
+        match self.put_play(device, body).await {
+            Ok(()) => {}
             // Older accounts reject the collection context: play the liked songs as a list.
-            Err(_) if liked => {
+            Err(e) if liked && e != problem::PLAYER_LOST => {
                 let json = self.api_get("/me/tracks?limit=50").await?;
                 let uris: Vec<Value> = json
                     .get("items")
@@ -224,7 +302,7 @@ impl SpotifyService {
                     .filter_map(|i| i.pointer("/track/uri").cloned())
                     .collect();
                 if uris.is_empty() {
-                    return Err(self.fail("No tienes canciones en Me gusta"));
+                    return Err(problem::EMPTY_LIKED.into());
                 }
                 let body = match &offset_track {
                     Some(track) if uris.iter().any(|u| u.as_str() == Some(track)) => {
@@ -232,16 +310,13 @@ impl SpotifyService {
                     }
                     _ => json!({ "uris": uris }),
                 };
-                self.api_send("PUT", &path, Some(body)).await.map_err(|e| self.fail(e))?;
+                self.put_play(device, body).await?;
             }
-            Err(e) => return Err(self.fail(e)),
+            Err(e) => return Err(e),
         }
         if shuffle {
-            let _ = self
-                .api_send("PUT", &format!("/me/player/shuffle?state=true&device_id={device}"), None)
-                .await;
+            let _ = self.api_send("PUT", &shuffle_path, None).await;
         }
-        self.update(|s| s.shuffle = shuffle);
         Ok(())
     }
 
@@ -273,9 +348,9 @@ impl SpotifyService {
                 }
                 r
             }
-            other => return Err(format!("Acción desconocida: {other}")),
+            _ => return Err(problem::UNKNOWN.into()),
         };
-        result.map(|_| ()).map_err(|e| self.fail(e))
+        result.map(|_| ())
     }
 
     pub(super) async fn web_set_volume(self: &Arc<Self>, volume: f32) -> Result<(), String> {
