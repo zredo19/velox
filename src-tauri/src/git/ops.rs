@@ -626,7 +626,7 @@ fn count_unmerged_commits(repo_root: &Path, branch: &str) -> VeloxResult<Option<
     // so exclude it by its listed name.
     let refs = run_git(
         repo_root,
-        ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"],
+        ["for-each-ref", "--format=%(refname) %(symref)", "refs/heads", "refs/remotes"],
         true,
         DEFAULT_GIT_TIMEOUT,
     )?;
@@ -637,13 +637,16 @@ fn count_unmerged_commits(repo_root: &Path, branch: &str) -> VeloxResult<Option<
     let own_copy = format!("/{own}");
     let mut exclude_local = Vec::new();
     let mut exclude_remote = Vec::new();
-    for name in refs.stdout_lossy().lines().map(str::trim) {
+    for line in refs.stdout_lossy().lines() {
+        // An alias such as `origin/HEAD` is no other branch: its target is listed on its own.
+        let (name, target) = line.trim_end().split_once(' ').unwrap_or((line.trim_end(), ""));
+        let is_alias = !target.is_empty();
         if let Some(local) = name.strip_prefix("refs/heads/") {
-            if local.to_lowercase() == own {
+            if is_alias || local.to_lowercase() == own {
                 exclude_local.push(format!("--exclude={local}"));
             }
         } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
-            if remote.to_lowercase().ends_with(&own_copy) {
+            if is_alias || remote.to_lowercase().ends_with(&own_copy) {
                 exclude_remote.push(format!("--exclude={remote}"));
             }
         }
@@ -1204,6 +1207,11 @@ mod tests {
         let wt = create_worktree(&repo.0, root, "velox/pushed", "main", None).unwrap();
         git_ok(Path::new(&wt.path), &["commit", "-q", "--allow-empty", "-m", "pushed"]);
         git_ok(&repo.0, &["update-ref", "refs/remotes/github/velox/pushed", "velox/pushed"]);
+        // The first branch pushed to a new GitHub repository is also its default branch.
+        git_ok(
+            &repo.0,
+            &["symbolic-ref", "refs/remotes/github/HEAD", "refs/remotes/github/velox/pushed"],
+        );
         // Like `git push -u`, which makes `git branch -d` take the branch for merged.
         git_ok(&repo.0, &["config", "remote.github.url", "."]);
         git_ok(&repo.0, &["config", "remote.github.fetch", "+refs/heads/*:refs/remotes/github/*"]);
