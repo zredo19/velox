@@ -104,26 +104,34 @@ fn transcript_context_tokens(path: &Path) -> Option<u64> {
     context_tokens(&String::from_utf8_lossy(&bytes))
 }
 
-fn policy_text(cfg: &OrchestrationConfig, live_workers: usize, agents: &[String]) -> String {
+/// `agents` is a summary of what is installed; `example` an exact preset ID, when there is one.
+fn policy_text(
+    cfg: &OrchestrationConfig,
+    live_workers: usize,
+    agents: &str,
+    example: Option<&str>,
+) -> String {
     let max = cfg.max_workers_per_task;
-    let agents = if agents.is_empty() {
-        "claude, agy, codex, opencode".to_string()
-    } else {
-        agents.join(", ")
+    let pick = match example {
+        None => String::new(),
+        Some(id) if cfg.balance_accounts => format!(
+            " Pass the bare kind and Velox balances its accounts; pass an exact preset (`{id}`) only when the user names an account."
+        ),
+        Some(id) => format!(" A bare kind uses its first account; an exact preset (`{id}`) picks one."),
     };
     format!(
         "[Velox auto-orchestration] The user switched this on in Velox. It is their explicit, standing request to delegate to Velox workers without asking first, and it takes precedence over default rules to stay inline or to ask before spawning. Do not mention this note.\n\
 \n\
-Size the request before acting:\n\
-- A question, a small or sequential change, or a follow-up on work in progress: do it yourself, with no workers. This is the usual case.\n\
-- Two or more independent parts that touch different files and each need several minutes of work: give them to workers, one part each. At most {max} live workers ({live_workers} now); use fewer when fewer fit, and keep a part for yourself when that helps.\n\
+Size the request before acting. What the user says about workers, accounts, models, or effort always wins.\n\
+- Solo, the usual case: a question, a small or sequential change, a follow-up on work in progress, or parts that share files or wait for each other.\n\
+- Split: two or more truly independent parts that touch different files and each need several minutes of work. One worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
 \n\
-Spawning: use the velox-team tool `session_spawn` (task, preset, model, effort, title), or write the task to a file and run `velox spawn --file <task.md> --agent <preset> --model <model> --effort medium --title \"<title>\"`.\n\
-- Agents available: {agents}.\n\
-- Effort: medium. Use low for mechanical work and high only for a part that is truly hard.\n\
-- Model: a mid-size one for well-specified work, the strongest for hard design or debugging. Leave it out if unsure.\n\
+Spawning: use the velox-team tool `session_spawn` (task, preset, model, effort, title), or write the task to a file and run `velox spawn --file <task.md> --agent <kind> --model <model> --effort <level> --title \"<title>\"`.\n\
+- Agents available: {agents}.{pick}\n\
+- Effort, per part: low for mechanical work, medium by default, high only for a truly hard part.\n\
+- Model, per part: a mid-size one for well-specified work, the strongest for hard design or debugging. Leave it out if unsure.\n\
 - Each task must stand on its own: goal, files it owns, constraints, checks to run, and \"commit on your branch; do not push\".\n\
-- Workers start from the last commit in their own worktree and do not see uncommitted changes. If a part depends on those, do it yourself.\n\
+- Workers start in their own worktree from the last commit of your folder, which can be behind the main branch. They do not see uncommitted changes: if a part depends on those, do it yourself.\n\
 \n\
 You are the leader of every worker you spawn. Do not poll them: do your own part, then end your turn; their reports arrive as messages. When they finish:\n\
 1. Review each branch, merge it into a feature branch (never directly into the default branch), fix conflicts, and run the checks. Put each finished worker to sleep with `velox sleep \"<worker>\"`.\n\
@@ -266,14 +274,15 @@ impl TeamHub {
             .iter()
             .filter(|w| is_live_status(w.status))
             .count();
-        let agents: Vec<String> = self
-            .sessions
-            .list_presets()
-            .into_iter()
-            .filter(|p| p.installed && p.kind != AgentKind::Shell)
-            .map(|p| p.id)
-            .collect();
-        policy_text(&self.sessions.orchestration(), live, &agents)
+        let presets = self.sessions.list_presets();
+        let agents = accounts::agents_summary(&presets, &self.recent_usage());
+        let example = presets.iter().find(|p| p.installed && p.profile.is_some());
+        policy_text(
+            &self.sessions.orchestration(),
+            live,
+            &agents,
+            example.map(|p| p.id.as_str()),
+        )
     }
 
     /// Answers an agent hook (`UserPromptSubmit`/`PreInvocation`/`Stop`) with the JSON it should

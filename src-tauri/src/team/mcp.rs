@@ -494,7 +494,7 @@ impl TeamMcp {
 
         match self.api.spawn_session(req).await {
             Ok(res) => {
-                let text = if res.status == "pending" {
+                let mut text = if res.status == "pending" {
                     format!(
                         "Spawn request queued (requestId={}, status=pending, branch={}). Waiting for the user to approve in Velox; poll session_spawn_result with this requestId.",
                         res.request_id, res.branch
@@ -510,6 +510,9 @@ impl TeamMcp {
                         res.worktree_path.as_deref().unwrap_or("")
                     )
                 };
+                if let Some(account) = &res.account {
+                    text = format!("{text} {}", account.summary());
+                }
                 let structured = serde_json::to_value(&res).unwrap_or(Value::Null);
                 json!({
                     "content": [{ "type": "text", "text": text }],
@@ -1489,7 +1492,7 @@ fn tool_definitions() -> Value {
                     },
                     "preset": {
                         "type": "string",
-                        "description": "Optional agent preset ID or kind (claude, agy, codex, opencode, shell). Defaults to the calling session's agent."
+                        "description": "Optional agent kind (claude, agy, codex, opencode, shell) or exact preset ID (e.g. claude-<profile>, or claude-default for the account without a profile). A bare kind means any account of that agent: Velox picks the one with the fewest live workers, then the least usage. Pass an exact preset only when the user names an account. Defaults to the calling session's agent kind."
                     },
                     "branch": {
                         "type": "string",
@@ -1876,6 +1879,7 @@ mod tests {
                 requester_leader_title: None,
                 preset_id: req.preset.clone().unwrap_or_else(|| "claude".to_string()),
                 preset_label: "Claude Code".to_string(),
+                account: None,
                 repo_root: r"C:\tmp\repo".to_string(),
                 launch_options: None,
                 branch: branch.clone(),
@@ -1901,6 +1905,8 @@ mod tests {
                     title,
                     branch,
                     worktree_path: None,
+                    preset_id: "claude".to_string(),
+                    account: None,
                 })
             })
         }

@@ -1,7 +1,7 @@
 /**
  * Pure grouping and preview helpers for agent worker spawn approval cards (`SpawnInbox`).
  */
-import type { SpawnRequestTicket } from "../types/ipc.ts";
+import type { AccountReason, SpawnRequestTicket } from "../types/ipc.ts";
 
 export interface SpawnRequestGroup {
   leaderSessionId: string;
@@ -38,6 +38,15 @@ export function groupPendingSpawnRequests(
   }
 
   return ordered;
+}
+
+/** "Claude (trabajo)" when the account is known, else just the agent. */
+export function spawnAgentLabel(ticket: SpawnRequestTicket): string {
+  return ticket.account ? `${ticket.presetLabel} (${ticket.account.name})` : ticket.presetLabel;
+}
+
+export function accountReasonKey(reason: AccountReason) {
+  return `spawn.inbox.reason.${reason}` as const;
 }
 
 /** Compacts a multi-line task into a clean single-line preview for approval cards. */

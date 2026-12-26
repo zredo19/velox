@@ -74,7 +74,8 @@ pub async fn spawn_graph_worker(
         &*state.team,
         SpawnSessionRequest {
             task,
-            preset,
+            // The user picked this account in the panel: never read it as "any account".
+            preset: preset.as_deref().map(crate::team::hub::exact_preset_id),
             branch,
             base_branch: None,
             model: None,

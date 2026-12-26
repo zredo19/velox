@@ -1,0 +1,465 @@
+//! Which account a new worker runs on. An agent kind can have several accounts on this machine
+//! (Claude config dirs, Antigravity profiles); Velox spreads workers across them so one account
+//! is not used up while another stays idle.
+
+use super::*;
+use crate::team::api::{AccountChoice, AccountReason};
+use crate::usage::{UsageAccount, UsageService, UsageWindow, WindowScope};
+use chrono::DateTime;
+
+/// A window this full counts as used up: the worker would hit the limit almost at once.
+const EXHAUSTED_PERCENT: f64 = 95.0;
+/// Longest a spawn waits for usage numbers when there are none yet.
+const USAGE_WAIT: Duration = Duration::from_secs(2);
+const DEFAULT_ACCOUNT: &str = "default";
+
+#[derive(Debug, Clone, Copy)]
+struct Gauge {
+    used: f64,
+    resets_at: Option<DateTime<Utc>>,
+}
+
+/// One account a worker could run on. `None` gauges are unknown.
+#[derive(Debug, Clone)]
+struct Candidate {
+    preset_id: String,
+    account: String,
+    /// Workers running on this account now, plus spawns already reserved for it.
+    live: usize,
+    short: Option<Gauge>,
+    weekly: Option<Gauge>,
+}
+
+impl Candidate {
+    fn exhausted_gauges(&self) -> impl Iterator<Item = &Gauge> {
+        [&self.short, &self.weekly]
+            .into_iter()
+            .flatten()
+            .filter(|g| g.used >= EXHAUSTED_PERCENT)
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.exhausted_gauges().next().is_some()
+    }
+
+    /// When every used-up window is free again. `None` when one of them is unknown.
+    fn usable_at(&self) -> Option<DateTime<Utc>> {
+        self.exhausted_gauges()
+            .map(|g| g.resets_at)
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .max()
+    }
+}
+
+/// Keeps the candidates with the lowest `value`; `true` if that ruled any out. An unknown value
+/// cannot be compared, so then nobody is ruled out.
+fn keep_lowest<T: PartialOrd + Copy>(
+    pool: &mut Vec<&Candidate>,
+    value: impl Fn(&Candidate) -> Option<T>,
+) -> bool {
+    let Some(values) = pool.iter().map(|c| value(c)).collect::<Option<Vec<T>>>() else {
+        return false;
+    };
+    let Some(lowest) = values.iter().copied().reduce(|a, b| if b < a { b } else { a }) else {
+        return false;
+    };
+    let before = pool.len();
+    let mut values = values.into_iter();
+    pool.retain(|_| values.next().is_some_and(|v| v <= lowest));
+    pool.len() < before
+}
+
+/// Picks the account for one more worker, and the rule that decided. `None` only without
+/// candidates.
+fn choose_account(candidates: &[Candidate]) -> Option<(&Candidate, AccountReason)> {
+    let mut pool: Vec<&Candidate> = candidates.iter().filter(|c| !c.is_exhausted()).collect();
+    if pool.is_empty() {
+        let first = candidates.iter().min_by_key(|c| {
+            let at = c.usable_at();
+            // An unknown reset goes last.
+            (at.is_none(), at, c.live, c.preset_id.as_str())
+        })?;
+        return Some((first, AccountReason::AllExhausted));
+    }
+    let mut reason = match (candidates.len(), pool.len()) {
+        (1, _) => AccountReason::OnlyAccount,
+        (_, 1) => AccountReason::OthersExhausted,
+        _ => AccountReason::Tie,
+    };
+    if keep_lowest(&mut pool, |c| Some(c.live)) {
+        reason = AccountReason::FewestWorkers;
+    }
+    if keep_lowest(&mut pool, |c| c.weekly.map(|g| g.used)) {
+        reason = AccountReason::LowerWeekly;
+    }
+    if keep_lowest(&mut pool, |c| c.short.map(|g| g.used)) {
+        reason = AccountReason::LowerShort;
+    }
+    if keep_lowest(&mut pool, |c| c.weekly.and_then(|g| g.resets_at)) {
+        reason = AccountReason::ResetsSooner;
+    }
+    let winner = pool.into_iter().min_by(|a, b| a.preset_id.cmp(&b.preset_id))?;
+    Some((winner, reason))
+}
+
+/// The fullest window of `scope` that applies to `model`. Some windows only cover a group of
+/// models ("7d Opus", "5h Gemini"): those count when the model is in the group. If an account
+/// has nothing but groups (Antigravity) and none matches, its default group, Gemini, is used.
+fn gauge(windows: &[UsageWindow], scope: WindowScope, model: Option<&str>) -> Option<Gauge> {
+    let model = model.map(str::to_ascii_lowercase);
+    let grouped: Vec<(Option<String>, &UsageWindow)> = windows
+        .iter()
+        .filter(|w| w.scope == scope)
+        .map(|w| (w.label.split_once(' ').map(|(_, g)| g.to_ascii_lowercase()), w))
+        .collect();
+    let mut matching: Vec<&UsageWindow> = grouped
+        .iter()
+        .filter(|(group, _)| match (group, &model) {
+            (None, _) => true,
+            (Some(g), Some(m)) => g.split('/').any(|part| m.contains(part)),
+            (Some(_), None) => false,
+        })
+        .map(|(_, w)| *w)
+        .collect();
+    if matching.is_empty() {
+        matching.extend(
+            grouped
+                .iter()
+                .find(|(g, _)| g.as_deref() == Some("gemini"))
+                .or(grouped.first())
+                .map(|(_, w)| *w),
+        );
+    }
+    matching
+        .into_iter()
+        .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
+        .map(|w| Gauge {
+            used: w.used_percent,
+            resets_at: w
+                .resets_at
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&Utc)),
+        })
+}
+
+fn kind_name(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "claude",
+        AgentKind::Agy => "agy",
+        AgentKind::Codex => "codex",
+        AgentKind::OpenCode => "opencode",
+        AgentKind::Shell => "shell",
+    }
+}
+
+pub(super) fn kind_from_word(word: &str) -> Option<AgentKind> {
+    match word.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => Some(AgentKind::Claude),
+        "agy" | "antigravity" => Some(AgentKind::Agy),
+        "codex" => Some(AgentKind::Codex),
+        "opencode" => Some(AgentKind::OpenCode),
+        "shell" | "pwsh" | "powershell" => Some(AgentKind::Shell),
+        _ => None,
+    }
+}
+
+fn account_name(preset: &AgentPreset) -> &str {
+    preset.profile.as_deref().unwrap_or(DEFAULT_ACCOUNT)
+}
+
+/// Id of the usage meter of a preset, e.g. "claude:default" or "agy:trabajo".
+fn usage_id(preset: &AgentPreset) -> String {
+    format!("{}:{}", kind_name(preset.kind), account_name(preset))
+}
+
+fn usage_of<'a>(preset: &AgentPreset, usage: &'a [UsageAccount]) -> Option<&'a UsageAccount> {
+    let id = usage_id(preset);
+    usage.iter().find(|a| a.id == id || a.aliases.contains(&id))
+}
+
+/// Same key = same real account, as far as the usage data can tell.
+fn account_key(preset: &AgentPreset, usage: &[UsageAccount]) -> String {
+    match usage_of(preset, usage) {
+        Some(a) => match a.account.as_deref().filter(|name| name.contains('@')) {
+            Some(email) => format!("{}:{}", a.provider, email.to_ascii_lowercase()),
+            None => a.id.clone(),
+        },
+        None => usage_id(preset),
+    }
+}
+
+/// `preset_id` in a form that never means "any account": the preset of an account without a
+/// profile has the same id as its kind.
+pub(crate) fn exact_preset_id(preset_id: &str) -> String {
+    match kind_from_word(preset_id) {
+        Some(kind) => format!("{}-{DEFAULT_ACCOUNT}", kind_name(kind)),
+        None => preset_id.to_string(),
+    }
+}
+
+/// What a spawn asked for, before an account is picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SpawnTarget {
+    Preset {
+        id: String,
+        label: String,
+        /// The caller named this account, rather than Velox falling back to it.
+        named: bool,
+    },
+    AnyAccount(AgentKind),
+}
+
+pub(super) fn resolve_spawn_target(
+    requested: Option<&str>,
+    caller: &SessionRecord,
+    presets: &[AgentPreset],
+    balance: bool,
+) -> VeloxResult<SpawnTarget> {
+    let requested = requested.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(raw) = requested {
+        let is_listed = presets.iter().any(|p| p.id.eq_ignore_ascii_case(raw));
+        let default_account = presets
+            .iter()
+            .find(|p| p.profile.is_none() && exact_preset_id(&p.id).eq_ignore_ascii_case(raw));
+        if let (false, Some(p)) = (is_listed, default_account) {
+            return Ok(SpawnTarget::Preset {
+                id: p.id.clone(),
+                label: p.label.clone(),
+                named: true,
+            });
+        }
+    }
+    if balance {
+        let kind = match requested {
+            Some(raw) => kind_from_word(raw),
+            None => Some(
+                caller
+                    .active_agent
+                    .filter(|k| *k != AgentKind::Shell)
+                    .unwrap_or(caller.agent_kind),
+            ),
+        };
+        if let Some(kind) = kind.filter(|k| presets.iter().any(|p| p.installed && p.kind == *k)) {
+            return Ok(SpawnTarget::AnyAccount(kind));
+        }
+    }
+    let (id, label) = resolve_spawn_preset(requested, &caller.preset_id, presets)?;
+    let named = requested.is_some_and(|raw| raw.eq_ignore_ascii_case(&id));
+    Ok(SpawnTarget::Preset { id, label, named })
+}
+
+/// The preset a worker will run on. `choice` is `None` when there was no account to tell apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SpawnAccount {
+    pub preset_id: String,
+    pub preset_label: String,
+    pub choice: Option<AccountChoice>,
+}
+
+/// Holds a place on an account until the worker is running or the spawn is given up.
+pub(super) struct AccountReservation<'a> {
+    tracker: &'a Mutex<SpawnTracker>,
+    request_id: String,
+    kept: bool,
+}
+
+impl AccountReservation<'_> {
+    /// Leaves the place taken: the request now waits for the user's approval.
+    pub(super) fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for AccountReservation<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            let mut tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+            tracker.reserved.remove(&self.request_id);
+        }
+    }
+}
+
+/// Installed agents grouped by kind, e.g. `claude (2 accounts: personal 12% weekly, trabajo 96% 5h)`.
+/// Each account shows its fullest window, when known.
+pub(super) fn agents_summary(presets: &[AgentPreset], usage: &[UsageAccount]) -> String {
+    let mut kinds: Vec<AgentKind> = Vec::new();
+    for p in presets.iter().filter(|p| p.installed && p.kind != AgentKind::Shell) {
+        if !kinds.contains(&p.kind) {
+            kinds.push(p.kind);
+        }
+    }
+    if kinds.is_empty() {
+        return "claude, agy, codex, opencode".to_string();
+    }
+    let describe = |kind: &AgentKind| {
+        let mut seen = HashSet::new();
+        let accounts: Vec<String> = presets
+            .iter()
+            .filter(|p| p.installed && p.kind == *kind && seen.insert(account_key(p, usage)))
+            .map(|p| {
+                let windows = usage_of(p, usage).map_or(&[][..], |a| &a.windows);
+                let known = [(WindowScope::Long, "weekly"), (WindowScope::Short, "5h")]
+                    .into_iter()
+                    .filter_map(|(scope, name)| Some((gauge(windows, scope, None)?.used, name)));
+                match known.reduce(|a, b| if b.0 > a.0 { b } else { a }) {
+                    Some((used, window)) => format!("{} {used:.0}% {window}", account_name(p)),
+                    None => account_name(p).to_string(),
+                }
+            })
+            .collect();
+        match accounts.as_slice() {
+            [only] if only == DEFAULT_ACCOUNT => kind_name(*kind).to_string(),
+            [only] => format!("{} (1 account: {only})", kind_name(*kind)),
+            many => format!("{} ({} accounts: {})", kind_name(*kind), many.len(), many.join(", ")),
+        }
+    };
+    kinds.iter().map(describe).collect::<Vec<_>>().join(", ")
+}
+
+impl TeamHub {
+    /// Lets spawns see how much of each account is used. Without it only live workers count.
+    pub fn set_usage_service(&self, usage: Arc<UsageService>) {
+        let _ = self.usage.set(usage);
+    }
+
+    /// Last known usage, without waiting.
+    pub(super) fn recent_usage(&self) -> Vec<UsageAccount> {
+        self.usage.get().map(|u| u.recent()).unwrap_or_default()
+    }
+
+    /// Usage for a spawn. Numbers that are a bit old are used as they are while new ones are
+    /// fetched in the background; only when there are none does it wait, and only briefly.
+    pub(super) async fn usage_for_spawn(&self) -> Vec<UsageAccount> {
+        if let (Some(service), Some(cfg)) = (self.usage.get(), self.sessions.usage_config()) {
+            if cfg.enabled && !service.is_fresh(&cfg) {
+                let service = Arc::clone(service);
+                let refresh = tokio::spawn(async move {
+                    service.snapshot(&cfg, false).await;
+                });
+                if self.recent_usage().is_empty() {
+                    // Giving up on the handle leaves the refresh running.
+                    let _ = tokio::time::timeout(USAGE_WAIT, refresh).await;
+                }
+            }
+        }
+        self.recent_usage()
+    }
+
+    /// Picks the account and takes a place on it under one lock, so spawns arriving together
+    /// see each other.
+    pub(super) fn reserve_account(
+        &self,
+        request_id: &str,
+        target: &SpawnTarget,
+        presets: &[AgentPreset],
+        model: Option<&str>,
+        usage: &[UsageAccount],
+    ) -> VeloxResult<(SpawnAccount, AccountReservation<'_>)> {
+        let mut tracker = self.spawn_tracker.lock().unwrap_or_else(|e| e.into_inner());
+        let picked = match target {
+            SpawnTarget::Preset { id, label, named } => SpawnAccount {
+                preset_id: id.clone(),
+                preset_label: label.clone(),
+                choice: presets
+                    .iter()
+                    .find(|p| *named && p.id == *id && p.profile.is_some())
+                    .map(|p| AccountChoice {
+                        name: account_name(p).to_string(),
+                        reason: AccountReason::Requested,
+                        resets_at: None,
+                    }),
+            },
+            SpawnTarget::AnyAccount(kind) => {
+                let load = self.account_load(&tracker, presets, usage);
+                Self::pick_account(*kind, &load, presets, model, usage).ok_or_else(|| {
+                    VeloxError::InvalidInput(format!("No {} account available", kind_name(*kind)))
+                })?
+            }
+        };
+        tracker
+            .reserved
+            .insert(request_id.to_string(), picked.preset_id.clone());
+        drop(tracker);
+        let reservation = AccountReservation {
+            tracker: &self.spawn_tracker,
+            request_id: request_id.to_string(),
+            kept: false,
+        };
+        Ok((picked, reservation))
+    }
+
+    /// Live workers plus reserved places, per account key.
+    fn account_load(
+        &self,
+        tracker: &SpawnTracker,
+        presets: &[AgentPreset],
+        usage: &[UsageAccount],
+    ) -> HashMap<String, usize> {
+        // Read while the tracker is locked: a worker that just left `reserved` is already listed.
+        let sessions = self.sessions.list_sessions();
+        let live = Self::spawned_pairs(tracker, &sessions)
+            .into_iter()
+            .filter(|(w, _)| is_live_status(w.status))
+            .map(|(w, _)| w.preset_id);
+        let mut load = HashMap::new();
+        for preset_id in live.chain(tracker.reserved.values().cloned()) {
+            if let Some(p) = presets.iter().find(|p| p.id == preset_id) {
+                *load.entry(account_key(p, usage)).or_default() += 1;
+            }
+        }
+        load
+    }
+
+    fn pick_account(
+        kind: AgentKind,
+        load: &HashMap<String, usize>,
+        presets: &[AgentPreset],
+        model: Option<&str>,
+        usage: &[UsageAccount],
+    ) -> Option<SpawnAccount> {
+        let mut seen = HashSet::new();
+        let candidates: Vec<Candidate> = presets
+            .iter()
+            .filter(|p| p.installed && p.kind == kind && seen.insert(account_key(p, usage)))
+            .map(|p| {
+                let windows = usage_of(p, usage).map_or(&[][..], |a| &a.windows);
+                Candidate {
+                    preset_id: p.id.clone(),
+                    account: account_name(p).to_string(),
+                    live: load.get(&account_key(p, usage)).copied().unwrap_or(0),
+                    short: gauge(windows, WindowScope::Short, model),
+                    weekly: gauge(windows, WindowScope::Long, model),
+                }
+            })
+            .collect();
+        let (best, reason) = choose_account(&candidates)?;
+        let nothing_to_tell =
+            reason == AccountReason::OnlyAccount && best.account == DEFAULT_ACCOUNT;
+        Some(SpawnAccount {
+            preset_id: best.preset_id.clone(),
+            preset_label: presets.iter().find(|p| p.id == best.preset_id)?.label.clone(),
+            choice: (!nothing_to_tell).then(|| AccountChoice {
+                name: best.account.clone(),
+                reason,
+                resets_at: (reason == AccountReason::AllExhausted)
+                    .then(|| best.usable_at())
+                    .flatten()
+                    .map(|d| d.to_rfc3339()),
+            }),
+        })
+    }
+
+    /// Frees the places of requests that will not become workers.
+    pub(super) fn release_accounts<'a>(&self, request_ids: impl IntoIterator<Item = &'a String>) {
+        let mut tracker = self.spawn_tracker.lock().unwrap_or_else(|e| e.into_inner());
+        for id in request_ids {
+            tracker.reserved.remove(id);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "accounts_tests.rs"]
+mod tests;

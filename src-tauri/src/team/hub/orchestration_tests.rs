@@ -343,3 +343,29 @@ async fn closing_a_relay_never_loses_the_old_session_stop() {
     assert!(!hub.close_relay("s1"));
     assert_eq!(hub.relay_phase("s1"), Some(RelayPhase::SleepOnStop));
 }
+
+#[test]
+fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
+    let mut cfg = OrchestrationConfig::default();
+    let agents = "claude (2 accounts: personal 12% weekly, trabajo 96% 5h)";
+    let text = policy_text(&cfg, 1, agents, Some("claude-personal"));
+    for part in [
+        agents,
+        "always wins",
+        "never invent parts to fill it",
+        "Effort, per part: low",
+        "Model, per part:",
+        "Pass the bare kind",
+        "an exact preset (`claude-personal`) only when the user names an account",
+        "can be behind the main branch",
+        "Never push, open, or merge a PR without that yes.",
+    ] {
+        assert!(text.contains(part), "missing {part:?}");
+    }
+    // Paid on every prompt: keep it short.
+    assert!(text.len() < 3_600, "{} bytes", text.len());
+
+    cfg.balance_accounts = false;
+    assert!(!policy_text(&cfg, 0, agents, Some("claude-personal")).contains("balances"));
+    assert!(policy_text(&cfg, 0, "codex", None).contains("Agents available: codex.\n"));
+}

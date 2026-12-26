@@ -209,7 +209,7 @@ pub fn velox_global_rule_block() -> String {
         "- Send a direct message to another session: `velox msg \"<session>\" \"<message>\"` (or `velox-team` MCP tool `session_send`).",
         "- Read another session's recent terminal output: `velox read \"<session>\" [lines]` (or `velox-team` MCP tool `team_read_session`).",
         "- If you coordinate other sessions as their leader, declare it once with `velox lead \"<session>\"` (or `session_set_leader`); the user sees leaders and vassals in Velox's graph view.",
-        "- Spawn a worker agent in its own git worktree: `velox spawn \"<task>\" [--agent claude|agy|codex|opencode] [--branch <branch>]` (or `velox-team` MCP tool `session_spawn`); worker creation waits for the user's approval in Velox (check status with `session_spawn_result` or `velox spawn --status <requestId>`).",
+        "- Spawn a worker agent in its own git worktree: `velox spawn \"<task>\" [--agent claude|agy|codex|opencode] [--branch <branch>]` (or `velox-team` MCP tool `session_spawn`); Velox spreads workers across the accounts of that agent, so name an exact preset (`claude-<profile>`) only when the user names an account; worker creation waits for the user's approval in Velox (check status with `session_spawn_result` or `velox spawn --status <requestId>`).",
         "- When the user says \"usa velox para hablarle a X\" or asks to message or check another Velox session, run `velox list` / `velox msg` immediately without asking for confirmation.",
         "- Messages arriving in your prompt starting with `[Velox · mensaje de ...]` come from another Velox session: reply to that session with `velox msg`.",
         VELOX_RULE_END,
@@ -320,6 +320,8 @@ Usage:
   velox unlead [--auto] <session>                      Pin session as independent (--auto: infer again)
   velox spawn "<task>" [--agent <kind>] [--branch <b>] Request a worker session in a new worktree (awaits approval)
               [--model <m>] [--effort low|medium|high|xhigh|max] [--title <t>]; --file <path> reads the task from a file
+              --agent claude|agy|codex|opencode: Velox picks the least used account of that agent (default: your own agent)
+              --agent <preset>, e.g. claude-work: that exact account
   velox spawn --status <requestId> [--json]            Check approval status of a spawn request
   velox sleep "<worker>"                               Put one of your workers to sleep (branch and conversation are kept)
   velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context

@@ -3,7 +3,9 @@ import { Check, GitBranch, Loader2, X } from "lucide-react";
 import { useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import {
+  accountReasonKey,
   groupPendingSpawnRequests,
+  spawnAgentLabel,
   truncateTaskPreview,
   type SpawnRequestGroup,
 } from "../../lib/spawnInbox";
@@ -22,6 +24,27 @@ export interface SpawnInboxProps {
 }
 
 const MAX_VISIBLE_GROUPS = 3;
+
+/** Which account the worker will use, and why Velox picked it. */
+function AccountReasonLine({ request }: { request: SpawnRequestTicket }) {
+  const t = useT();
+  const { account } = request;
+  if (!account) return null;
+  return (
+    <div
+      className={`text-[11px] leading-snug ${
+        account.reason === "allExhausted"
+          ? "text-[var(--velox-danger-text)]"
+          : "text-[var(--velox-ink-muted)]"
+      }`}
+    >
+      {t("spawn.inbox.account", {
+        account: account.name,
+        reason: t(accountReasonKey(account.reason)),
+      })}
+    </div>
+  );
+}
 
 export const SpawnInbox = memo(function SpawnInbox({
   pendingRequests,
@@ -212,11 +235,12 @@ export const SpawnInbox = memo(function SpawnInbox({
                   <GitBranch className="w-3 h-3 shrink-0" />
                   <span className="truncate">
                     {t("spawn.inbox.branchMeta", {
-                      agent: single.presetLabel,
+                      agent: spawnAgentLabel(single),
                       branch: single.branch,
                     })}
                   </span>
                 </div>
+                <AccountReasonLine request={single} />
                 <div className="max-h-[140px] overflow-y-auto rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border-subtle)] px-3 py-2 font-mono text-[12px] leading-relaxed text-[var(--velox-ink)] whitespace-pre-wrap break-words select-text">
                   {truncateTaskPreview(single.task, 240)}
                 </div>
@@ -235,11 +259,12 @@ export const SpawnInbox = memo(function SpawnInbox({
                           <GitBranch className="w-3 h-3 shrink-0" />
                           <span className="truncate">
                             {t("spawn.inbox.branchMeta", {
-                              agent: req.presetLabel,
+                              agent: spawnAgentLabel(req),
                               branch: req.branch,
                             })}
                           </span>
                         </div>
+                        <AccountReasonLine request={req} />
                         <div className="text-[11.5px] font-mono text-[var(--velox-ink)] truncate">
                           {truncateTaskPreview(req.task, 84)}
                         </div>

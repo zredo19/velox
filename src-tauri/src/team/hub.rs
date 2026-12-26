@@ -2,7 +2,9 @@
 //! `TeamApi` implementation.
 
 use crate::domain::agent::{AgentKind, AgentPreset};
-use crate::domain::config::{default_max_spawned, OrchestrationConfig, PeerConfig, TeamConfig};
+use crate::domain::config::{
+    default_max_spawned, OrchestrationConfig, PeerConfig, TeamConfig, UsageConfig,
+};
 use crate::domain::error::{VeloxError, VeloxResult};
 use crate::domain::session::{
     LaunchOptions, NewSessionExtras, SessionRecord, SessionStatus, WorktreeInfo,
@@ -50,14 +52,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+mod accounts;
 mod orchestration;
+pub(crate) use accounts::exact_preset_id;
 use orchestration::RelayPhase;
 
 const DEFAULT_PTY_COLS: u16 = 120;
@@ -152,6 +156,10 @@ pub trait LocalSessions: Send + Sync {
         }
     }
 
+    fn usage_config(&self) -> Option<UsageConfig> {
+        None
+    }
+
     /// Opens a fresh conversation with the same agent, folder, and options as `session_id`.
     fn create_successor(
         &self,
@@ -239,6 +247,10 @@ impl LocalSessions for SessionManager {
 
     fn orchestration(&self) -> OrchestrationConfig {
         SessionManager::get_config(self).orchestration
+    }
+
+    fn usage_config(&self) -> Option<UsageConfig> {
+        Some(SessionManager::get_config(self).usage)
     }
 
     fn create_successor(
@@ -517,6 +529,8 @@ pub struct TeamHub {
     spawn_tracker: Mutex<SpawnTracker>,
     /// Approval queue and history for `session_spawn` requests (30-min expiry while pending).
     spawn_requests: Mutex<Vec<SpawnRequestEntry>>,
+    /// Usage meters of the agent accounts, to spread workers across them.
+    usage: OnceLock<Arc<crate::usage::UsageService>>,
     /// Sessions being replaced by a fresh one, keyed by the old session.
     relays: Mutex<HashMap<String, RelayPhase>>,
     /// Last prompt each AGY session was given the orchestration policy for.
@@ -619,6 +633,7 @@ impl TeamHub {
             // == Lane I ==
             spawn_tracker: Mutex::new(SpawnTracker::default()),
             spawn_requests: Mutex::new(Vec::new()),
+            usage: OnceLock::new(),
             relays: Mutex::new(HashMap::new()),
             agy_prompts: Mutex::new(HashMap::new()),
             tick_notify: Notify::new(),
@@ -4015,6 +4030,9 @@ struct SpawnTracker {
     workers: HashMap<String, String>,
     /// Spawns currently creating a worktree / session, per spawner.
     in_flight: HashMap<String, usize>,
+    /// `request_id -> preset_id` of spawns that have an account but no worker yet, including
+    /// those waiting for approval.
+    reserved: HashMap<String, String>,
 }
 
 impl SpawnTracker {
@@ -4031,6 +4049,7 @@ impl SpawnTracker {
 struct InFlightSpawnGuard<'a> {
     tracker: &'a Mutex<SpawnTracker>,
     spawner_id: String,
+    request_id: String,
     committed: bool,
 }
 
@@ -4038,6 +4057,7 @@ impl<'a> InFlightSpawnGuard<'a> {
     fn commit(mut self, worker_id: String) {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
         guard.release(&self.spawner_id);
+        guard.reserved.remove(&self.request_id);
         guard.workers.insert(worker_id, self.spawner_id.clone());
         self.committed = true;
     }
@@ -4081,15 +4101,7 @@ fn resolve_spawn_preset(
     if let Some(exact) = presets.iter().find(|p| p.id.eq_ignore_ascii_case(raw)) {
         return Ok((exact.id.clone(), exact.label.clone()));
     }
-    let kind_match = match raw.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => Some(AgentKind::Claude),
-        "agy" | "antigravity" => Some(AgentKind::Agy),
-        "codex" => Some(AgentKind::Codex),
-        "opencode" => Some(AgentKind::OpenCode),
-        "shell" | "pwsh" | "powershell" => Some(AgentKind::Shell),
-        _ => None,
-    };
-    if let Some(kind) = kind_match {
+    if let Some(kind) = accounts::kind_from_word(raw) {
         // Prefer a default (non-profile) preset of that kind if one exists, else the first matching one.
         if let Some(p) = presets
             .iter()
@@ -4216,13 +4228,13 @@ impl TeamHub {
     }
 
     fn expire_stale_spawn_requests(&self) {
-        let changed = {
+        let expired = {
             let mut guard = self
                 .spawn_requests
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let now_str = Utc::now().to_rfc3339();
-            let mut any = false;
+            let mut expired = Vec::new();
             for entry in guard.iter_mut() {
                 if entry.ticket.state == SpawnRequestState::Pending
                     && !entry.in_flight
@@ -4231,12 +4243,13 @@ impl TeamHub {
                     entry.ticket.state = SpawnRequestState::Expired;
                     entry.ticket.message = Some("Expired after 30 minutes without approval".to_string());
                     entry.ticket.updated_at = now_str.clone();
-                    any = true;
+                    expired.push(entry.ticket.request_id.clone());
                 }
             }
-            any
+            expired
         };
-        if changed {
+        if !expired.is_empty() {
+            self.release_accounts(&expired);
             self.emit_spawn_requests();
         }
     }
@@ -4309,8 +4322,16 @@ impl TeamHub {
         }
 
         let presets = self.sessions.list_presets();
-        let (preset_id, preset_label) =
-            resolve_spawn_preset(req.preset.as_deref(), &caller.preset_id, &presets)?;
+        let target = accounts::resolve_spawn_target(
+            req.preset.as_deref(),
+            &caller,
+            &presets,
+            orchestration.balance_accounts,
+        )?;
+        let usage = match target {
+            accounts::SpawnTarget::AnyAccount(_) => self.usage_for_spawn().await,
+            accounts::SpawnTarget::Preset { .. } => Vec::new(),
+        };
 
         let repo_source = caller
             .worktree
@@ -4384,6 +4405,9 @@ impl TeamHub {
         let requester_leader_title = self.requester_leader_title_for(&caller.id, &all_sessions);
 
         let request_id = format!("spawn-{}", Uuid::new_v4());
+        let model = launch_options.as_ref().and_then(|o| o.model.as_deref());
+        let (picked, account_reservation) =
+            self.reserve_account(&request_id, &target, &presets, model, &usage)?;
         let now_str = Utc::now().to_rfc3339();
         let mut ticket = SpawnRequestTicket {
             request_id: request_id.clone(),
@@ -4391,8 +4415,9 @@ impl TeamHub {
             from_session_id: caller.id.clone(),
             from_session_title: caller.title.clone(),
             requester_leader_title,
-            preset_id,
-            preset_label,
+            preset_id: picked.preset_id,
+            preset_label: picked.preset_label,
+            account: picked.choice,
             repo_root: repo_info.repo_root,
             branch,
             base_branch,
@@ -4409,7 +4434,7 @@ impl TeamHub {
         // By default (`autoApproveSpawn == false`), NO worktree or session is created until the
         // human approves. Queue the request and answer `pending` immediately.
         if !(orchestration.auto_approve_spawn || orchestration.auto_orchestrate) {
-            {
+            let dropped: Vec<String> = {
                 let mut guard = self
                     .spawn_requests
                     .lock()
@@ -4420,11 +4445,11 @@ impl TeamHub {
                     in_flight: false,
                     explicit_branch,
                 });
-                if guard.len() > MAX_TICKETS_RETAINED {
-                    let overflow = guard.len() - MAX_TICKETS_RETAINED;
-                    guard.drain(..overflow);
-                }
-            }
+                let overflow = guard.len().saturating_sub(MAX_TICKETS_RETAINED);
+                guard.drain(..overflow).map(|e| e.ticket.request_id).collect()
+            };
+            account_reservation.keep();
+            self.release_accounts(&dropped);
             self.tick_notify.notify_one();
             self.emit_spawn_requests();
 
@@ -4435,6 +4460,8 @@ impl TeamHub {
                 title: ticket.title,
                 branch: ticket.branch,
                 worktree_path: None,
+                preset_id: ticket.preset_id,
+                account: ticket.account,
             });
         }
 
@@ -4472,6 +4499,8 @@ impl TeamHub {
             title: executed.title,
             branch: executed.branch,
             worktree_path: Some(executed.worktree_path),
+            preset_id: ticket.preset_id,
+            account: ticket.account,
         })
     }
 
@@ -4507,6 +4536,7 @@ impl TeamHub {
                 entry.ticket.updated_at = Utc::now().to_rfc3339();
                 let rejected = entry.ticket.clone();
                 drop(guard);
+                self.release_accounts([&rejected.request_id]);
                 self.emit_spawn_requests();
                 return Ok(rejected);
             }
@@ -4591,6 +4621,7 @@ impl TeamHub {
             InFlightSpawnGuard {
                 tracker: &self.spawn_tracker,
                 spawner_id: ticket.from_session_id.clone(),
+                request_id: ticket.request_id.clone(),
                 committed: false,
             }
         };

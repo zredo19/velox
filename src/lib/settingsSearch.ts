@@ -114,7 +114,7 @@ export const SETTINGS_INDEX: readonly SettingIndexEntry[] = [
     section: "sessions",
     titleKey: "settings.orchestration.title",
     descKey: "settings.orchestration.autoApproveHint",
-    keywords: "orchestration spawn workers worktree auto approve max orquestacion trabajadores automatica subagentes relevo contexto tokens relay",
+    keywords: "orchestration spawn workers worktree auto approve max orquestacion trabajadores automatica subagentes relevo contexto tokens relay accounts balance cuentas repartir",
   },
 
   // MCP
@@ -346,6 +346,7 @@ export interface PortableVeloxSettings {
     autoOrchestrate?: boolean;
     maxWorkersPerTask?: number;
     relayTokens?: number;
+    balanceAccounts?: boolean;
   };
 }
 
@@ -403,6 +404,7 @@ export function buildSettingsExport(
       autoOrchestrate: config.orchestration.autoOrchestrate,
       maxWorkersPerTask: config.orchestration.maxWorkersPerTask,
       relayTokens: config.orchestration.relayTokens,
+      balanceAccounts: config.orchestration.balanceAccounts,
     };
   }
   const payload: SettingsExportPayload = {
@@ -579,6 +581,7 @@ export function parseSettingsImport(rawJson: string): SettingsImportResult {
         autoOrchestrate: o.autoOrchestrate === true,
         maxWorkersPerTask: intIn(o.maxWorkersPerTask, 1, 20, 3),
         relayTokens: intIn(o.relayTokens, 0, 2_000_000, 200_000),
+        balanceAccounts: o.balanceAccounts !== false,
       };
       appliedCount++;
     }
