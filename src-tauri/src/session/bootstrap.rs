@@ -210,6 +210,7 @@ pub fn velox_global_rule_block() -> String {
         "- Read another session's recent terminal output: `velox read \"<session>\" [lines]` (or `velox-team` MCP tool `team_read_session`).",
         "- If you coordinate other sessions as their leader, declare it once with `velox lead \"<session>\"` (or `session_set_leader`); the user sees leaders and vassals in Velox's graph view.",
         "- Spawn a worker agent in its own git worktree: `velox spawn \"<task>\" [--agent claude|agy|codex|opencode] [--branch <branch>]` (or `velox-team` MCP tool `session_spawn`); Velox spreads workers across the accounts of that agent, so name an exact preset (`claude-<profile>`) only when the user names an account; worker creation waits for the user's approval in Velox (check status with `session_spawn_result` or `velox spawn --status <requestId>`).",
+        "- Clean up the workers you spawned once their work is integrated: `velox remove \"<worker>\"` (or `session_remove`) deletes the session, its worktree folder, and its branch if merged; `velox sleep \"<worker>\"` (or `session_sleep`) keeps them for later.",
         "- When the user says \"usa velox para hablarle a X\" or asks to message or check another Velox session, run `velox list` / `velox msg` immediately without asking for confirmation.",
         "- Messages arriving in your prompt starting with `[Velox · mensaje de ...]` come from another Velox session: reply to that session with `velox msg`.",
         VELOX_RULE_END,
@@ -324,6 +325,8 @@ Usage:
               --agent <preset>, e.g. claude-work: that exact account
   velox spawn --status <requestId> [--json]            Check approval status of a spawn request
   velox sleep "<worker>"                               Put one of your workers to sleep (branch and conversation are kept)
+  velox remove "<worker>" ["<worker>"...] [--discard]  Delete your workers: session, worktree folder, and merged branch
+              --discard also deletes uncommitted files
   velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context
 "@
 }
@@ -817,6 +820,30 @@ switch ($cmd.ToLowerInvariant()) {
         Write-ToolResult -Result $res -JsonOutput $false
         exit 0
     }
+    { $_ -in @("remove", "rm") } {
+        $usage = "Usage: velox remove `"<worker>`" [`"<worker>`"...] [--discard]"
+        $discard = $false
+        $workers = New-Object System.Collections.Generic.List[string]
+        foreach ($a in $rest) {
+            if ($a -eq "--discard") { $discard = $true }
+            elseif ("$a".StartsWith("-")) { Fail $usage 2 }
+            else { $workers.Add([string]$a) }
+        }
+        if ($workers.Count -eq 0) { Fail $usage 2 }
+        # One that cannot be deleted does not stop the others.
+        $failed = $false
+        foreach ($w in $workers) {
+            $res = Invoke-VeloxMcp -ToolName "session_remove" -Arguments @{ session = $w; discardUncommitted = $discard }
+            if ($res.isError -eq $true) {
+                $failed = $true
+                [Console]::Error.WriteLine([string]$res.content[0].text)
+            } else {
+                Write-ToolResult -Result $res -JsonOutput $false
+            }
+        }
+        if ($failed) { exit 1 }
+        exit 0
+    }
     "relay" {
         if ($rest.Count -ne 2 -or $rest[0] -notin @("--file", "-f")) {
             Fail "Usage: velox relay --file <handoff.md>" 2
@@ -932,6 +959,15 @@ mod tests {
             .expect("run velox sleep --help");
         assert_eq!(single_arg.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&single_arg.stderr).contains("velox sleep"));
+
+        // A mistyped flag must not be taken for a worker or ignored.
+        let bad_flag = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .args([ps1_path.to_str().unwrap(), "remove", "worker", "--force"])
+            .output()
+            .expect("run velox remove --force");
+        assert_eq!(bad_flag.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&bad_flag.stderr).contains("velox remove"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

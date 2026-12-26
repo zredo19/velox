@@ -53,6 +53,12 @@ fn is_user_request(prompt: &str) -> bool {
         && !["/", "[Velox ·", "<task-notification"].iter().any(|x| p.starts_with(x))
 }
 
+/// `cwd` is `folder` or is inside it.
+fn is_inside(cwd: &str, folder: &str) -> bool {
+    let lower = |p: &str| PathBuf::from(p.replace('/', "\\").to_lowercase());
+    lower(cwd).starts_with(lower(folder))
+}
+
 /// Tokens in context after the last model reply of a Claude or AGY transcript. `None` when there
 /// is no reply yet, or none since the conversation was compacted.
 pub(super) fn context_tokens(transcript: &str) -> Option<u64> {
@@ -134,7 +140,7 @@ Spawning: use the velox-team tool `session_spawn` (task, preset, model, effort, 
 - Workers start in their own worktree from the last commit of your folder, which can be behind the main branch. They do not see uncommitted changes: if a part depends on those, do it yourself.\n\
 \n\
 You are the leader of every worker you spawn. Do not poll them: do your own part, then end your turn; their reports arrive as messages. When they finish:\n\
-1. Review each branch, merge it into a feature branch (never directly into the default branch), fix conflicts, and run the checks. Put each finished worker to sleep with `velox sleep \"<worker>\"`.\n\
+1. Review each branch, merge it into a feature branch (never directly into the default branch), fix conflicts, and run the checks. Then clean up, you decide how: delete a worker you no longer need, with its worktree folder, using `velox remove \"<worker>\"`; only put it to sleep with `velox sleep \"<worker>\"` if you expect to send it more work, and delete it after that.\n\
 2. Give the user a short summary: what was done, check results, and the PR or PRs you propose (title, base, contents). Ask for permission to push and open them.\n\
 3. Only after the user says yes, push and open the PRs. Never push, open, or merge a PR without that yes."
     )
@@ -251,7 +257,7 @@ impl TeamHub {
                 + tracker.in_flight.get(spawner_id).copied().unwrap_or(0);
             if mine >= max {
                 return Some(format!(
-                    "Worker limit per task reached ({mine}/{max}). Wait for a worker to finish and put it to sleep with `velox sleep \"<worker>\"`, or do this part yourself."
+                    "Worker limit per task reached ({mine}/{max}). Wait for a worker to finish and free its slot with `velox remove \"<worker>\"` or `velox sleep \"<worker>\"`, or do this part yourself."
                 ));
             }
         }
@@ -389,6 +395,88 @@ impl TeamHub {
             }
         }
         Ok(worker.title)
+    }
+
+    /// Deletes one of the caller's own workers: session, worktree folder, and its branch when the
+    /// commits are saved in another one. Refuses to lose uncommitted files unless told to.
+    pub(super) async fn remove_worker(
+        &self,
+        caller_id: &str,
+        query: &str,
+        discard_uncommitted: bool,
+    ) -> VeloxResult<String> {
+        let all = self.sessions.list_sessions();
+        let workers = self.workers_of(caller_id, &all);
+        let worker = resolve_session_by_query(&workers, query, "your workers", |s| &s.id, |s| &s.title)
+            .map_err(VeloxError::InvalidInput)?
+            .clone();
+        if matches!(self.relay_phase(&worker.id), Some(RelayPhase::Starting { .. })) {
+            return Err(VeloxError::InvalidInput(
+                "This worker is handing over to a fresh session. Try again in a minute.".to_string(),
+            ));
+        }
+        if let Some(wt) = &worker.worktree {
+            let other = all.iter().find(|s| {
+                s.id != worker.id && is_live_status(s.status) && is_inside(&s.cwd, &wt.path)
+            });
+            if let Some(other) = other {
+                return Err(VeloxError::InvalidInput(format!(
+                    "The session \"{}\" is also working in {}",
+                    other.title, wt.path
+                )));
+            }
+        }
+        let hub = self
+            .self_weak
+            .upgrade()
+            .ok_or_else(|| VeloxError::InvalidInput("Velox is closing".to_string()))?;
+        // One blocking task: it runs to the end even if the caller stops waiting.
+        tokio::task::spawn_blocking(move || {
+            let result = hub.remove_worker_blocking(&worker, discard_uncommitted);
+            hub.sync_local_sessions_now();
+            result
+        })
+        .await
+        .map_err(|e| VeloxError::InvalidInput(format!("Removal interrupted: {e}")))?
+    }
+
+    fn remove_worker_blocking(
+        &self,
+        worker: &SessionRecord,
+        discard_uncommitted: bool,
+    ) -> VeloxResult<String> {
+        let title = &worker.title;
+        let Some(wt) = &worker.worktree else {
+            self.sessions.close_session(&worker.id)?;
+            return Ok(format!("Worker \"{title}\" was closed. It had no worktree of its own."));
+        };
+        // Check before stopping the agent, so a refusal changes nothing.
+        let dirty = git_ops::worktree_dirty_files(wt)?;
+        if dirty > 0 && !discard_uncommitted {
+            return Err(VeloxError::Git(format!(
+                "{} has {dirty} uncommitted file(s). Commit or save what matters first; to lose them for good, repeat with --discard (discardUncommitted: true).",
+                wt.path
+            )));
+        }
+        // Its terminal holds the folder open. The session is dropped last: if the folder cannot be
+        // deleted, the worker is still there to try again.
+        if is_live_status(worker.status) {
+            self.sessions.sleep_session(&worker.id)?;
+        }
+        let saved = git_ops::branch_is_saved_elsewhere(Path::new(&wt.repo_root), &wt.branch);
+        let removed =
+            git_ops::remove_worktree(wt, RemoveWorktreeMode::Delete, discard_uncommitted, saved)?;
+        self.sessions.close_session(&worker.id)?;
+        let branch = match removed.branch_delete_note {
+            _ if removed.deleted_branch => format!("Branch {} was deleted too.", wt.branch),
+            Some(_) if !saved => format!(
+                "Branch {} was kept: it has commits that no other branch has.",
+                wt.branch
+            ),
+            Some(note) => format!("Branch {} was kept: {note}", wt.branch),
+            None => format!("Branch {} no longer existed.", wt.branch),
+        };
+        Ok(format!("Worker \"{title}\" and its folder {} were deleted. {branch}", wt.path))
     }
 
     /// Starts handing `caller_id` over to a fresh session that reads `handoff`. Returns as soon as

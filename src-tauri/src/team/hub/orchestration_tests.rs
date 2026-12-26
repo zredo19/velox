@@ -59,6 +59,10 @@ impl LocalSessions for FakeSessions {
     fn sleep_session(&self, id: &str) -> VeloxResult<SessionRecord> {
         self.update_session(id, &mut |s| s.status = SessionStatus::Sleeping)
     }
+    fn close_session(&self, id: &str) -> VeloxResult<()> {
+        self.sessions.lock().unwrap().retain(|s| s.id != id);
+        Ok(())
+    }
     fn update_session(
         &self,
         id: &str,
@@ -329,6 +333,77 @@ async fn a_leader_only_puts_its_own_workers_to_sleep() {
     assert_eq!(hub.sleep_worker("boss", "Worker").await.unwrap(), "Worker");
     assert_eq!(session(&fake, "w1").status, SessionStatus::Sleeping);
     assert!(is_live_status(session(&fake, "mine").status));
+}
+
+#[tokio::test]
+async fn a_leader_deletes_its_own_workers_without_losing_work() {
+    let (fake, hub) = setup();
+    let root = std::env::temp_dir().join(format!("velox-remove-test-{}", Uuid::new_v4()));
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@velox.local"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let wt_root = root.join("worktrees");
+    let attach = |id: &str, branch: &str| {
+        let wt = git_ops::create_worktree(&repo, wt_root.to_str().unwrap(), branch, "main", None)
+            .unwrap();
+        let path = PathBuf::from(&wt.path);
+        fake.update_session(id, &mut |s| {
+            s.cwd = wt.path.clone();
+            s.worktree = Some(wt.clone());
+        })
+        .unwrap();
+        path
+    };
+
+    fake.sessions.lock().unwrap().push(record("mine", "Personal"));
+    assert!(hub.remove_worker("boss", "Personal", true).await.is_err(), "not its worker");
+
+    // Uncommitted files: refused, and the worker keeps running.
+    let first = attach("w1", "velox/one");
+    std::fs::write(first.join("draft.txt"), "x").unwrap();
+    let err = hub.remove_worker("boss", "Worker", false).await.unwrap_err().to_string();
+    assert!(err.contains("1 uncommitted") && err.contains("--discard"), "{err}");
+    assert!(first.is_dir() && is_live_status(session(&fake, "w1").status));
+
+    // Someone else is in the folder.
+    let inside = first.join("src").to_string_lossy().to_uppercase();
+    fake.update_session("mine", &mut |s| s.cwd = inside.clone()).unwrap();
+    let err = hub.remove_worker("boss", "Worker", true).await.unwrap_err().to_string();
+    assert!(err.contains("Personal"), "{err}");
+    fake.update_session("mine", &mut |s| s.cwd = "C:\\repo".to_string()).unwrap();
+
+    // A commit nobody else has: the folder goes, the branch stays.
+    git(&first, &["add", "."]);
+    git(&first, &["commit", "-q", "-m", "work"]);
+    let done = hub.remove_worker("boss", "Worker", false).await.unwrap();
+    assert!(done.contains("velox/one was kept"), "{done}");
+    assert!(!first.exists() && fake.list_sessions().iter().all(|s| s.id != "w1"));
+    assert!(git(&repo, &["branch"]).contains("velox/one"));
+
+    // Merged into a feature branch that the main checkout does not have open: all of it goes,
+    // also when the worker is asleep.
+    let mut second = record("w2", "Second");
+    second.spawned_by = Some("boss".to_string());
+    second.status = SessionStatus::Sleeping;
+    fake.sessions.lock().unwrap().push(second);
+    let path = attach("w2", "velox/two");
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "more work"]);
+    git(&repo, &["branch", "feature", "velox/two"]);
+    let done = hub.remove_worker("boss", "w2", false).await.unwrap();
+    assert!(done.contains("velox/two was deleted"), "{done}");
+    assert!(!path.exists() && !git(&repo, &["branch"]).contains("velox/two"));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]

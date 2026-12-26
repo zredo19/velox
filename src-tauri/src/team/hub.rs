@@ -180,6 +180,12 @@ pub trait LocalSessions: Send + Sync {
         ))
     }
 
+    fn close_session(&self, _session_id: &str) -> VeloxResult<()> {
+        Err(VeloxError::InvalidInput(
+            "Closing sessions is not supported by this backend".to_string(),
+        ))
+    }
+
     fn update_session(
         &self,
         session_id: &str,
@@ -266,6 +272,10 @@ impl LocalSessions for SessionManager {
 
     fn sleep_session(&self, session_id: &str) -> VeloxResult<SessionRecord> {
         SessionManager::sleep_session_headless(self, session_id)
+    }
+
+    fn close_session(&self, session_id: &str) -> VeloxResult<()> {
+        SessionManager::close_session_headless(self, session_id)
     }
 
     fn update_session(
@@ -3999,6 +4009,19 @@ impl TeamApi for TeamHub {
     ) -> BoxFuture<'_, VeloxResult<String>> {
         let (caller_id, worker) = (caller_id.to_string(), worker.to_string());
         Box::pin(async move { self.sleep_worker(&caller_id, &worker).await })
+    }
+
+    fn remove_worker_session(
+        &self,
+        caller_id: &str,
+        worker: &str,
+        discard_uncommitted: bool,
+    ) -> BoxFuture<'_, VeloxResult<String>> {
+        let (caller_id, worker) = (caller_id.to_string(), worker.to_string());
+        Box::pin(async move {
+            self.remove_worker(&caller_id, &worker, discard_uncommitted)
+                .await
+        })
     }
 
     // == Lane I ==

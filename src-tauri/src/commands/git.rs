@@ -154,16 +154,20 @@ pub fn remove_session_worktree(
         )));
     }
 
-    // Close the session first so the PTY releases its CWD handle on Windows before `git worktree remove`.
-    state.sessions.close_session(&app, &session_id)?;
-    state.team.sync_local_sessions_now();
-
-    ops::remove_worktree(
+    // Stop the PTY first so it releases its CWD handle on Windows. The tab goes away only once the
+    // folder is deleted: if that fails, it stays asleep and the user can try again.
+    state.sessions.sleep_session(&app, &session_id)?;
+    let removed = ops::remove_worktree(
         &worktree,
         RemoveWorktreeMode::Delete,
         discard_uncommitted,
         delete_unmerged_branch,
-    )
+    );
+    if removed.is_ok() {
+        state.sessions.close_session(&app, &session_id)?;
+    }
+    state.team.sync_local_sessions_now();
+    removed
 }
 
 /// Sends a code review summary to a live session using the exact same bracketed-paste +

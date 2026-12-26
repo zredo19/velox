@@ -547,6 +547,21 @@ pub trait TeamApi: Send + Sync {
         })
     }
 
+    /// Deletes a worker spawned by `caller_id`: its session, worktree folder, and branch when its
+    /// commits are saved in another one. Returns what was done, for the agent to read.
+    fn remove_worker_session(
+        &self,
+        _caller_id: &str,
+        _worker: &str,
+        _discard_uncommitted: bool,
+    ) -> BoxFuture<'_, VeloxResult<String>> {
+        Box::pin(async {
+            Err(crate::domain::error::VeloxError::InvalidInput(
+                "Removing workers is not supported by this backend".to_string(),
+            ))
+        })
+    }
+
     // == Lane I ==
     /// Queues a worker spawn request for human approval (default) or spawns immediately when
     /// `[orchestration] autoApproveSpawn` is enabled.

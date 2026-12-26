@@ -76,6 +76,11 @@ export interface SessionUpdatedEvent {
   session: SessionRecord;
 }
 
+/** An agent closed one of its workers. */
+export interface SessionClosedEvent {
+  sessionId: string;
+}
+
 /** A tab's PTY could not be started in the background (create/wake return before it). */
 export interface SessionSpawnFailedEvent {
   sessionId: string;

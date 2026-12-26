@@ -332,6 +332,19 @@ impl SessionManager {
         self.sleep_session(&self.stored_app_handle()?, session_id)
     }
 
+    /// Closes a session at an agent's request and tells the UI to drop its tab.
+    pub fn close_session_headless(&self, session_id: &str) -> VeloxResult<()> {
+        let app = self.stored_app_handle()?;
+        self.close_session(&app, session_id)?;
+        let _ = app.emit(
+            "session-closed",
+            SessionClosedEvent {
+                session_id: session_id.to_string(),
+            },
+        );
+        Ok(())
+    }
+
     /// Edits a session's metadata, then persists it and notifies the UI.
     pub fn update_session_headless(
         &self,
@@ -2578,6 +2591,13 @@ struct SessionSpawnFailedEvent {
     message: String,
     /// The tab was removed (failed create) instead of put back to sleep (failed wake).
     removed: bool,
+}
+
+/// Emitted when an agent closed a session, so the UI drops its tab.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionClosedEvent {
+    session_id: String,
 }
 
 /// A background spawn still applies: the tab was not closed or hibernated meanwhile.
