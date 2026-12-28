@@ -287,8 +287,29 @@ test("CI: a link that comes back is not new", async () => {
   const poller = new CiPoller(async () => []);
   await poller.poll([pr], true, 1_000_000);
   await poller.poll([other], true, 1_020_000);
-  await poller.poll([pr], true, 1_200_000);
-  assert.equal(poller.isPending(1_200_000), false);
+  await poller.poll([pr], true, 1_500_000);
+  assert.equal(poller.isPending(1_500_000), false);
+});
+
+test("CI: a poll during a request gets its answer, and its new link is not forgotten", async () => {
+  let answer = (_: CiRun[]) => {};
+  const poller = new CiPoller(() => new Promise((resolve) => (answer = resolve)));
+  const first = poller.poll([], true, 1_000_000);
+  const second = poller.poll([pr], false, 1_002_000);
+  assert.equal(poller.isPending(1_002_000), true);
+  answer([ciRun(1, "in_progress")]);
+  assert.equal((await first).length, 1);
+  assert.equal((await second).length, 1);
+});
+
+test("CI: a linked run that waits stays while the second request fails", async () => {
+  const poller = new CiPoller(async (refs) => {
+    if (refs.length === 0) throw new Error("timeout");
+    return [ciRun(1, "waiting")];
+  });
+  let now = 1_000_000;
+  for (let i = 0; i < 8; i++)
+    assert.equal((await poller.poll([pr], true, (now += 60_000))).length, 1);
 });
 
 test("CI: a re-run of the same run shows its own result", () => {

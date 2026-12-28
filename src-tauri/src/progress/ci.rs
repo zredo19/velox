@@ -19,7 +19,10 @@ const TYPICAL_TTL: Duration = Duration::from_secs(30 * 60);
 const ANSWER_TTL: Duration = Duration::from_secs(15);
 /// The same, for what finished a while ago: only a re-run changes it.
 const SETTLED_TTL: Duration = Duration::from_secs(2 * 60);
+/// Shorter than the retry of a new link in `ciPoller.ts` (`NEW_LINK_RETRY_MS`).
 const MAX_ANSWER_TTL: Duration = Duration::from_secs(5 * 60);
+/// A failure is only shared with the panes that were waiting for the same answer.
+const FAILURE_TTL: Duration = Duration::from_secs(5);
 const SETTLED_AFTER_MINUTES: i64 = 10;
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// Answers kept before the old ones are dropped.
@@ -72,7 +75,7 @@ type TypicalCache = HashMap<(String, u64), (Instant, Option<u64>)>;
 static TYPICAL: LazyLock<Mutex<TypicalCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Last answer to one request. Locked while it is asked, so panes that want the same wait for it.
-type Answer = Arc<Mutex<Option<(Instant, Option<Value>)>>>;
+type Answer = Arc<Mutex<Option<(Instant, Result<Option<Value>, String>)>>>;
 
 static ANSWERS: LazyLock<Mutex<HashMap<String, Answer>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -217,15 +220,19 @@ impl Repo {
             Arc::clone(answers.entry(endpoint.to_ascii_lowercase()).or_default())
         };
         let mut answer = lock(&slot);
-        if let Some((at, value)) = answer.as_ref() {
-            if at.elapsed() < answer_ttl(value.as_ref(), sent_last_hour(), chrono::Utc::now()) {
-                return Ok(value.clone());
+        if let Some((at, result)) = answer.as_ref() {
+            let ttl = match result {
+                Ok(value) => answer_ttl(value.as_ref(), sent_last_hour(), chrono::Utc::now()),
+                Err(_) => FAILURE_TTL,
+            };
+            if at.elapsed() < ttl {
+                return result.clone();
             }
         }
         lock(&SENT).push_back(Instant::now());
-        let value = self.fetch(&endpoint)?;
-        *answer = Some((Instant::now(), value.clone()));
-        Ok(value)
+        let result = self.fetch(&endpoint);
+        *answer = Some((Instant::now(), result.clone()));
+        result
     }
 
     fn fetch(&self, endpoint: &str) -> Result<Option<Value>, String> {

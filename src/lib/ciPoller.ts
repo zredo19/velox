@@ -7,8 +7,11 @@ const IDLE_POLL_MS = 60_000;
 const WAITING_POLL_MS = 300_000;
 /** Links on screen can change often; GitHub is not asked more than once in this time. */
 const MIN_GAP_MS = 10_000;
-/** GitHub takes a while to start the runs of a pull request that was just opened. */
-const NEW_LINK_RETRY_MS = 120_000;
+/**
+ * GitHub takes a while to start the runs of a pull request that was just opened. Longer than the
+ * backend may reuse an answer (`MAX_ANSWER_TTL`), so the last tries get a fresh one.
+ */
+const NEW_LINK_RETRY_MS = 330_000;
 /** A link gone for this long counts as new when it comes back. */
 const KNOWN_LINK_MS = 60 * 60_000;
 /** After this many failed requests in a row the last known state is dropped. */
@@ -24,6 +27,8 @@ export class CiPoller {
   private readonly query: (refs: CiRef[]) => Promise<CiRun[]>;
   private runs: CiRun[] = [];
   private askedAt = 0;
+  /** The request under way, shared with whoever polls meanwhile. */
+  private pending: Promise<CiRun[]> | null = null;
   /** When each link was last present. */
   private knownRefs = new Map<string, number>();
   /** A link nobody has asked about yet. */
@@ -53,6 +58,8 @@ export class CiPoller {
       this.knownRefs.set(key, now);
     }
 
+    if (this.pending) return this.pending;
+
     const active = this.runs.some(isActive) || now < this.retryUntil;
     const waiting = !this.runs.every(isDone);
     if (!active && !waiting && !this.hasNewRef && !working) return this.runs;
@@ -67,8 +74,14 @@ export class CiPoller {
 
     this.hasNewRef = false;
     this.askedAt = now;
+    this.pending = this.ask(refs).finally(() => (this.pending = null));
+    return this.pending;
+  }
+
+  private async ask(refs: CiRef[]): Promise<CiRun[]> {
+    let linked: CiRun[] = [];
     try {
-      const linked = refs.length > 0 ? await this.query(refs) : [];
+      if (refs.length > 0) linked = await this.query(refs);
       this.addKnown(linked);
       // The links may be old, or of other repositories: look at the folder's own commit too.
       if (!linked.some(isActive)) {
@@ -78,7 +91,9 @@ export class CiPoller {
       this.failures = 0;
     } catch {
       this.failures += 1;
-      if (this.failures >= MAX_FAILURES) this.runs = this.runs.filter(isDone);
+      if (this.failures >= MAX_FAILURES) {
+        this.runs = this.runs.filter((run) => isDone(run) || linked.some((l) => l.id === run.id));
+      }
     }
     return this.runs;
   }

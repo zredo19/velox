@@ -51,6 +51,7 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
     let tests: TestProgress | null = null;
     let ci: CiProgress[] = [];
     let ciBusy = false;
+    let ciAgain = false;
     let tasks: TaskProgress | null = null;
     const ciPoller = sessionCiPoller(
       sessionId,
@@ -134,7 +135,10 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
 
     /** Runs beside the tests: GitHub can take many seconds to answer. */
     const refreshCi = async () => {
-      if (ciBusy) return;
+      if (ciBusy) {
+        ciAgain = true;
+        return;
+      }
       ciBusy = true;
       const runs = await ciPoller.poll(
         ciRefs(sessionId),
@@ -149,7 +153,11 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
         .slice(0, MAX_CI_ITEMS)
         .map((r) => ciProgress(r, now));
       publish();
-      if (!busy && !timer && shouldPoll()) schedule();
+      if (ciAgain) {
+        // A link may have appeared meanwhile.
+        ciAgain = false;
+        void refreshCi();
+      } else if (!busy && !timer && shouldPoll()) schedule();
     };
 
     const tick = async () => {
