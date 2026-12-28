@@ -18,6 +18,7 @@ import { useT } from "../../i18n";
 import { KeepAwakeMenuItem } from "./KeepAwakeButton"; // == Lane S ==
 
 export type ContextMenuState =
+  | { kind: "all"; x: number; y: number }
   | { kind: "session"; sessionId: string; x: number; y: number }
   | { kind: "workspace"; workspaceId: string; x: number; y: number };
 
@@ -44,6 +45,8 @@ export interface SidebarContextMenuProps {
   onMoveSessionToWorkspace?: (session: SessionRecord, workspace: WorkspaceConfig) => void;
   onMoveSessionToOther?: (session: SessionRecord) => void;
   onCloseSession: (id: string) => void;
+  /** Asks for confirmation before closing every session. */
+  onCloseAllSessions: () => void;
   expandWorkspace: (id: string) => void;
   onOpenLauncherForWorkspace?: (workspace: WorkspaceConfig) => void;
   onWorkspaceRenameStart: (ws: WorkspaceConfig) => void;
@@ -73,6 +76,7 @@ export function SidebarContextMenu({
   onMoveSessionToWorkspace,
   onMoveSessionToOther,
   onCloseSession,
+  onCloseAllSessions,
   expandWorkspace,
   onOpenLauncherForWorkspace,
   onWorkspaceRenameStart,
@@ -80,7 +84,22 @@ export function SidebarContextMenu({
 }: SidebarContextMenuProps) {
   const t = useT();
 
-  if (!menuSession && !menuWorkspace) return null;
+  if (!menuSession && !menuWorkspace && contextMenu.kind !== "all") return null;
+
+  const closeAllItem = (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        onCloseMenu();
+        onCloseAllSessions();
+      }}
+      className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-danger-text)] hover:bg-[var(--velox-danger-bg)] flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+    >
+      <Trash2 className="w-3.5 h-3.5" />
+      <span>{t("sidebar.menu.closeAll")}</span>
+    </button>
+  );
 
   return (
     <div
@@ -93,6 +112,8 @@ export function SidebarContextMenu({
         visibility: menuPos ? "visible" : "hidden",
       }}
     >
+      {contextMenu.kind === "all" && closeAllItem}
+
       {menuSession && (
         <>
           <button
@@ -287,6 +308,7 @@ export function SidebarContextMenu({
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t("sidebar.menu.close")}</span>
           </button>
+          {closeAllItem}
         </>
       )}
 

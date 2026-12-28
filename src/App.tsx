@@ -34,6 +34,7 @@ import {
   saveSceneIntensity,
   type SceneIntensity,
 } from "./themes/sceneIntensity";
+import { closeAllSessions, summarizeCloseAll } from "./lib/closeAllSessions";
 import type { AgentActivity } from "./lib/agentActivity";
 import {
   playCompletionSound,
@@ -137,6 +138,9 @@ const CloseWorktreeDialog = lazy(() =>
   import("./components/changes/CloseWorktreeDialog").then((m) => ({
     default: m.CloseWorktreeDialog,
   })),
+);
+const CloseAllDialog = lazy(() =>
+  import("./components/sidebar/CloseAllDialog").then((m) => ({ default: m.CloseAllDialog })),
 );
 // HUD show-off mode: its code and CSS load only when it is turned on.
 const HudMode = lazy(() => import("./hud/HudMode"));
@@ -378,6 +382,25 @@ export function App() {
     },
     [closeSession, showToast, t],
   );
+
+  /** Sessions the "close all" dialog was opened for; ones created later are left alone. */
+  const [closeAllIds, setCloseAllIds] = useState<ReadonlySet<string> | null>(null);
+  const handleAskCloseAll = useCallback(
+    () => setCloseAllIds(new Set(sessionsLatestRef.current.map((s) => s.id))),
+    [],
+  );
+  const handleCancelCloseAll = useCallback(() => setCloseAllIds(null), []);
+  const handleConfirmCloseAll = async () => {
+    if (!closeAllIds) return;
+    const failed = await closeAllSessions(
+      sessionsLatestRef.current.filter((s) => closeAllIds.has(s.id)),
+      activeSessionId,
+      // Worktree folders and branches are always kept here: deleting them has its own dialog.
+      (s) => (s.worktree ? closeWorktreeSession(s.id, "keep") : closeSession(s.id)),
+    );
+    setCloseAllIds(null);
+    if (failed > 0) showToast(t("sidebar.closeAll.failed", { count: failed }), 6000);
+  };
   const workingSinceRef = useRef<Record<string, number>>({});
   const completionSoundEnabledRef = useRef(true);
   completionSoundEnabledRef.current = config?.completionSound ?? true;
@@ -1385,6 +1408,7 @@ export function App() {
             onWakeSession={handleWakeLocalSession}
             onSleepSession={sleepSession}
             onCloseSession={guardedCloseSession}
+            onCloseAllSessions={handleAskCloseAll}
             onRenameSession={renameSession}
             onMoveSessionToWorkspace={handleMoveSessionToWorkspace}
             onMoveSessionToOther={handleMoveSessionToOther}
@@ -1716,6 +1740,17 @@ export function App() {
             hierarchy={hierarchy}
             onApply={applyVassals}
             onClose={closeLeaderPicker}
+          />
+        )}
+
+        {closeAllIds && (
+          <CloseAllDialog
+            summary={summarizeCloseAll(
+              sessions.filter((s) => closeAllIds.has(s.id)),
+              activity,
+            )}
+            onCancel={handleCancelCloseAll}
+            onConfirm={handleConfirmCloseAll}
           />
         )}
 
