@@ -74,6 +74,7 @@ export interface SidebarProps {
   onWakeSession: (id: string) => void;
   onSleepSession: (id: string) => void;
   onCloseSession: (id: string) => void;
+  onCloseAllSessions: () => void;
   onRenameSession: (id: string, title: string) => void;
   onMoveSessionToWorkspace?: (session: SessionRecord, workspace: WorkspaceConfig) => void;
   onMoveSessionToOther?: (session: SessionRecord) => void;
@@ -135,6 +136,7 @@ export const Sidebar = memo(function Sidebar({
   onWakeSession,
   onSleepSession,
   onCloseSession,
+  onCloseAllSessions,
   onRenameSession,
   onMoveSessionToWorkspace,
   onMoveSessionToOther,
@@ -490,6 +492,12 @@ export const Sidebar = memo(function Sidebar({
     },
     [],
   );
+
+  const handleListContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (sessions.length === 0) return;
+    e.preventDefault();
+    setContextMenu({ kind: "all", x: e.clientX, y: e.clientY });
+  };
 
   const handleRowSelect = useCallback(
     (session: SessionRecord, clickDetail: number) => {
@@ -867,7 +875,10 @@ export const Sidebar = memo(function Sidebar({
       ref={asideRef}
       className="velox-sidebar w-[276px] shrink-0 flex flex-col h-full select-none overflow-hidden"
     >
-      <div className="flex items-center justify-between h-13 pl-4 pr-3">
+      <div
+        onContextMenu={handleListContextMenu}
+        className="flex items-center justify-between h-13 pl-4 pr-3"
+      >
         <div className="flex items-baseline gap-2 min-w-0">
           <span className="text-[14px] font-semibold tracking-[-0.02em] text-[var(--velox-ink)] truncate">
             {t("sidebar.sessions")}
@@ -954,6 +965,10 @@ export const Sidebar = memo(function Sidebar({
       {/* Session & Workspace list */}
       <div
         ref={listScrollRef}
+        onContextMenu={(e) => {
+          // Only the empty space of the list: rows and folders have their own menus.
+          if (e.target === e.currentTarget) handleListContextMenu(e);
+        }}
         style={{ contain: "layout style" }}
         className="flex-1 overflow-y-auto overflow-x-hidden px-2 pt-1 pb-3 space-y-1"
       >
@@ -1332,7 +1347,7 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       {/* Rich context menu (session or workspace) */}
-      {contextMenu && (menuSession || menuWorkspace) && (
+      {contextMenu && (contextMenu.kind === "all" || menuSession || menuWorkspace) && (
         <SidebarContextMenu
           contextMenu={contextMenu}
           menuRef={menuRef}
@@ -1356,6 +1371,7 @@ export const Sidebar = memo(function Sidebar({
           onMoveSessionToWorkspace={onMoveSessionToWorkspace}
           onMoveSessionToOther={onMoveSessionToOther}
           onCloseSession={onCloseSession}
+          onCloseAllSessions={onCloseAllSessions}
           expandWorkspace={expandWorkspace}
           onOpenLauncherForWorkspace={onOpenLauncherForWorkspace}
           onWorkspaceRenameStart={handleWorkspaceRenameStart}
