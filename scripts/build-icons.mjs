@@ -65,8 +65,13 @@ function logo() {
  */
 function phoneDrawing() {
   const svg = readFileSync(source(full), "utf8");
-  const filled = svg.replace(/d="M512 256C[^"]*Z"/, 'd="M0 0H512V512H0Z"').replace("scale(0.8)", "scale(0.66)");
-  if (filled === svg) throw new Error(`${full} has no background tile: phones need one`);
+  // Some drawings also use the tile as a clip path, so every copy of it has to grow.
+  const tile = /d="M512 256C[^"]*Z"/g;
+  const foxScale = /scale\(([\d.]+)\)/;
+  if (!tile.test(svg) || !foxScale.test(svg)) throw new Error(`${full} has no background tile: phones need one`);
+  const filled = svg
+    .replace(tile, 'd="M0 0H512V512H0Z"')
+    .replace(foxScale, (_, scale) => `scale(${Math.min(Number(scale), 0.66)})`);
   const file = join(tmp, "phone.svg");
   writeFileSync(file, filled);
   return file;
