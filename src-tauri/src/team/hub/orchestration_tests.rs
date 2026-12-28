@@ -427,6 +427,8 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     for part in [
         agents,
         "always wins",
+        "Before acting, look for a way to split the request",
+        "Stay solo for a question",
         "never invent parts to fill it",
         "Effort, per part: low",
         "Model, per part:",
