@@ -310,7 +310,7 @@ describe("Sidebar redesign & 144fps icon animation invariants", () => {
 
   it("keeps hidden SidebarSessionRow secondary actions out of keyboard Tab order and a11y tree at rest", () => {
     const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
-    const dockLine = row.match(/className=\{`velox-row-actions[^`\n]*/)?.[0] ?? "";
+    const dockLine = row.match(/className="velox-row-actions[^"\n]*/)?.[0] ?? "";
     assert.ok(dockLine.length > 0, "expected velox-row-actions dock in SidebarSessionRow");
     assert.match(
       dockLine,

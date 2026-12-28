@@ -1131,7 +1131,7 @@ export const en = {
   "settings.requiresRestart": "Applies after restarting Velox",
   "settings.appliesNewSessions": "Applies to new sessions",
   "settings.agentCrew.title": "Show agent mascots",
-  "settings.agentCrew.desc": "Pixel critters at the bottom of the sidebar for quick agent launches",
+  "settings.agentCrew.desc": "Agent icons at the bottom of the sidebar for quick launches",
   "settings.mcp.openDrawer": "Open MCP backends panel",
   "settings.usage.openAdvanced": "Manage accounts & custom meters…",
   "settings.usage.summary": "Control the compact plan-usage chip in the title bar.",

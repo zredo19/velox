@@ -54,10 +54,6 @@
   --velox-agent-opencode-muted: #87827E;
   --velox-agent-shell: #94A3B8;
   --velox-agent-shell-muted: #52607A;
-  --velox-crew-oc-body: #EDEAE6;
-  --velox-crew-oc-light: #FFFFFF;
-  --velox-crew-oc-dark: #5C5855;
-  --velox-crew-oc-eye: #FDFCFC;
 }
 
 /* ---- Dark Mode Themes ---------------------------------------------------------------- */
@@ -372,10 +368,6 @@
   --velox-agent-opencode-muted: #6C6661;
   --velox-agent-shell: #3B495E;
   --velox-agent-shell-muted: #75869C;
-  --velox-crew-oc-body: #4C4844;
-  --velox-crew-oc-light: #6E6863;
-  --velox-crew-oc-dark: #B5B0AA;
-  --velox-crew-oc-eye: #FAFAF9;
 }
 
 /* Light: Velox Slate (explicit block so nested previews never inherit another light theme) */
@@ -893,17 +885,16 @@ main[data-velox-scene-main] {
   background-color: color-mix(in srgb, var(--velox-surface) 66%, transparent);
 }
 
-/* ---- The white pill: whatever is chosen or primary, in the sidebar and the title bar ---- */
+/* ---- The tinted pill: whatever is chosen or primary, in the sidebar and the title bar ---- */
 
-/* One pill for the whole list. It slides from row to row (see useSelectionPill). */
+/* One pill for the whole list. It slides from row to row (see useSelectionPill). It is a veil of
+ * the theme's own colors, so the background shows through it and the row's ink never changes. */
 .velox-selection-pill {
   position: absolute;
   top: 0;
   left: 0;
   opacity: 0;
   border-radius: 14px;
-  background-color: var(--velox-pill-solid);
-  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.45);
   pointer-events: none;
   transition: opacity 160ms ease;
 }
@@ -917,80 +908,46 @@ main[data-velox-scene-main] {
     opacity 160ms ease;
 }
 
-[data-color-mode="light"] .velox-selection-pill {
-  box-shadow:
-    0 6px 16px -8px rgba(15, 23, 42, 0.34),
-    0 1px 2px rgba(15, 23, 42, 0.08);
-}
-
-/* Everything on a white pill is dark ink, also in the dark themes. */
-.velox-row-selected,
+.velox-selection-pill,
+.velox-row-solid,
 .velox-round:is([aria-pressed="true"], [aria-expanded="true"], [data-on]):not(.velox-mode-toggle, [data-soft]) {
-  --velox-ink: #12151C;
-  --velox-ink-secondary: #3A4152;
-  --velox-ink-soft: #4A5162;
-  --velox-ink-muted: #596073;
-  --velox-ink-faint: #666D7F;
-  --velox-surface: var(--velox-pill-solid);
-  --velox-canvas: #FFFFFF;
-  --velox-elevated: #FFFFFF;
-  --velox-active: #FFFFFF;
-  --velox-border-subtle: rgba(15, 23, 42, 0.09);
-  --velox-border: rgba(15, 23, 42, 0.14);
-  --velox-border-strong: rgba(15, 23, 42, 0.22);
-  --velox-tint-subtle: rgba(15, 23, 42, 0.04);
-  --velox-tint: rgba(15, 23, 42, 0.07);
-  --velox-tint-strong: rgba(15, 23, 42, 0.11);
-  --velox-accent-soft: #3A4152;
-  --velox-danger-text: #AE1634;
-  --velox-warning-text: #934105;
-  --velox-success-text: #046549;
-  --velox-peer-text: #934105;
-  --velox-profile-work: #09615A;
-  --velox-profile-work-bg: rgba(13, 148, 136, 0.15);
-  --velox-profile-other: #92154C;
-  --velox-profile-other-bg: rgba(219, 39, 119, 0.13);
-  --velox-shadow-popover: 0 4px 12px -6px rgba(15, 23, 42, 0.3);
-  --velox-agent-claude: #C8532F;
-  --velox-agent-agy: #1D58DB;
-  --velox-agent-codex: #0A8452;
-  --velox-agent-opencode: #2E2A27;
-  --velox-agent-opencode-inner: #A39D97;
-  --velox-agent-opencode-muted: #6C6661;
-  --velox-agent-shell: #3B495E;
+  background-color: color-mix(in srgb, color-mix(in srgb, var(--velox-accent) 55%, var(--velox-ink)) 17%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, color-mix(in srgb, var(--velox-accent) 65%, var(--velox-ink)) 26%, transparent);
 }
 
-.velox-row-solid {
-  background-color: var(--velox-pill-solid);
+/* The row's actions sit on the row itself: the text fades out under them instead of a box
+ * covering it. `--dock` is the width of the buttons. */
+.velox-row:has(> .velox-row-actions):is(:hover, :focus-within) > .velox-row-text {
+  mask-image: linear-gradient(90deg, #000 calc(100% - var(--dock) - 20px), transparent calc(100% - var(--dock)));
 }
 
-/* The ink turns while the pill arrives, not before it. */
-.velox-row span {
-  transition: color 180ms ease;
+/* When a session is opened its actions wait for the pill to arrive. Hidden, not only
+ * transparent: nobody should be able to press a button that cannot be seen. */
+.velox-row-selected > .velox-row-actions {
+  animation: velox-row-actions-in 180ms var(--velox-ease-out) 360ms backwards;
+}
+
+@keyframes velox-row-actions-in {
+  from {
+    opacity: 0;
+    visibility: hidden;
+  }
 }
 
 .velox-primary-pill {
-  color: #12151C;
-  background-color: var(--velox-pill-solid);
+  color: var(--velox-ink);
+  background-color: color-mix(in srgb, var(--velox-accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--velox-accent) 34%, transparent);
   transition:
     background-color 180ms ease,
     transform 240ms var(--velox-ease-spring);
 }
 
 .velox-primary-pill:hover {
-  background-color: color-mix(in srgb, var(--velox-pill-solid) 86%, var(--velox-accent));
+  background-color: color-mix(in srgb, var(--velox-accent) 28%, transparent);
 }
 
-[data-color-mode="light"] .velox-primary-pill {
-  color: #FFFFFF;
-  background-color: var(--velox-ink);
-}
-
-[data-color-mode="light"] .velox-primary-pill:hover {
-  background-color: color-mix(in srgb, var(--velox-ink) 84%, var(--velox-accent));
-}
-
-/* A quiet round control. Pressed or open, it becomes the white pill. */
+/* A quiet round control. Pressed or open, it becomes the tinted pill. */
 .velox-round {
   color: var(--velox-ink-secondary);
   transition:
@@ -1005,15 +962,7 @@ main[data-velox-scene-main] {
 }
 
 .velox-round:is([aria-pressed="true"], [aria-expanded="true"], [data-on]):not(.velox-mode-toggle, [data-soft]) {
-  color: #12151C;
-  background-color: var(--velox-pill-solid);
-}
-
-/* White on a pale bar says little: in light mode the accent draws its edge. */
-[data-color-mode="light"] .velox-round:is([aria-pressed="true"], [aria-expanded="true"], [data-on]):not(.velox-mode-toggle, [data-soft]) {
-  box-shadow:
-    inset 0 0 0 1.5px color-mix(in srgb, var(--velox-accent) 60%, transparent),
-    0 4px 12px -6px rgba(15, 23, 42, 0.4);
+  color: var(--velox-ink);
 }
 
 /* Holds related controls together, as one lozenge apart from the rest. */
@@ -1286,79 +1235,34 @@ main[data-velox-scene-main] {
 
 /* ---- The crew at the foot of the sidebar --------------------------------------------- */
 
-.velox-crew::before {
-  /* The ground they stand on. */
-  content: "";
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 15px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--velox-border-strong), transparent);
-}
-
-.velox-crew-critter {
-  position: relative;
+.velox-crew-button {
   display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
   cursor: pointer;
-  transform-origin: 50% 100%;
-  transition: filter 160ms ease;
+  opacity: 0.72;
+  transition:
+    opacity 180ms ease,
+    background-color 180ms ease,
+    transform 240ms var(--velox-ease-spring);
 }
 
-.velox-crew-critter:hover {
-  filter: brightness(1.12);
+.velox-crew-button:is(:hover, :focus-visible) {
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--velox-ink) 9%, transparent);
+  transform: translateY(-2px);
 }
 
-[data-color-mode="light"] .velox-crew-critter:hover {
-  filter: brightness(0.92) saturate(1.15);
+.velox-crew-button:active {
+  transform: scale(0.92);
 }
 
-.velox-crew-critter[data-act="hop"],
-.velox-crew-critter:hover {
-  animation: velox-crew-hop 560ms cubic-bezier(0.3, 0.7, 0.4, 1);
-}
-
-.velox-crew-eyes {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.velox-crew-critter[data-act="blink"] .velox-crew-eyes {
-  animation: velox-crew-blink 220ms ease-in-out;
-}
-
-@keyframes velox-crew-hop {
-  0% {
-    transform: translateY(0) scale(1, 1);
-  }
-
-  18% {
-    transform: translateY(0) scale(1.1, 0.88);
-  }
-
-  45% {
-    transform: translateY(-6px) scale(0.94, 1.07);
-  }
-
-  72% {
-    transform: translateY(0) scale(1.07, 0.93);
-  }
-
-  100% {
-    transform: translateY(0) scale(1, 1);
-  }
-}
-
-@keyframes velox-crew-blink {
-
-  0%,
-  100% {
-    transform: scaleY(1);
-  }
-
-  50% {
-    transform: scaleY(0.15);
-  }
+/* Flat marks: no halo at the foot of the sidebar. */
+.velox-crew-button svg {
+  filter: none !important;
 }
 
 /* == Lane T: sleeping session agent icons (crisp grayscale, never washed out on light themes) == */
@@ -1399,10 +1303,6 @@ main[data-velox-scene-main] {
 
   .velox-sidebar-crew-row .velox-crew {
     padding: 6px 8px 10px 12px;
-  }
-
-  .velox-sidebar-crew-row .velox-crew::before {
-    bottom: 9px;
   }
 }
 

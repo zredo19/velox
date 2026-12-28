@@ -38,16 +38,24 @@ describe("light chrome parity", () => {
     assert.match(ruleBody(".velox-empty-veil"), /mix-blend-mode:\s*screen/);
   });
 
-  it("marks the open session with one sliding pill whose contents are dark ink in every theme", () => {
-    assert.match(ruleBody(".velox-selection-pill"), /var\(--velox-pill-solid\)/);
+  it("marks the open session with one sliding pill of the theme's own colors, never a solid one", () => {
+    const tint = css.match(/\n\.velox-selection-pill,\r?\n\.velox-row-solid,[^{]*\{([^}]*)\}/)?.[1] ?? "";
+    assert.match(tint, /background-color: color-mix\(.*var\(--velox-accent\).*, transparent\)/);
+    assert.match(ruleBody("\n.velox-primary-pill"), /background-color: color-mix\(.*, transparent\)/);
+    assert.doesNotMatch(css, /--velox-pill-solid|\.velox-row-selected[^>{]*\{\s*--velox-ink/);
     assert.match(ruleBody(".velox-selection-pill[data-slide]"), /transform \d+ms/);
-    assert.match(css, /\n\.velox-row-selected,[^{]*\{\s*--velox-ink:\s*#12151C/);
     const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
     assert.doesNotMatch(
       reduced,
       /velox-selection-pill|velox-sidebar-shell/,
       'Windows "Best performance" sets reduced motion for everyone: these short slides stay',
     );
+  });
+
+  it("shows the actions of a session just opened only once the pill has arrived", () => {
+    const delay = ruleBody(".velox-row-selected > .velox-row-actions").match(/(\d+)ms backwards/)?.[1];
+    assert.ok(Number(delay) >= 340, `actions come after the 380ms slide, got ${delay}`);
+    assert.match(css, /@keyframes velox-row-actions-in \{\s*from \{[^}]*visibility: hidden/);
   });
 
   it("keeps the light title bar crumb translucent and the lit row of Settings", () => {

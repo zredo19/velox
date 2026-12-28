@@ -1129,7 +1129,7 @@ export const es: Record<MessageKey, string> = {
   "settings.requiresRestart": "Aplica al reiniciar Velox",
   "settings.appliesNewSessions": "Aplica a nuevas sesiones",
   "settings.agentCrew.title": "Mostrar mascotas de agentes",
-  "settings.agentCrew.desc": "Bichitos pixel art al pie de la barra lateral para lanzar agentes rápido",
+  "settings.agentCrew.desc": "Iconos de los agentes al pie de la barra lateral para lanzarlos rápido",
   "settings.mcp.openDrawer": "Abrir panel de backends MCP",
   "settings.usage.openAdvanced": "Administrar cuentas y medidores personalizados…",
   "settings.usage.summary": "Controla el indicador compacto de uso de planes en la barra superior.",

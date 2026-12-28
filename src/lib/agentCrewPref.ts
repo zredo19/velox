@@ -35,7 +35,7 @@ function subscribe(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-/** Reactive preference for showing the pixel AgentCrew footer in the sidebar (on by default). */
+/** Reactive preference for showing the AgentCrew footer in the sidebar (on by default). */
 export function useShowAgentCrew(): boolean {
   return useSyncExternalStore(subscribe, getShowAgentCrew, () => true);
 }

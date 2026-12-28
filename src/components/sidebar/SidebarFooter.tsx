@@ -175,7 +175,7 @@ export const SidebarFooter = memo(function SidebarFooter({
           }
         >
           <AgentCrew
-            onCritterClick={onLaunchAgentKind}
+            onLaunch={onLaunchAgentKind}
             className={showHibernate ? "flex-1 min-w-0" : undefined}
           />
           {showHibernate && (

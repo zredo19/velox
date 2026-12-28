@@ -211,6 +211,9 @@ export const SessionRow = memo(function SessionRow({
     ) : null;
   })();
 
+  // Keep awake, sleep and close are always there (24px each, 2px apart).
+  const actionCount = 3 + (teamEnabled ? 1 : 0) + (onOpenLeaderPicker ? 1 : 0);
+
   const rowCard = (
     <div
       ref={depth > 0 ? undefined : setRowRef}
@@ -298,7 +301,10 @@ export const SessionRow = memo(function SessionRow({
       </div>
 
       {/* Main text stack: full horizontal width at rest (no RAM pill stealing space) */}
-      <div className="flex-1 min-w-0">
+      <div
+        className="velox-row-text flex-1 min-w-0"
+        style={{ "--dock": `${actionCount * 26}px` } as React.CSSProperties}
+      >
         {isRenaming ? (
           <input
             ref={renameInputRef}
@@ -401,9 +407,7 @@ export const SessionRow = memo(function SessionRow({
       {/* Smooth 144fps GPU-composited hover & focus-within secondary actions dock (invisible at rest so Shift+Tab never lands on hidden Close/Sleep) */}
       {!isRenaming && (
         <div
-          className={`velox-row-actions flex items-center gap-0.5 absolute right-1.5 top-1/2 -translate-y-1/2 pl-1.5 pr-1 py-0.5 rounded-[8px] border border-[var(--velox-border)] shadow-[var(--velox-shadow-popover)] invisible opacity-0 translate-x-1.5 pointer-events-none group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 group-focus-within:translate-x-0 group-focus-within:pointer-events-auto transition-[opacity,transform,visibility] duration-150 ease-[var(--velox-ease-out)] ${
-            isActive ? "bg-[var(--velox-active)]" : "bg-[var(--velox-elevated)]"
-          }`}
+          className="velox-row-actions flex items-center gap-0.5 absolute right-1.5 top-1/2 -translate-y-1/2 invisible opacity-0 translate-x-1.5 pointer-events-none group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 group-focus-within:translate-x-0 group-focus-within:pointer-events-auto transition-[opacity,transform,visibility] duration-150 ease-[var(--velox-ease-out)]"
         >
         {teamEnabled && (
           <button
