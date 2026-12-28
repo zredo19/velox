@@ -135,6 +135,8 @@ pub fn remove_session_worktree(
     };
 
     if mode == RemoveWorktreeMode::Keep {
+        // First, so that a failure here does not leave the folder to the automatic cleanup.
+        crate::git::cleanup::mark_kept(std::path::Path::new(&worktree.path))?;
         state.sessions.close_session(&app, &session_id)?;
         state.team.sync_local_sessions_now();
         return Ok(RemoveWorktreeResult {

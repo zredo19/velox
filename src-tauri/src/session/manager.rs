@@ -85,6 +85,16 @@ pub struct SessionManager {
     next_spawn_token: AtomicU64,
 }
 
+/// Saves every worktree folder from the automatic cleanup: its session may be one that was lost.
+fn keep_all_worktrees(configured_root: &str) {
+    let root = crate::git::slug::resolve_worktree_root(configured_root);
+    for folder in crate::git::cleanup::worktree_folders(&root) {
+        if let Err(err) = crate::git::cleanup::mark_kept(&folder) {
+            tracing::warn!(path = %folder.display(), %err, "Could not mark a worktree to be kept");
+        }
+    }
+}
+
 impl SessionManager {
     pub fn new(config: VeloxConfig) -> Self {
         let presets = build_default_presets();
@@ -97,9 +107,13 @@ impl SessionManager {
             // Before load_sessions() turns every entry into Sleeping.
             restore_awake = awake_session_ids();
             match load_sessions() {
-                Ok(mut loaded) => {
+                Ok((mut loaded, from_backup)) => {
                     // An empty list may also mean that the file was lost.
-                    sessions_restored = !loaded.is_empty();
+                    sessions_restored = !loaded.is_empty() && !from_backup;
+                    if from_backup {
+                        // The next start will not know that sessions may be missing.
+                        keep_all_worktrees(&config.git.worktree_root);
+                    }
                     for id in close_relayed_leftovers(&mut loaded) {
                         tracing::info!(session_id = %id, "Closed a session that a fresh one took over");
                         remove_session_files(&id);

@@ -21,10 +21,15 @@ const CLOSE_AFTER_STOP: Duration = Duration::from_secs(2);
 /// Handover state of the session being replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RelayPhase {
-    /// The fresh session is starting. `stopped`: the old one already ended its turn.
-    Starting { stopped: bool },
+    /// The fresh session is starting. `stopped`: the old one already ended its turn. `kept`: the
+    /// user wrote to it meanwhile, which the handoff does not have.
+    Starting { stopped: bool, kept: bool },
     /// Handed over; closes when its current turn ends.
     CloseOnStop,
+    /// Its last turn ended: closes in a moment.
+    Closing,
+    /// Handed over, but the user went on writing in it: it stays open until Velox restarts.
+    KeptOpen,
     /// Did not work: do not ask again on every turn.
     Failed,
 }
@@ -238,12 +243,32 @@ impl TeamHub {
     /// closed now. One lock for check and update, so a `Stop` arriving meanwhile is not lost.
     pub(super) fn close_relay(&self, session_id: &str) -> bool {
         let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
-        if relays.get(session_id) == Some(&RelayPhase::Starting { stopped: true }) {
-            relays.remove(session_id);
-            return true;
+        let next = match relays.get(session_id) {
+            Some(RelayPhase::Starting { kept: true, .. }) => RelayPhase::KeptOpen,
+            Some(RelayPhase::Starting { stopped: true, .. }) => RelayPhase::Closing,
+            _ => RelayPhase::CloseOnStop,
+        };
+        relays.insert(session_id.to_string(), next);
+        next == RelayPhase::Closing
+    }
+
+    /// A session being replaced starts another turn: it must not close in the middle of it, nor at
+    /// all when the user asked for something there.
+    fn note_turn_during_relay(&self, session_id: &str, from_user: bool) {
+        let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(phase) = relays.get_mut(session_id) else {
+            return;
+        };
+        match phase {
+            RelayPhase::Starting { stopped, kept } => {
+                *stopped = false;
+                *kept |= from_user;
+            }
+            RelayPhase::CloseOnStop | RelayPhase::Closing => {
+                *phase = if from_user { RelayPhase::KeptOpen } else { RelayPhase::CloseOnStop };
+            }
+            RelayPhase::KeptOpen | RelayPhase::Failed => {}
         }
-        relays.insert(session_id.to_string(), RelayPhase::CloseOnStop);
-        false
     }
 
     /// `(worker, spawner)` for every session spawned by another one. A spawner that handed over is
@@ -354,17 +379,16 @@ impl TeamHub {
         let event = str_field(payload, &["hook_event_name", "hookEventName"]);
 
         if event != "Stop" {
-            if !cfg.auto_orchestrate || self.is_spawned_worker(session) {
-                return None;
-            }
             let prompt = str_field(payload, &["prompt", "lastUserInput"]);
-            if agent == "agy" {
-                // AGY fires before every model call: only the first one of a prompt counts.
+            // AGY fires before every model call: only the first one of a prompt counts.
+            let is_new = agent != "agy" || {
                 let mut seen = self.agy_prompts.lock().unwrap_or_else(|e| e.into_inner());
-                if seen.get(session_id).is_some_and(|p| p == prompt) {
-                    return None;
-                }
-                seen.insert(session_id.to_string(), prompt.to_string());
+                let last = seen.insert(session_id.to_string(), prompt.to_string());
+                last.as_deref() != Some(prompt)
+            };
+            self.note_turn_during_relay(session_id, is_new && is_user_request(prompt));
+            if !is_new || !cfg.auto_orchestrate || self.is_spawned_worker(session) {
+                return None;
             }
             return is_user_request(prompt)
                 .then(|| prompt_reply(agent, self.orchestration_policy(session_id, &sessions)));
@@ -373,17 +397,17 @@ impl TeamHub {
         {
             let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
             match relays.get_mut(session_id) {
-                Some(RelayPhase::Starting { stopped }) => {
+                Some(RelayPhase::Starting { stopped, .. }) => {
                     *stopped = true;
                     return None;
                 }
-                Some(RelayPhase::CloseOnStop) => {
-                    relays.remove(session_id);
+                Some(phase @ RelayPhase::CloseOnStop) => {
+                    *phase = RelayPhase::Closing;
                     drop(relays);
                     self.close_soon(session_id);
                     return None;
                 }
-                Some(RelayPhase::Failed) => return None,
+                Some(RelayPhase::Closing | RelayPhase::KeptOpen | RelayPhase::Failed) => return None,
                 None => {}
             }
         }
@@ -420,6 +444,13 @@ impl TeamHub {
         let id = session_id.to_string();
         spawn_on_runtime(async move {
             tokio::time::sleep(CLOSE_AFTER_STOP).await;
+            {
+                let mut relays = hub.relays.lock().unwrap_or_else(|e| e.into_inner());
+                if relays.get(&id) != Some(&RelayPhase::Closing) {
+                    return; // It started another turn meanwhile.
+                }
+                relays.remove(&id);
+            }
             let _ = tokio::task::spawn_blocking(move || {
                 hub.close_relayed(&id);
                 hub.sync_local_sessions_now();
@@ -567,13 +598,14 @@ impl TeamHub {
             let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(
                 relays.get(caller_id),
-                Some(RelayPhase::Starting { .. } | RelayPhase::CloseOnStop)
+                Some(RelayPhase::Starting { .. } | RelayPhase::CloseOnStop | RelayPhase::Closing)
             ) {
                 return Err(VeloxError::InvalidInput(
                     "This session is already being relayed. End your turn.".to_string(),
                 ));
             }
-            relays.insert(caller_id.to_string(), RelayPhase::Starting { stopped: false });
+            let starting = RelayPhase::Starting { stopped: false, kept: false };
+            relays.insert(caller_id.to_string(), starting);
         }
 
         let started = self.write_handoff(&old.id, handoff).and_then(|path| {
@@ -657,6 +689,11 @@ impl TeamHub {
             &json!({ "oldSessionId": old.id, "newSessionId": new.id }),
         );
 
+        // The leader may have been relayed too since then.
+        let leader_id = leader_id.map(|id| {
+            let sessions = self.sessions.list_sessions();
+            successor_of(&sessions, &id).map_or(id, |now| now.id.clone())
+        });
         let leader_is_live = leader_id.as_ref().is_some_and(|id| {
             self.sessions
                 .list_sessions()
@@ -680,6 +717,7 @@ impl TeamHub {
     }
 
     /// Types the handoff into the fresh session, or queues it there when that is not possible now.
+    /// Returns once it was delivered: the old session closes after this.
     async fn deliver_handoff(
         &self,
         new: &SessionRecord,
@@ -696,7 +734,15 @@ impl TeamHub {
             from_session_id: None,
             from_session_query: None,
         };
-        self.send_local_message_inner(retry).await.map(|_| ())
+        // Longer than the queue itself keeps trying, so it always says how it went.
+        let max_wait = LOCAL_QUEUE_TIMEOUT + LOCAL_SEND_WAIT_TIMEOUT;
+        let receipt = self.send_local_message_waiting(retry, max_wait).await?;
+        if receipt.status != LocalMessageStatus::Delivered {
+            return Err(VeloxError::InvalidInput(
+                "the fresh session did not receive the handoff".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     fn leader_of(&self, session_id: &str) -> Option<String> {
@@ -732,7 +778,11 @@ impl TeamHub {
         new: &SessionRecord,
         leader: Option<&str>,
     ) -> VeloxResult<()> {
+        // One at a time: a leader and its worker can be relayed at once.
+        static TRANSFER: Mutex<()> = Mutex::new(());
+        let _one_at_a_time = TRANSFER.lock().unwrap_or_else(|e| e.into_inner());
         let sessions = self.sessions.list_sessions();
+        let leader = leader.map(|id| successor_of(&sessions, id).map_or(id, |now| now.id.as_str()));
         let workers = self.workers_of(&old.id, &sessions);
         let old = sessions.iter().find(|s| s.id == old.id).unwrap_or(old);
         let archived_title = resolve_unique_spawn_title(&format!("{} (anterior)", old.title), &sessions);

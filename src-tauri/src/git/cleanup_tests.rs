@@ -258,6 +258,28 @@ fn untracked_files_with_those_names_are_work() {
 }
 
 #[test]
+fn ignored_files_that_cannot_be_rebuilt_keep_it() {
+    let f = Fixture::new();
+    std::fs::write(f.repo.join(".gitignore"), "node_modules/\n.env*\n/data/\nbuild\n").unwrap();
+    git(&f.repo, &["add", ".gitignore"]);
+    git(&f.repo, &["commit", "-q", "-m", "ignore"]);
+    git(f.folder(), &["merge", "-q", "--ff-only", "main"]);
+    let write = |path: &str| {
+        let path = f.folder().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    };
+    write("node_modules/pkg/index.js");
+    write("packages/app/node_modules/pkg/.env");
+    f.check().expect("an install brings these back");
+    for path in [".env.local", "packages/app/.env", "data/dev.sqlite", "build"] {
+        write(path);
+        f.assert_kept("ignored files");
+        std::fs::remove_file(f.folder().join(path)).unwrap();
+    }
+}
+
+#[test]
 fn finds_worktree_folders_and_their_repository() {
     let f = Fixture::new();
     let root = f.dir.join("worktrees");

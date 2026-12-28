@@ -2,7 +2,9 @@
 //! in it is already in the repository's default branch. Any doubt or git error is a reason to keep
 //! the worktree, so every check here fails with that reason.
 
-use crate::git::ops::{main_checkout_dir, read_status_entries, worktree_admin_dir, StatusEntry};
+use crate::git::ops::{
+    is_removal_leftover, main_checkout_dir, read_status_entries, worktree_admin_dir, StatusEntry,
+};
 use crate::git::runner::{normalize_os_path, run_git, DEFAULT_GIT_TIMEOUT};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -22,6 +24,29 @@ const OPERATION_MARKERS: [&str; 9] = [
     "index.lock",
     "HEAD.lock",
 ];
+
+/// Ignored folders that a build or an install makes again. Any other ignored file, such as `.env`
+/// or a local database, may be the only copy.
+const REBUILDABLE_FOLDERS: [&str; 14] = [
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".codegraph",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".vite",
+    ".cache",
+    "__pycache__",
+    ".pytest_cache",
+    ".venv",
+    "coverage",
+];
+
+/// In git's data folder for a worktree that must outlive its session, so it never dirties the
+/// worktree and goes away with it.
+const KEEP_MARKER: &str = "velox-keep";
 
 /// How many of the latest commits made in a worktree are looked up in its branch.
 const MAX_OWN_COMMITS_CHECKED: usize = 20;
@@ -125,6 +150,9 @@ pub fn check_integrated(
     if let Some(entry) = changed.iter().find(|e| !is_disposable(e)) {
         return Err(format!("it has uncommitted work ({})", entry.path));
     }
+    if let Some(path) = ignored_files(folder)?.iter().find(|p| !is_rebuildable(p)) {
+        return Err(format!("it has ignored files that git does not save ({path})"));
+    }
 
     let has_own_commits = commits_made_in(&admin)
         .iter()
@@ -156,6 +184,19 @@ pub fn restore_disposable_files(folder: &Path) -> Result<(), String> {
     }
 }
 
+/// Leaves the worktree out of the deletion of folders without a session. A folder that is gone or
+/// that git no longer knows has nothing to keep.
+pub fn mark_kept(folder: &Path) -> std::io::Result<()> {
+    match worktree_admin_dir(folder).filter(|dir| dir.is_dir()) {
+        Some(admin) => std::fs::write(admin.join(KEEP_MARKER), ""),
+        None => Ok(()),
+    }
+}
+
+pub fn is_marked_kept(folder: &Path) -> bool {
+    worktree_admin_dir(folder).is_some_and(|admin| admin.join(KEEP_MARKER).exists())
+}
+
 /// Worktree folders under Velox's own root, laid out as `<root>/<repo>/<worktree>`. Links and
 /// junctions are left out: they lead somewhere else.
 pub fn worktree_folders(root: &Path) -> Vec<PathBuf> {
@@ -171,7 +212,7 @@ pub fn worktree_folders(root: &Path) -> Vec<PathBuf> {
     subfolders(root)
         .iter()
         .flat_map(|repo| subfolders(repo.as_path()))
-        .filter(|folder| folder.join(".git").is_file())
+        .filter(|folder| folder.join(".git").is_file() || is_removal_leftover(folder))
         .collect()
 }
 
@@ -343,6 +384,23 @@ fn in_any(dir: &Path, commit: &str, tips: &[String]) -> Result<bool, String> {
 
 fn uncommitted(folder: &Path) -> Result<Vec<StatusEntry>, String> {
     read_status_entries(folder).map_err(|e| e.to_string())
+}
+
+/// Files and folders that git ignores, relative to `folder`. A folder ignored whole ends in `/`.
+fn ignored_files(folder: &Path) -> Result<Vec<String>, String> {
+    let args = ["status", "--porcelain=v1", "-z", "-uall", "--ignored=matching"];
+    Ok(git_text(folder, &args)?
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("!! "))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Only what is inside one of [`REBUILDABLE_FOLDERS`]; a plain file with that name is not.
+fn is_rebuildable(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(folders, _)| {
+        folders.split('/').any(|name| REBUILDABLE_FOLDERS.contains(&name))
+    })
 }
 
 /// Only a tracked file that was modified and not staged.

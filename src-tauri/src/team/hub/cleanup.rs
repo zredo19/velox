@@ -75,7 +75,11 @@ impl TeamHub {
     }
 
     fn delete_worker_if_integrated(&self, id: &str, root: &Path) -> Result<String, String> {
-        let (_, worktree) = self.finished_worker(id, root)?;
+        let (worker, worktree) = self.finished_worker(id, root)?;
+        // An earlier removal, checked back then, that a file in use cut short.
+        if git_ops::is_removal_leftover(Path::new(&worktree.path)) {
+            return self.remove_worker_blocking(&worker, false).map_err(|err| err.to_string());
+        }
         check_worker_worktree(&worktree)?;
         git_cleanup::restore_disposable_files(Path::new(&worktree.path))?;
         // All of it again right before deleting. The session goes last: it changes fastest.
@@ -193,6 +197,14 @@ impl TeamHub {
         root: &Path,
         now: SystemTime,
     ) -> Result<String, String> {
+        if git_ops::is_removal_leftover(folder) {
+            if !is_strictly_inside(folder, root) {
+                return Err("it is outside Velox's worktree folder".to_string());
+            }
+            self.check_unowned(folder)?;
+            git_ops::delete_worktree_folder(folder).map_err(|err| err.to_string())?;
+            return Ok(format!("What was left of {} was deleted.", folder.display()));
+        }
         self.check_abandoned(folder, root, now)?;
         let repo = git_cleanup::main_checkout_of(folder)?;
         git_cleanup::check_integrated(&repo, folder, None)?;
@@ -231,6 +243,9 @@ impl TeamHub {
             return Err("it is outside Velox's worktree folder".to_string());
         }
         self.check_unowned(folder)?;
+        if git_cleanup::is_marked_kept(folder) {
+            return Err("it was marked to be kept".to_string());
+        }
         let age = git_cleanup::last_used(folder).and_then(|at| now.duration_since(at).ok());
         if age.is_none_or(|age| age < ORPHAN_MIN_AGE) {
             return Err("it was used in the last day".to_string());

@@ -375,7 +375,7 @@ async fn old_ids_reach_the_last_session_of_a_chain_after_a_restart() {
 #[tokio::test]
 async fn messages_already_waiting_for_the_old_session_reach_the_fresh_one() {
     let (fake, hub) = setup();
-    hub.set_relay_phase("boss", Some(RelayPhase::Starting { stopped: true }));
+    hub.set_relay_phase("boss", Some(RelayPhase::Starting { stopped: true, kept: false }));
     let (done_tx, done_rx) = oneshot::channel();
     let waiting = QueuedLocalMessage {
         message_id: "m1".to_string(),
@@ -547,13 +547,62 @@ async fn a_leader_deletes_its_own_workers_without_losing_work() {
 async fn closing_a_relay_never_loses_the_old_session_stop() {
     let (_, hub) = setup();
     // Turn already over: close now, nothing left to wait for.
-    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: true }));
+    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: true, kept: false }));
     assert!(hub.close_relay("s1"));
-    assert_eq!(hub.relay_phase("s1"), None);
+    assert_eq!(hub.relay_phase("s1"), Some(RelayPhase::Closing));
     // Still working: close when its turn ends.
-    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: false }));
+    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: false, kept: false }));
     assert!(!hub.close_relay("s1"));
     assert_eq!(hub.relay_phase("s1"), Some(RelayPhase::CloseOnStop));
+}
+
+#[tokio::test]
+async fn writing_to_a_session_being_relayed_keeps_it_open() {
+    let (fake, hub) = setup();
+    let stop = json!({ "hook_event_name": "Stop" });
+    let message = prompt_event("[Velox · mensaje de \"w1\"] listo");
+
+    // While the fresh one starts: a message only postpones the close, the user prevents it.
+    hub.set_relay_phase("boss", Some(RelayPhase::Starting { stopped: true, kept: false }));
+    hub.handle_hook_event("boss", "claude", &message);
+    let phase = RelayPhase::Starting { stopped: false, kept: false };
+    assert_eq!(hub.relay_phase("boss"), Some(phase));
+    hub.handle_hook_event("boss", "claude", &prompt_event("otra cosa"));
+    hub.handle_hook_event("boss", "claude", &stop);
+    assert!(!hub.close_relay("boss"));
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::KeptOpen));
+
+    // In the moment before it closes.
+    hub.set_relay_phase("boss", Some(RelayPhase::CloseOnStop));
+    hub.handle_hook_event("boss", "claude", &stop);
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::Closing));
+    hub.handle_hook_event("boss", "claude", &prompt_event("espera"));
+    tokio::time::sleep(CLOSE_AFTER_STOP + Duration::from_millis(500)).await;
+    assert!(is_live_status(session(&fake, "boss").status));
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::KeptOpen));
+
+    // AGY repeats the same prompt before every model call of the turn that asked for the relay.
+    let call = json!({ "hook_event_name": "PreInvocation", "lastUserInput": "sigue" });
+    hub.set_relay_phase("boss", None);
+    hub.handle_hook_event("boss", "agy", &call);
+    hub.set_relay_phase("boss", Some(RelayPhase::CloseOnStop));
+    hub.handle_hook_event("boss", "agy", &call);
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::CloseOnStop));
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn a_worker_relayed_along_with_its_leader_ends_under_the_fresh_leader() {
+    let (fake, hub) = setup();
+    let mut fresh_leader = record("fresh-boss", "Boss");
+    fresh_leader.relayed_from = vec!["boss".to_string()];
+    fake.sessions.lock().unwrap().push(fresh_leader);
+    fake.sessions.lock().unwrap().push(record("fresh-w1", "Worker"));
+    // "boss" is the leader read before its own relay finished.
+    let (old, new) = (session(&fake, "w1"), session(&fake, "fresh-w1"));
+    hub.transfer_roles(&old, &new, Some("boss")).unwrap();
+    assert_eq!(hub.leader_of("fresh-w1").as_deref(), Some("fresh-boss"));
+    let _ = std::fs::remove_dir_all(&fake.dir);
 }
 
 #[test]

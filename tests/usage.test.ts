@@ -89,5 +89,9 @@ test("title bar meters draw every visible account, not only the fullest one", ()
   const src = readFileSync(new URL("../src/components/UsageMeters.tsx", import.meta.url), "utf8");
   const button = src.slice(src.indexOf("ref={btnRef}"), src.indexOf("{popoverOpen && ("));
   assert.match(button, /\{accounts\.map\(\(account\) => \{/);
-  assert.match(button, /highest\.account\.id \? "flex" : "hidden xl:flex"/);
+  assert.match(
+    button,
+    /highest\.account\.id\s*\? "flex"\s*: mediumWidthIds\.has\(account\.id\)\s*\? "hidden xl:flex"\s*: "hidden 2xl:flex"/,
+  );
+  assert.match(button, /\+\{hiddenAtMediumWidth\}/);
 });

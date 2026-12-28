@@ -68,7 +68,10 @@ const LEVEL_BAR_COLORS = {
   critical: "var(--velox-danger)",
 } as const;
 
-/** Every account with its usage in the title bar (only the fullest one while the window is narrow);
+/** The title bar has other controls: up to `xl` it shows one account, up to `2xl` this many. */
+const MEDIUM_WIDTH_METERS = 4;
+
+/** The accounts with their usage in the title bar, the fullest ones first to stay when it is narrow;
  *  hover shows the details, click opens UsageModal. */
 export const UsageMeters = memo(function UsageMeters({
   snapshot,
@@ -88,6 +91,22 @@ export const UsageMeters = memo(function UsageMeters({
 
   const accounts = snapshot ? visibleAccounts(snapshot.accounts, config) : [];
   const highest = snapshot ? pickHighestUsageAccount(snapshot.accounts, config) : null;
+
+  const mediumWidthIds = new Set(
+    accounts
+      .map((account) => ({
+        id: account.id,
+        // The one that is always there takes one of the places.
+        used:
+          account.id === highest?.account.id
+            ? Infinity
+            : (pickWindow(account, config.display)?.usedPercent ?? -1),
+      }))
+      .sort((a, b) => b.used - a.used)
+      .slice(0, MEDIUM_WIDTH_METERS)
+      .map((entry) => entry.id),
+  );
+  const hiddenAtMediumWidth = accounts.length - mediumWidthIds.size;
 
   const clearTimers = useCallback(() => {
     window.clearTimeout(hoverTimerRef.current);
@@ -166,7 +185,11 @@ export const UsageMeters = memo(function UsageMeters({
             <span
               key={account.id}
               className={`items-center gap-1 ${
-                account.id === highest.account.id ? "flex" : "hidden xl:flex"
+                account.id === highest.account.id
+                  ? "flex"
+                  : mediumWidthIds.has(account.id)
+                    ? "hidden xl:flex"
+                    : "hidden 2xl:flex"
               } ${account.status === "stale" ? "opacity-65" : ""}`}
             >
               <AgentIcon kind={account.icon} className="w-3.5 h-3.5" />
@@ -186,6 +209,11 @@ export const UsageMeters = memo(function UsageMeters({
             </span>
           );
         })}
+        {hiddenAtMediumWidth > 0 && (
+          <span className="hidden xl:inline 2xl:hidden text-[var(--velox-ink-muted)]">
+            +{hiddenAtMediumWidth}
+          </span>
+        )}
       </button>
 
       {popoverOpen && (

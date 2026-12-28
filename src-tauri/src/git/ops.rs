@@ -369,6 +369,11 @@ pub fn create_worktree(
     if !out.success {
         return Err(VeloxError::Git(out.error_text()));
     }
+    // A second Velox with its own settings shares this folder of worktrees with the main one, which
+    // does not see its sessions and would take the worktree for abandoned.
+    if std::env::var_os("VELOX_CONFIG_DIR").is_some_and(|dir| !dir.is_empty()) {
+        crate::git::cleanup::mark_kept(&target_path)?;
+    }
 
     Ok(WorktreeInfo {
         repo_root: main_root.to_string_lossy().into_owned(),
@@ -677,14 +682,14 @@ pub(super) fn worktree_admin_dir(wt_path: &Path) -> Option<PathBuf> {
 }
 
 /// What an earlier removal could not delete: git no longer knows this folder.
-fn is_removal_leftover(wt_path: &Path) -> bool {
+pub fn is_removal_leftover(wt_path: &Path) -> bool {
     wt_path.join(REMOVAL_MARKER).is_file()
         && !worktree_admin_dir(wt_path).is_some_and(|dir| dir.is_dir())
 }
 
 /// Deletes the folder without following links or junctions. Retries for a while, because
 /// just-terminated processes take a moment to release their files on Windows.
-fn delete_worktree_folder(wt_path: &Path) -> VeloxResult<()> {
+pub fn delete_worktree_folder(wt_path: &Path) -> VeloxResult<()> {
     let mut last_err = String::new();
     for attempt in 0..15 {
         if attempt > 0 {

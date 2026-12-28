@@ -3365,6 +3365,15 @@ impl TeamHub {
         &self,
         req: SendLocalMessageRequest,
     ) -> VeloxResult<LocalMessageReceipt> {
+        self.send_local_message_waiting(req, LOCAL_SEND_WAIT_TIMEOUT).await
+    }
+
+    /// Waits up to `max_wait` for the delivery; after that the message stays queued.
+    async fn send_local_message_waiting(
+        &self,
+        req: SendLocalMessageRequest,
+        max_wait: Duration,
+    ) -> VeloxResult<LocalMessageReceipt> {
         let trimmed_text = req.text.trim();
         if trimmed_text.is_empty() || req.text.len() > MAX_TASK_TEXT_BYTES {
             return Err(VeloxError::InvalidInput(format!(
@@ -3539,7 +3548,7 @@ impl TeamHub {
             });
         }
 
-        match tokio::time::timeout(LOCAL_SEND_WAIT_TIMEOUT, done_rx).await {
+        match tokio::time::timeout(max_wait, done_rx).await {
             Ok(Ok(Ok(()))) => Ok(LocalMessageReceipt {
                 message_id,
                 from_session_id: sender_id,

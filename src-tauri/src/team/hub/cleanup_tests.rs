@@ -234,7 +234,7 @@ async fn a_worker_that_may_still_be_in_use_is_kept() {
     }
     *s.fake.screen.lock().unwrap() = IDLE_SCREEN;
 
-    for phase in [RelayPhase::Starting { stopped: false }, RelayPhase::CloseOnStop] {
+    for phase in [RelayPhase::Starting { stopped: false, kept: false }, RelayPhase::CloseOnStop] {
         s.hub.relays.lock().unwrap().insert("w1".to_string(), phase);
         assert_kept("handing over");
     }
@@ -295,6 +295,35 @@ async fn files_rewritten_by_a_tool_do_not_hold_a_worker_back_but_others_do() {
     let kept = |file: &str| std::fs::read_to_string(busy.join(file)).unwrap();
     assert_eq!(kept(".atl/notes.md"), "mine\n");
     assert_eq!(kept(".atl/skill-registry.md"), "rewritten\n");
+}
+
+/// Leaves a worktree as a removal that a file in use cut short: git no longer knows it.
+fn cut_short(s: &Setup, folder: &Path) {
+    git(&s.repo, &["worktree", "remove", "--force", &folder.to_string_lossy()]);
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join("in-use.log"), "x").unwrap();
+    std::fs::write(folder.join(".velox-removing"), "").unwrap();
+}
+
+#[tokio::test]
+async fn a_removal_cut_short_is_finished_later() {
+    let s = Setup::new();
+    let worker = s.finished_worker("w1");
+    let orphan = PathBuf::from(s.worktree("velox/orphan").path);
+    cut_short(&s, &worker);
+    cut_short(&s, &orphan);
+    assert!(s.check());
+    assert!(!worker.exists() && !orphan.exists());
+    assert!(!s.is_open("w1") && !s.branches().contains("velox/w1"));
+}
+
+#[tokio::test]
+async fn a_folder_marked_to_be_kept_is_kept() {
+    let s = Setup::new();
+    let folder = PathBuf::from(s.worktree("velox/kept").path);
+    git_cleanup::mark_kept(&folder).unwrap();
+    assert!(!s.hub.delete_integrated_worktrees(SystemTime::now() + HOUR * 25));
+    assert!(folder.is_dir());
 }
 
 #[tokio::test]
