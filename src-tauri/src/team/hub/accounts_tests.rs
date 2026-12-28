@@ -75,6 +75,7 @@ fn candidate(
         live,
         short: short.map(gauge),
         weekly: weekly.map(gauge),
+        at_least: 0.0,
     }
 }
 
@@ -472,6 +473,28 @@ fn old_numbers_only_count_while_a_full_window_lasts() {
     assert_eq!(weekly(&account), None);
     account.outdated = false;
     assert_eq!(weekly(&account), Some(60.0));
+}
+
+#[test]
+fn an_account_last_seen_nearly_full_does_not_pass_for_half_used() {
+    let mut old = meter("claude:a", vec![window("7d", 92.0, 9), window("5h", 10.0, 2)]);
+    assert_eq!(outdated_use(Some(&old), None), 0.0);
+    old.outdated = true;
+    assert_eq!(outdated_use(Some(&old), None), 92.0);
+    assert_eq!(outdated_use(None, None), 0.0);
+
+    let mut a = candidate("a", 0, None, None);
+    a.at_least = outdated_use(Some(&old), None);
+    let b = candidate("b", 0, Some((60.0, 9)), None);
+    assert_eq!(choose(&[a.clone(), b.clone()]), ("b", AccountReason::MostLeft));
+    // Low old numbers say little: the account may have been used since.
+    a.at_least = 5.0;
+    assert_eq!(a.used(), UNKNOWN_PERCENT);
+
+    // The window reset since then.
+    old.windows[0].used_percent = 0.0;
+    old.windows[0].resets_at = None;
+    assert_eq!(outdated_use(Some(&old), None), 10.0);
 }
 
 #[tokio::test]

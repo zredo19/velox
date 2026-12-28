@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { veloxApi } from "../lib/tauri";
-import { CiPoller } from "../lib/ciPoller";
+import { CiPoller, RESULT_MS } from "../lib/ciPoller";
 import {
   ciProgress,
   TestCounter,
@@ -15,12 +15,11 @@ import {
   noteCiLinks,
   onSessionFeed,
   previousTestTotals,
+  sessionCiPoller,
   shellTests,
 } from "../lib/sessionProgressStore";
 
 const OUTPUT_POLL_MS = 2000;
-/** How long a result stays after it finishes. */
-const RESULT_MS = 20_000;
 /** Tasks an agent left unfinished and never cleared. */
 const TASKS_STALE_MS = 2 * 60 * 60_000;
 /** A test run silent for this long is taken as over. */
@@ -49,17 +48,29 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
     let tasksTimer = 0;
     let busy = false;
     let again = false;
+    let tests: TestProgress | null = null;
+    let ci: CiProgress[] = [];
+    let ciBusy = false;
     let tasks: TaskProgress | null = null;
-    const ciPoller = new CiPoller((refs) => veloxApi.progressCi(sessionId, refs));
+    const ciPoller = sessionCiPoller(
+      sessionId,
+      () => new CiPoller((refs) => veloxApi.progressCi(sessionId, refs)),
+    );
     let shown = JSON.stringify(EMPTY);
     const files = new Map<
       string,
       { counter: TestCounter; end: number; ageMs: number; tail: string }
     >();
     const finishedAt = new Map<string, number>();
-    const seenRunning = new Set<number>();
 
-    const publish = (next: SessionProgress) => {
+    const publish = () => {
+      if (disposed) return;
+      const next: SessionProgress = {
+        tests,
+        // The elapsed time only matters without an estimate; whole minutes avoid needless renders.
+        ci: ci.map((c) => ({ ...c, elapsedMs: Math.floor(c.elapsedMs / 60_000) * 60_000 })),
+        tasks,
+      };
       const key = JSON.stringify(next);
       if (key === shown) return;
       shown = key;
@@ -108,17 +119,37 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
       return null;
     };
 
-    const readCi = async (now: number): Promise<CiProgress[]> => {
-      const runs = await ciPoller.poll(ciRefs(sessionId), isSessionWorking(sessionId), now);
-      for (const run of runs) if (run.status !== "completed") seenRunning.add(run.id);
-      return runs
-        .filter(
-          (r) =>
-            r.status !== "completed" ||
-            (seenRunning.has(r.id) && recentlyFinished(`ci-${r.id}`, now)),
-        )
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void tick(), OUTPUT_POLL_MS);
+    };
+
+    const shouldPoll = () =>
+      isSessionWorking(sessionId) ||
+      tests !== null ||
+      ci.length > 0 ||
+      // A command left in the background may start its tests after the agent ends its turn.
+      [...files.values()].some((f) => f.ageMs < SILENT_MS) ||
+      ciPoller.isPending(Date.now());
+
+    /** Runs beside the tests: GitHub can take many seconds to answer. */
+    const refreshCi = async () => {
+      if (ciBusy) return;
+      ciBusy = true;
+      const runs = await ciPoller.poll(
+        ciRefs(sessionId),
+        isSessionWorking(sessionId),
+        Date.now(),
+      );
+      ciBusy = false;
+      if (disposed) return;
+      const now = Date.now();
+      ci = ciPoller
+        .visible(runs, now)
         .slice(0, MAX_CI_ITEMS)
         .map((r) => ciProgress(r, now));
+      publish();
+      if (!busy && !timer && shouldPoll()) schedule();
     };
 
     const tick = async () => {
@@ -128,31 +159,21 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
       }
       busy = true;
       window.clearTimeout(timer);
+      timer = 0;
       if (document.hidden) {
         busy = false;
-        timer = window.setTimeout(() => void tick(), OUTPUT_POLL_MS);
+        schedule();
         return;
       }
-      const now = Date.now();
-      const tests = await readTests(now);
-      const ci = await readCi(now);
+      tests = await readTests(Date.now());
       busy = false;
       if (disposed) return;
-      // The elapsed time only matters without an estimate; whole minutes avoid needless renders.
-      publish({
-        tests,
-        ci: ci.map((c) => ({ ...c, elapsedMs: Math.floor(c.elapsedMs / 60_000) * 60_000 })),
-        tasks,
-      });
-      // A command left in the background may start its tests after the agent ends its turn.
-      const hasLiveOutput = [...files.values()].some((f) => f.ageMs < SILENT_MS);
-      const isBusy = tests || ci.length > 0 || hasLiveOutput || ciPoller.isPending(now);
+      publish();
+      void refreshCi();
       if (again) {
         again = false;
         void tick();
-      } else if (isSessionWorking(sessionId) || isBusy) {
-        timer = window.setTimeout(() => void tick(), OUTPUT_POLL_MS);
-      }
+      } else if (shouldPoll()) schedule();
     };
 
     const offFeed = onSessionFeed(sessionId, () => void tick());
@@ -165,7 +186,7 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
         else tasksTimer = window.setTimeout(() => setTasks(null), left);
       }
       tasks = next;
-      publish({ ...(JSON.parse(shown) as SessionProgress), tasks });
+      publish();
     };
     let gotEvent = false;
     const unlisten = veloxApi.onSessionProgress((e) => {

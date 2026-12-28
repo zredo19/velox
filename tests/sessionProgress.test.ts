@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { CiPoller } from "../src/lib/ciPoller.ts";
 import { ciProgress, findCiRefs, TestCounter, type CiRef, type CiRun } from "../src/lib/sessionProgress.ts";
-import { ciRefs, feedSessionOutput, onSessionFeed, shellTests } from "../src/lib/sessionProgressStore.ts";
+import { ciRefs, feedSessionOutput, forgetSessionFeed, onSessionFeed, sessionCiPoller, shellTests } from "../src/lib/sessionProgressStore.ts";
 
 test("cargo: adds up every test binary and survives chunks cut mid-line", () => {
   const c = new TestCounter();
@@ -268,4 +268,54 @@ test("CI: the linked result survives a failure of the second request", async () 
     const runs = await poller.poll([pr], true, (now += 60_000));
     assert.deepEqual(runs.map((r) => r.status), ["completed"]);
   }
+});
+
+test("CI: a run waiting for approval is asked about slowly, not every 20 s", async () => {
+  let asked = 0;
+  const poller = new CiPoller(async () => {
+    asked += 1;
+    return [ciRun(1, "waiting")];
+  });
+  let now = 1_000_000;
+  await poller.poll([], true, now);
+  for (let i = 0; i < 30; i++) await poller.poll([], false, (now += 20_000));
+  assert.ok(asked >= 2 && asked <= 4, `asked ${asked} times in 10 minutes`);
+});
+
+test("CI: a link that comes back is not new", async () => {
+  const other: CiRef = { ...pr, id: 12 };
+  const poller = new CiPoller(async () => []);
+  await poller.poll([pr], true, 1_000_000);
+  await poller.poll([other], true, 1_020_000);
+  await poller.poll([pr], true, 1_200_000);
+  assert.equal(poller.isPending(1_200_000), false);
+});
+
+test("CI: a re-run of the same run shows its own result", () => {
+  const poller = new CiPoller(async () => []);
+  const first = { ...ciRun(1, "in_progress"), startedAt: "2026-12-28T10:00:00Z" };
+  const second = { ...first, startedAt: "2026-12-28T10:05:00Z" };
+  const old = ciRun(2, "completed");
+  assert.deepEqual(poller.visible([first, old], 0), [first]);
+  assert.equal(poller.visible([{ ...first, status: "completed" }], 10_000).length, 1);
+  assert.equal(poller.visible([{ ...first, status: "completed" }], 40_000).length, 0);
+  assert.equal(poller.visible([second], 50_000).length, 1);
+  assert.equal(poller.visible([{ ...second, status: "completed" }], 300_000).length, 1);
+});
+
+test("CI: what is known about a session outlives its strip", () => {
+  const create = () => new CiPoller(async () => []);
+  const poller = sessionCiPoller("tabs", create);
+  assert.equal(sessionCiPoller("tabs", create), poller);
+  forgetSessionFeed("tabs");
+  assert.notEqual(sessionCiPoller("tabs", create), poller);
+});
+
+test("a redrawn list of many links wakes the strip only once per link", () => {
+  let woken = 0;
+  onSessionFeed("many", () => (woken += 1));
+  const list = [1, 2, 3, 4, 5, 6].map((id) => `https://github.com/zredo19/velox/pull/${id}\r\n`);
+  for (let i = 0; i < 5; i++) for (const line of list) feedSessionOutput("many", encode(line), false);
+  assert.equal(woken, 6);
+  assert.equal(ciRefs("many").length, 4);
 });

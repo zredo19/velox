@@ -39,6 +39,9 @@ struct Candidate {
     live: usize,
     short: Option<Gauge>,
     weekly: Option<Gauge>,
+    /// Last numbers of an account that could not be read lately. Usage never goes down before a
+    /// reset, so the real one is at least this.
+    at_least: f64,
 }
 
 impl Candidate {
@@ -61,6 +64,7 @@ impl Candidate {
             .map(|g| g.used)
             .reduce(f64::max)
             .unwrap_or(UNKNOWN_PERCENT)
+            .max(self.at_least)
     }
 
     /// Usage once its live workers are counted in.
@@ -191,6 +195,20 @@ fn account_gauge(
     gauge(&account.windows, scope, model).filter(|g| {
         !account.outdated || (g.used >= EXHAUSTED_PERCENT && g.resets_at.is_some())
     })
+}
+
+/// The least an account with old numbers must have used by now: its fullest window that has not
+/// reset. 0 when nothing is known, or when the numbers are recent and [`account_gauge`] has them.
+fn outdated_use(account: Option<&UsageAccount>, model: Option<&str>) -> f64 {
+    let Some(account) = account.filter(|a| a.outdated) else {
+        return 0.0;
+    };
+    [WindowScope::Short, WindowScope::Long]
+        .into_iter()
+        .filter_map(|scope| gauge(&account.windows, scope, model))
+        .filter(|g| g.resets_at.is_some())
+        .map(|g| g.used)
+        .fold(0.0, f64::max)
 }
 
 /// Whether the login of this account is missing, so a worker would stop at the sign-in screen.
@@ -550,6 +568,7 @@ impl TeamHub {
                     live: load.get(&account_key(p, usage)).copied().unwrap_or(0),
                     short: account_gauge(used, WindowScope::Short, model),
                     weekly: account_gauge(used, WindowScope::Long, model),
+                    at_least: outdated_use(used, model),
                 }
             })
             .collect()

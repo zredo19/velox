@@ -5,9 +5,9 @@ use crate::git::ops::{github_remote_urls, toplevel_dir};
 use crate::git::runner::{run_gh, run_git, DEFAULT_GIT_TIMEOUT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const MAX_REFS: usize = 6;
@@ -15,6 +15,15 @@ const MAX_REFS: usize = 6;
 const MAX_REPOS: usize = 3;
 const MAX_FIELD_CHARS: usize = 80;
 const TYPICAL_TTL: Duration = Duration::from_secs(30 * 60);
+/// How long an answer is shared between the panes that ask for the same thing.
+const ANSWER_TTL: Duration = Duration::from_secs(15);
+/// The same, for what finished a while ago: only a re-run changes it.
+const SETTLED_TTL: Duration = Duration::from_secs(2 * 60);
+const MAX_ANSWER_TTL: Duration = Duration::from_secs(5 * 60);
+const SETTLED_AFTER_MINUTES: i64 = 10;
+const HOUR: Duration = Duration::from_secs(60 * 60);
+/// Answers kept before the old ones are dropped.
+const MAX_ANSWERS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +70,57 @@ pub struct CiRun {
 type TypicalCache = HashMap<(String, u64), (Instant, Option<u64>)>;
 
 static TYPICAL: LazyLock<Mutex<TypicalCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Last answer to one request. Locked while it is asked, so panes that want the same wait for it.
+type Answer = Arc<Mutex<Option<(Instant, Option<Value>)>>>;
+
+static ANSWERS: LazyLock<Mutex<HashMap<String, Answer>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// When each request of the last hour was sent.
+static SENT: LazyLock<Mutex<VecDeque<Instant>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Requests sent in the last hour.
+fn sent_last_hour() -> usize {
+    let mut sent = lock(&SENT);
+    while sent.front().is_some_and(|at| at.elapsed() > HOUR) {
+        sent.pop_front();
+    }
+    sent.len()
+}
+
+/// How long an answer can be reused. GitHub allows 5,000 requests per hour, shared with every
+/// `gh` the user and their agents run, so the more were sent the longer answers last.
+fn answer_ttl(answer: Option<&Value>, sent: usize, now: chrono::DateTime<chrono::Utc>) -> Duration {
+    let base = if answer.is_some_and(|a| is_settled(a, now)) { SETTLED_TTL } else { ANSWER_TTL };
+    let factor = match sent {
+        0..=499 => 1,
+        500..=999 => 4,
+        _ => 20,
+    };
+    (base * factor).min(MAX_ANSWER_TTL)
+}
+
+/// Whether an answer is a closed pull request, or runs that all finished a while ago.
+fn is_settled(answer: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
+    if answer.get("head").is_some() {
+        return answer.get("state").and_then(Value::as_str) == Some("closed");
+    }
+    let is_old_run = |run: &Value| {
+        run.get("status").and_then(Value::as_str) == Some("completed")
+            && parse_time(run, "updated_at").is_some_and(|at| {
+                now.signed_duration_since(at).num_minutes() >= SETTLED_AFTER_MINUTES
+            })
+    };
+    match answer.get("workflow_runs").and_then(Value::as_array) {
+        Some(runs) => !runs.is_empty() && runs.iter().all(is_old_run),
+        None => is_old_run(answer),
+    }
+}
 
 /// Runs of the PRs and runs in `refs`, or of the folder's own commit without them. An error means
 /// GitHub could not be asked, so the caller should keep what it knew.
@@ -140,10 +200,35 @@ impl Repo {
         repos
     }
 
-    /// GET `repos/<owner>/<name>/<path>`. `None` when it does not exist or this
-    /// account may not see it: asking again gives the same answer.
+    /// GET `repos/<owner>/<name>/<path>`, or a recent answer to it. `None` when it does not exist
+    /// or this account may not see it.
     fn get(&self, path: &str) -> Result<Option<Value>, String> {
         let endpoint = format!("repos/{}/{path}", self.slug);
+        let slot = {
+            let mut answers = lock(&ANSWERS);
+            if answers.len() >= MAX_ANSWERS {
+                // One in use, or being asked, stays.
+                answers.retain(|_, a| {
+                    a.try_lock().map_or(true, |a| {
+                        a.as_ref().is_some_and(|(at, _)| at.elapsed() < MAX_ANSWER_TTL)
+                    })
+                });
+            }
+            Arc::clone(answers.entry(endpoint.to_ascii_lowercase()).or_default())
+        };
+        let mut answer = lock(&slot);
+        if let Some((at, value)) = answer.as_ref() {
+            if at.elapsed() < answer_ttl(value.as_ref(), sent_last_hour(), chrono::Utc::now()) {
+                return Ok(value.clone());
+            }
+        }
+        lock(&SENT).push_back(Instant::now());
+        let value = self.fetch(&endpoint)?;
+        *answer = Some((Instant::now(), value.clone()));
+        Ok(value)
+    }
+
+    fn fetch(&self, endpoint: &str) -> Result<Option<Value>, String> {
         let out = run_gh(
             &self.dir,
             [
@@ -152,7 +237,7 @@ impl Repo {
                 "github.com",
                 "--method",
                 "GET",
-                endpoint.as_str(),
+                endpoint,
             ],
             DEFAULT_GIT_TIMEOUT,
         )
@@ -496,6 +581,32 @@ mod tests {
             None
         );
         assert_eq!(parse_pr_head(&json!({})), None);
+    }
+
+    #[test]
+    fn answers_last_longer_when_settled_or_after_many_requests() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-28T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let run = |status: &str, at: &str| json!({ "status": status, "updated_at": at });
+        let old = run("completed", "2026-12-28T11:00:00Z");
+        let recent = run("completed", "2026-12-28T11:59:00Z");
+        let running = run("in_progress", "2026-12-28T11:00:00Z");
+        assert!(is_settled(&old, now));
+        assert!(!is_settled(&recent, now));
+        assert!(!is_settled(&running, now));
+        assert!(is_settled(&json!({ "workflow_runs": [old] }), now));
+        assert!(!is_settled(&json!({ "workflow_runs": [old, running] }), now));
+        assert!(!is_settled(&json!({ "workflow_runs": [] }), now));
+        assert!(is_settled(&json!({ "head": {}, "state": "closed" }), now));
+        assert!(!is_settled(&json!({ "head": {}, "state": "open" }), now));
+
+        assert_eq!(answer_ttl(Some(&running), 0, now), ANSWER_TTL);
+        assert_eq!(answer_ttl(None, 0, now), ANSWER_TTL);
+        assert_eq!(answer_ttl(Some(&old), 0, now), SETTLED_TTL);
+        assert_eq!(answer_ttl(Some(&running), 700, now), ANSWER_TTL * 4);
+        assert_eq!(answer_ttl(Some(&running), 4000, now), MAX_ANSWER_TTL);
+        assert_eq!(answer_ttl(Some(&old), 4000, now), MAX_ANSWER_TTL);
     }
 
     #[test]

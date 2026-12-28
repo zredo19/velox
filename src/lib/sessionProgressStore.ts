@@ -1,4 +1,5 @@
 /** What each terminal feeds to its progress strip, kept outside React so output never re-renders. */
+import type { CiPoller } from "./ciPoller.ts";
 import { ciRefKey, findCiRefs, TestCounter, type CiRef } from "./sessionProgress.ts";
 
 /** Links are followed for this long after they were last seen. */
@@ -14,6 +15,10 @@ interface Feed {
   tail: string;
   decoder: TextDecoder;
   refs: Map<string, { ref: CiRef; seenAt: number }>;
+  /** When each link was last seen, also those dropped from `refs`: a redraw brings them back. */
+  seenLinks: Map<string, number>;
+  /** Kept here so that hiding the terminal does not lose its runs. */
+  ci: CiPoller | null;
   /** Tests run by hand in a plain shell tab. */
   shell: TestCounter;
   /** When its counts last changed. */
@@ -33,6 +38,8 @@ function feedOf(sessionId: string): Feed {
       tail: "",
       decoder: new TextDecoder(),
       refs: new Map(),
+      seenLinks: new Map(),
+      ci: null,
       shell: new TestCounter(previousTotals),
       shellAt: 0,
       previousTotals,
@@ -58,11 +65,15 @@ export function noteCiLinks(sessionId: string, text: string): void {
   const found = findCiRefs(text);
   if (found.length === 0) return;
   const feed = feedOf(sessionId);
+  const now = Date.now();
+  for (const [key, at] of feed.seenLinks) if (now - at > REF_TTL_MS) feed.seenLinks.delete(key);
   let isNew = false;
   for (const ref of found) {
     const key = ciRefKey(ref);
-    if (!feed.refs.delete(key)) isNew = true;
-    feed.refs.set(key, { ref, seenAt: Date.now() });
+    if (!feed.seenLinks.has(key)) isNew = true;
+    feed.seenLinks.set(key, now);
+    feed.refs.delete(key);
+    feed.refs.set(key, { ref, seenAt: now });
   }
   while (feed.refs.size > MAX_REFS) feed.refs.delete(feed.refs.keys().next().value!);
   if (isNew) for (const cb of feed.listeners) cb();
@@ -104,6 +115,11 @@ export function ciRefs(sessionId: string): CiRef[] {
   const limit = Date.now() - REF_TTL_MS;
   for (const [key, entry] of feed.refs) if (entry.seenAt < limit) feed.refs.delete(key);
   return [...feed.refs.values()].map((e) => e.ref);
+}
+
+/** The session's CI poller, made on first use. */
+export function sessionCiPoller(sessionId: string, create: () => CiPoller): CiPoller {
+  return (feedOf(sessionId).ci ??= create());
 }
 
 export function onSessionFeed(sessionId: string, cb: () => void): () => void {
