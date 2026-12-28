@@ -253,6 +253,39 @@ pub(super) enum SpawnTarget {
         named: bool,
     },
     AnyAccount(AgentKind),
+    /// No agent named: any kind this machine uses. Holds the caller's own kind.
+    AnyAgent(AgentKind),
+}
+
+/// The agent a session runs, also when it was opened by hand in a shell tab.
+pub(super) fn session_kind(session: &SessionRecord) -> AgentKind {
+    session
+        .active_agent
+        .filter(|k| *k != AgentKind::Shell)
+        .unwrap_or(session.agent_kind)
+}
+
+/// Kinds that share the workers of a caller that names none: its own, plus every installed one
+/// whose usage can be read. Being installed is not enough: without a login the worker would stop
+/// at the sign-in screen.
+fn shared_kinds(own: AgentKind, presets: &[AgentPreset], usage: &[UsageAccount]) -> Vec<AgentKind> {
+    let mut kinds = Vec::new();
+    for p in presets.iter().filter(|p| p.installed && p.kind != AgentKind::Shell) {
+        let has_usage = || usage_of(p, usage).is_some_and(|a| !a.windows.is_empty());
+        if !kinds.contains(&p.kind) && (p.kind == own || has_usage()) {
+            kinds.push(p.kind);
+        }
+    }
+    kinds
+}
+
+/// [`shared_kinds`] by name, for the advice given to leaders.
+pub(super) fn shared_kind_names(
+    own: AgentKind,
+    presets: &[AgentPreset],
+    usage: &[UsageAccount],
+) -> Vec<&'static str> {
+    shared_kinds(own, presets, usage).into_iter().map(kind_name).collect()
 }
 
 pub(super) fn resolve_spawn_target(
@@ -278,15 +311,14 @@ pub(super) fn resolve_spawn_target(
     if balance {
         let kind = match requested {
             Some(raw) => kind_from_word(raw),
-            None => Some(
-                caller
-                    .active_agent
-                    .filter(|k| *k != AgentKind::Shell)
-                    .unwrap_or(caller.agent_kind),
-            ),
+            None => Some(session_kind(caller)),
         };
         if let Some(kind) = kind.filter(|k| presets.iter().any(|p| p.installed && p.kind == *k)) {
-            return Ok(SpawnTarget::AnyAccount(kind));
+            return Ok(if requested.is_none() && kind != AgentKind::Shell {
+                SpawnTarget::AnyAgent(kind)
+            } else {
+                SpawnTarget::AnyAccount(kind)
+            });
         }
     }
     let (id, label) = resolve_spawn_preset(requested, &caller.preset_id, presets)?;
@@ -421,6 +453,17 @@ impl TeamHub {
                     VeloxError::InvalidInput(format!("No {} account available", kind_name(*kind)))
                 })?
             }
+            SpawnTarget::AnyAgent(own) => {
+                // Model names belong to one agent, so a model alone means the caller's kind.
+                let kinds = match model {
+                    Some(_) => vec![*own],
+                    None => shared_kinds(*own, presets, usage),
+                };
+                let load = self.account_load(&tracker, presets, usage);
+                Self::pick_agent(&kinds, &load, presets, model, usage).ok_or_else(|| {
+                    VeloxError::InvalidInput("No agent account available".to_string())
+                })?
+            }
         };
         tracker
             .reserved
@@ -456,15 +499,16 @@ impl TeamHub {
         load
     }
 
-    fn pick_account(
+    /// One candidate per real account of `kind`.
+    fn account_candidates(
         kind: AgentKind,
         load: &HashMap<String, usize>,
         presets: &[AgentPreset],
         model: Option<&str>,
         usage: &[UsageAccount],
-    ) -> Option<SpawnAccount> {
+    ) -> Vec<Candidate> {
         let mut seen = HashSet::new();
-        let candidates: Vec<Candidate> = usable_presets(presets, kind)
+        usable_presets(presets, kind)
             .into_iter()
             .filter(|p| seen.insert(account_key(p, usage)))
             .map(|p| {
@@ -477,8 +521,45 @@ impl TeamHub {
                     weekly: account_gauge(used, WindowScope::Long, model),
                 }
             })
+            .collect()
+    }
+
+    fn pick_account(
+        kind: AgentKind,
+        load: &HashMap<String, usize>,
+        presets: &[AgentPreset],
+        model: Option<&str>,
+        usage: &[UsageAccount],
+    ) -> Option<SpawnAccount> {
+        Self::spawn_account(&Self::account_candidates(kind, load, presets, model, usage), presets)
+    }
+
+    /// Picks the kind first and its account second, so an agent with more accounts does not get
+    /// more workers. Each kind competes with its best account and the workers of all of them.
+    fn pick_agent(
+        kinds: &[AgentKind],
+        load: &HashMap<String, usize>,
+        presets: &[AgentPreset],
+        model: Option<&str>,
+        usage: &[UsageAccount],
+    ) -> Option<SpawnAccount> {
+        if let [only] = kinds {
+            return Self::pick_account(*only, load, presets, model, usage);
+        }
+        let best_of_each: Vec<Candidate> = kinds
+            .iter()
+            .filter_map(|kind| {
+                let accounts = Self::account_candidates(*kind, load, presets, model, usage);
+                let mut best = choose_account(&accounts)?.0.clone();
+                best.live = accounts.iter().map(|c| c.live).sum();
+                Some(best)
+            })
             .collect();
-        let (best, reason) = choose_account(&candidates)?;
+        Self::spawn_account(&best_of_each, presets)
+    }
+
+    fn spawn_account(candidates: &[Candidate], presets: &[AgentPreset]) -> Option<SpawnAccount> {
+        let (best, reason) = choose_account(candidates)?;
         let nothing_to_tell =
             reason == AccountReason::OnlyAccount && best.account == DEFAULT_ACCOUNT;
         Some(SpawnAccount {

@@ -987,8 +987,8 @@ export const es: Record<MessageKey, string> = {
   "settings.orchestration.autoApprove": "Permitir que los agentes creen trabajadores sin preguntar",
   "settings.orchestration.autoApproveHint": "Apagado por defecto. Si lo activas, los agentes podrán crear trabajadores en worktrees al instante sin mostrar la tarjeta de aprobación.",
   "settings.orchestration.maxSpawned": "Máximo de trabajadores vivos creados por agentes",
-  "settings.orchestration.balance": "Repartir trabajadores entre cuentas",
-  "settings.orchestration.balanceHint": "Si tienes varias cuentas del mismo agente, cada trabajador nuevo usa la que tiene menos trabajadores activos y, si empatan, la menos gastada. Apagado, usa la cuenta de la sesión que lo pide.",
+  "settings.orchestration.balance": "Repartir trabajadores entre agentes y cuentas",
+  "settings.orchestration.balanceHint": "Cada trabajador nuevo va al agente (Claude, Antigravity...) con menos trabajadores activos y, si empatan, al menos gastado; igual entre las cuentas de ese agente. Apagado, usa la cuenta de la sesión que lo pide.",
 
   // == Lane K keys (connectors) go below ==
   "palette.action.connectors": "Conectores",

@@ -110,14 +110,24 @@ fn transcript_context_tokens(path: &Path) -> Option<u64> {
     context_tokens(&String::from_utf8_lossy(&bytes))
 }
 
-/// `agents` is a summary of what is installed; `example` an exact preset ID, when there is one.
+/// `agents` is a summary of what is installed; `shared` the kinds workers are spread over;
+/// `example` an exact preset ID, when there is one.
 fn policy_text(
     cfg: &OrchestrationConfig,
     live_workers: usize,
     agents: &str,
+    shared: &[&str],
     example: Option<&str>,
 ) -> String {
     let max = cfg.max_workers_per_task;
+    let share = if cfg.balance_accounts && shared.len() > 1 {
+        format!(
+            " Share workers evenly among {}, not just your own kind: leave out agent and model, and Velox picks the kind with the fewest live workers, then the least used. If a part needs a model, name its agent too and give the next part to another kind.",
+            shared.join(", ")
+        )
+    } else {
+        String::new()
+    };
     let pick = match example {
         None => String::new(),
         Some(id) if cfg.balance_accounts => format!(
@@ -133,7 +143,7 @@ Size the request before acting. What the user says about workers, accounts, mode
 - Split: two or more truly independent parts that touch different files and each need several minutes of work. One worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
 \n\
 Spawning: use the velox-team tool `session_spawn` (task, preset, model, effort, title), or write the task to a file and run `velox spawn --file <task.md> --agent <kind> --model <model> --effort <level> --title \"<title>\"`.\n\
-- Agents available: {agents}.{pick}\n\
+- Agents available: {agents}.{share}{pick}\n\
 - Effort, per part: low for mechanical work, medium by default, high only for a truly hard part.\n\
 - Model, per part: a mid-size one for well-specified work, the strongest for hard design or debugging. Leave it out if unsure.\n\
 - Each task must stand on its own: goal, files it owns, constraints, checks to run, and \"commit on your branch; do not push\".\n\
@@ -281,12 +291,19 @@ impl TeamHub {
             .filter(|w| is_live_status(w.status))
             .count();
         let presets = self.sessions.list_presets();
-        let agents = accounts::agents_summary(&presets, &self.recent_usage());
+        let usage = self.recent_usage();
+        let agents = accounts::agents_summary(&presets, &usage);
+        let shared = sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| accounts::shared_kind_names(accounts::session_kind(s), &presets, &usage))
+            .unwrap_or_default();
         let example = presets.iter().find(|p| p.installed && p.profile.is_some());
         policy_text(
             &self.sessions.orchestration(),
             live,
             &agents,
+            &shared,
             example.map(|p| p.id.as_str()),
         )
     }
