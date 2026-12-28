@@ -13,6 +13,13 @@ const MAX_HANDOFF_BYTES: usize = 64 * 1024;
 const TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const RELAY_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const RELAY_HOLD_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a fresh session has to show it received the handoff before it is typed again.
+const HANDOFF_RECEIPT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(30)
+};
+const HANDOFF_ATTEMPTS: usize = 3;
 /// Length of the IDs shown to agents (`short_session_id`).
 const SHORT_ID_LEN: usize = 8;
 /// Lets the agent's stop hook return before its terminal goes away.
@@ -58,6 +65,21 @@ fn is_user_request(prompt: &str) -> bool {
     !p.is_empty()
         && !pasted.starts_with("[Velox ·")
         && !["/", "[Velox ·", "<task-notification"].iter().any(|x| p.starts_with(x))
+}
+
+/// The only text typed into a fresh session. The path goes last: what gets lost is the beginning.
+fn relay_prompt(title: &str, handoff: &Path) -> String {
+    format!(
+        "[Velox · relevo de contexto] You are taking over the session \"{}\", whose context was full. Before anything else, read this whole file and follow it: {}",
+        title.replace(['\r', '\n'], " "),
+        handoff.display()
+    )
+}
+
+fn prepend_to_file(path: &Path, text: &str) -> VeloxResult<()> {
+    std::fs::read_to_string(path)
+        .and_then(|rest| std::fs::write(path, format!("{text}\n\n---\n\n{rest}")))
+        .map_err(|e| VeloxError::InvalidInput(format!("Could not save the handoff: {e}")))
 }
 
 /// `cwd` is `folder` or is inside it.
@@ -377,9 +399,14 @@ impl TeamHub {
         let session = sessions.iter().find(|s| s.id == session_id)?;
         let cfg = self.sessions.orchestration();
         let event = str_field(payload, &["hook_event_name", "hookEventName"]);
+        self.hooked_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_string());
 
         if event != "Stop" {
             let prompt = str_field(payload, &["prompt", "lastUserInput"]);
+            self.note_handoff_receipt(session_id, prompt);
             // AGY fires before every model call: only the first one of a prompt counts.
             let is_new = agent != "agy" || {
                 let mut seen = self.agy_prompts.lock().unwrap_or_else(|e| e.into_inner());
@@ -670,8 +697,12 @@ impl TeamHub {
         // here changes nothing.
         let leader_id = self.leader_of(&old.id);
         let workers = self.workers_of(&old.id, &self.sessions.list_sessions());
-        let prompt = self.successor_prompt(&old, &new, &handoff, leader_id.as_deref(), &workers);
-        let handed_over = match self.deliver_handoff(&new, kind, prompt).await {
+        let instructions = self.successor_instructions(&old, &new, leader_id.as_deref(), &workers);
+        let delivered = match prepend_to_file(&handoff, &instructions) {
+            Ok(()) => self.deliver_handoff(&old, &new, kind, &handoff).await,
+            Err(err) => Err(err),
+        };
+        let handed_over = match delivered {
             Ok(()) => self.transfer_roles(&old, &new, leader_id.as_deref()),
             Err(err) => Err(err),
         };
@@ -716,9 +747,84 @@ impl TeamHub {
         }
     }
 
-    /// Types the handoff into the fresh session, or queues it there when that is not possible now.
-    /// Returns once it was delivered: the old session closes after this.
+    /// Tells the fresh session to read the handoff. Returns once it was received: the old session
+    /// closes after this. An agent that is still loading can drop what is typed into it, so when
+    /// its hooks reach Velox the prompt has to show up there, and is typed again if it does not.
     async fn deliver_handoff(
+        &self,
+        old: &SessionRecord,
+        new: &SessionRecord,
+        kind: AgentKind,
+        handoff: &Path,
+    ) -> VeloxResult<()> {
+        let prompt = relay_prompt(&old.title, handoff);
+        let confirms = matches!(kind, AgentKind::Claude | AgentKind::Agy)
+            && self
+                .hooked_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&old.id);
+        if !confirms {
+            return self.type_handoff(new, kind, prompt).await;
+        }
+
+        let marker = handoff
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.handoff_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(new.id.clone(), (marker, false));
+        let result = self.type_handoff_until_received(new, kind, &prompt).await;
+        self.handoff_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&new.id);
+        result
+    }
+
+    async fn type_handoff_until_received(
+        &self,
+        new: &SessionRecord,
+        kind: AgentKind,
+        prompt: &str,
+    ) -> VeloxResult<()> {
+        for attempt in 1..=HANDOFF_ATTEMPTS {
+            self.type_handoff(new, kind, prompt.to_string()).await?;
+            let deadline = Instant::now() + HANDOFF_RECEIPT_TIMEOUT;
+            while Instant::now() < deadline {
+                if self.handoff_received(&new.id) {
+                    return Ok(());
+                }
+                tokio::time::sleep(HANDOFF_RECEIPT_TIMEOUT / 100).await;
+            }
+            tracing::warn!(session_id = %new.id, attempt, "The fresh session did not confirm the relay handoff");
+        }
+        // Asleep, it cannot start on the same work later while the old session goes on with it.
+        let _ = self.sessions.sleep_session(&new.id);
+        Err(VeloxError::InvalidInput(
+            "the fresh session did not receive the handoff".to_string(),
+        ))
+    }
+
+    fn handoff_received(&self, session_id: &str) -> bool {
+        self.handoff_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .is_some_and(|(_, received)| *received)
+    }
+
+    fn note_handoff_receipt(&self, session_id: &str, prompt: &str) {
+        let mut receipts = self.handoff_receipts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((marker, received)) = receipts.get_mut(session_id) {
+            *received |= prompt.contains(marker.as_str());
+        }
+    }
+
+    /// Types the prompt into the fresh session, or queues it there when that is not possible now.
+    async fn type_handoff(
         &self,
         new: &SessionRecord,
         kind: AgentKind,
@@ -857,21 +963,20 @@ impl TeamHub {
         Ok(())
     }
 
-    fn successor_prompt(
+    /// What the fresh session has to know besides the handoff. It goes in the handoff file, not in
+    /// the terminal, where a long text can arrive cut.
+    fn successor_instructions(
         &self,
         old: &SessionRecord,
         new: &SessionRecord,
-        handoff: &Path,
         leader_id: Option<&str>,
         workers: &[SessionRecord],
     ) -> String {
-        let mut text = format!(
-            "[Velox · relevo de contexto] You are taking over the session \"{}\" in this same folder, because its context was full. First read the handoff it left for you: {}\n\
+        let mut text = "# Relay instructions from Velox\n\n\
+             You are taking over a session in this same folder, because its context was full. The handoff it left for you is below, after the line.\n\
              The handoff is your starting point: trust it, and do not rebuild the old context. Do not read whole project documents, logs, scripts, or past handoffs to catch up. Open a file only when the step in hand needs it, and then only the lines you need (search first, then a line range).\n\
-             Then continue from its next step without redoing finished work. If the handoff says a question is waiting for the user's answer, ask it again and wait. If nothing is pending, say in one line that you are ready. Write to the user in the language they used.",
-            old.title.replace(['\r', '\n'], " "),
-            handoff.display()
-        );
+             Then continue from its next step without redoing finished work. If the handoff says a question is waiting for the user's answer, ask it again and wait. If nothing is pending, say in one line that you are ready. Write to the user in the language they used."
+            .to_string();
         if let Some(leader) = leader_id {
             text.push_str(&format!(
                 "\n\nYour leader is the session {leader}. When you finish, report with: velox msg \"{leader}\" \"<summary>\""
