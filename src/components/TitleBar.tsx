@@ -384,7 +384,7 @@ export const TitleBar = memo(function TitleBar({
           className="velox-capsule velox-round h-8 px-3 inline-flex items-center gap-2 rounded-full text-[length:var(--velox-text-sm)] cursor-pointer"
         >
           <Search className="w-3 h-3 shrink-0" />
-          <span className="hidden md:inline">{t("titlebar.search")}</span>
+          <span className="hidden lg:inline">{t("titlebar.search")}</span>
           <span className="hidden lg:inline text-[10px] font-mono text-[var(--velox-ink-faint)] pl-0.5">
             Ctrl K
           </span>
@@ -400,7 +400,7 @@ export const TitleBar = memo(function TitleBar({
         {activeSession ? (
           <div
             data-tauri-drag-region
-            className="velox-titlebar-crumb flex items-center gap-2 min-w-0 max-w-xl h-8 pl-3 pr-2 rounded-full"
+            className="velox-titlebar-crumb hidden min-[900px]:flex items-center gap-2 min-w-0 max-w-xl h-8 pl-3 pr-2 rounded-full"
           >
             <AgentIcon
               kind={activeSession.activeAgent ?? activeSession.agentKind}
@@ -461,8 +461,9 @@ export const TitleBar = memo(function TitleBar({
       </div>
 
       {/* Right essential pills, Ronda 3 slots, overflow menu & native Windows controls */}
-      <div className="flex items-center h-full shrink-0">
-        <div className="flex items-center gap-1.5 pr-2">
+      <div className="flex items-center h-full min-w-0">
+        {/* Short of room, the first controls are clipped: never the window's own buttons. */}
+        <div className="flex items-center justify-end gap-1.5 pr-2 h-full min-w-0 overflow-hidden *:shrink-0">
           {fullControlLabel && (
             <button
               type="button"
@@ -621,7 +622,7 @@ export const TitleBar = memo(function TitleBar({
               className="velox-round h-8 px-3 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-sm)] font-medium active:scale-95 cursor-pointer"
             >
               <Workflow className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Auto</span>
+              <span className="hidden lg:inline">Auto</span>
             </button>
           )}
 

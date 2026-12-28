@@ -41,7 +41,7 @@ describe("light chrome parity", () => {
   it("marks the open session with one sliding pill whose contents are dark ink in every theme", () => {
     assert.match(ruleBody(".velox-selection-pill"), /var\(--velox-pill-solid\)/);
     assert.match(ruleBody(".velox-selection-pill[data-slide]"), /transform \d+ms/);
-    assert.match(ruleBody("\n.velox-row-selected"), /--velox-ink:\s*#12151C/);
+    assert.match(css, /\n\.velox-row-selected,[^{]*\{\s*--velox-ink:\s*#12151C/);
     const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
     assert.doesNotMatch(
       reduced,

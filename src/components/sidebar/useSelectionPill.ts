@@ -27,7 +27,10 @@ export function useSelectionPill(
 
     const place = () => {
       if (!row) {
-        pill.style.opacity = "0";
+        // Out of the way too: a hidden box still counts towards the list's scroll height.
+        pill.removeAttribute("style");
+        pill.removeAttribute("data-slide");
+        placed.current = "";
         shownId.current = null;
         return;
       }

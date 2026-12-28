@@ -980,7 +980,7 @@ export const Sidebar = memo(function Sidebar({
           if (e.target === e.currentTarget) handleListContextMenu(e);
         }}
         style={{ contain: "layout style" }}
-        className="relative flex-1 overflow-y-auto overflow-x-hidden px-2 pb-3 space-y-1"
+        className="relative flex-1 overflow-y-auto overflow-x-hidden px-2 pt-1 pb-3 space-y-1"
       >
         <span ref={pillRef} aria-hidden="true" className="velox-selection-pill" />
         {workspaceView ? (

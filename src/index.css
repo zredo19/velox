@@ -923,8 +923,9 @@ main[data-velox-scene-main] {
     0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
-/* Everything on the pill is dark ink, also in the dark themes. */
-.velox-row-selected {
+/* Everything on a white pill is dark ink, also in the dark themes. */
+.velox-row-selected,
+.velox-round:is([aria-pressed="true"], [aria-expanded="true"], [data-on]):not(.velox-mode-toggle, [data-soft]) {
   --velox-ink: #12151C;
   --velox-ink-secondary: #3A4152;
   --velox-ink-soft: #4A5162;
@@ -944,6 +945,7 @@ main[data-velox-scene-main] {
   --velox-danger-text: #AE1634;
   --velox-warning-text: #934105;
   --velox-success-text: #046549;
+  --velox-peer-text: #934105;
   --velox-profile-work: #09615A;
   --velox-profile-work-bg: rgba(13, 148, 136, 0.15);
   --velox-profile-other: #92154C;
@@ -997,7 +999,7 @@ main[data-velox-scene-main] {
     transform 240ms var(--velox-ease-spring);
 }
 
-.velox-round:hover {
+.velox-round:not([data-soft]):hover {
   color: var(--velox-ink);
   background-color: color-mix(in srgb, var(--velox-ink) 9%, transparent);
 }
@@ -1005,6 +1007,13 @@ main[data-velox-scene-main] {
 .velox-round:is([aria-pressed="true"], [aria-expanded="true"], [data-on]):not(.velox-mode-toggle, [data-soft]) {
   color: #12151C;
   background-color: var(--velox-pill-solid);
+}
+
+/* White on a pale bar says little: in light mode the accent draws its edge. */
+[data-color-mode="light"] .velox-round:is([aria-pressed="true"], [aria-expanded="true"], [data-on]):not(.velox-mode-toggle, [data-soft]) {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--velox-accent) 60%, transparent),
+    0 4px 12px -6px rgba(15, 23, 42, 0.4);
 }
 
 /* Holds related controls together, as one lozenge apart from the rest. */
@@ -1017,7 +1026,7 @@ main[data-velox-scene-main] {
   background-color: color-mix(in srgb, var(--velox-modal-bg) 62%, transparent);
 }
 
-.velox-row:not(.velox-row-selected):hover {
+.velox-row:not(.velox-row-selected, .velox-row-waiting):hover {
   background-color: color-mix(in srgb, var(--velox-ink) 6%, transparent);
 }
 

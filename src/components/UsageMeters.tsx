@@ -68,7 +68,7 @@ const LEVEL_BAR_COLORS = {
 } as const;
 
 const LEVEL_CHIP_STYLES = {
-  ok: "border-transparent",
+  ok: "border-transparent hover:bg-[var(--velox-tint-strong)]",
   warn: "bg-[var(--velox-warning-bg)] border-[var(--velox-warning-border)] hover:brightness-110",
   critical: "bg-[var(--velox-danger-bg)] border-[var(--velox-danger-border)] hover:brightness-110",
 } as const;
