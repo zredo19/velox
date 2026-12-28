@@ -114,6 +114,19 @@ export function pruneSplitLayout(
   return { ...layout, panes };
 }
 
+/**
+ * Puts `newId` in the pane of `oldId`, for a session whose work moved to a fresh one. Returns the
+ * same object when `oldId` is not in the group.
+ */
+export function replaceSplitSession(
+  layout: SplitLayout,
+  oldId: string,
+  newId: string,
+): SplitLayout {
+  if (!layout.panes.includes(oldId) || layout.panes.includes(newId)) return layout;
+  return { ...layout, panes: layout.panes.map((id) => (id === oldId ? newId : id)) };
+}
+
 /** Whether the split is what the terminal area shows right now. */
 export function isSplitShown(layout: SplitLayout, activeId: string | null): boolean {
   return (

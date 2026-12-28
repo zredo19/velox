@@ -363,6 +363,7 @@ mod tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         }
     }

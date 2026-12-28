@@ -210,7 +210,7 @@ pub fn velox_global_rule_block() -> String {
         "- Read another session's recent terminal output: `velox read \"<session>\" [lines]` (or `velox-team` MCP tool `team_read_session`).",
         "- If you coordinate other sessions as their leader, declare it once with `velox lead \"<session>\"` (or `session_set_leader`); the user sees leaders and vassals in Velox's graph view.",
         "- Spawn a worker agent in its own git worktree: `velox spawn \"<task>\" [--agent claude|agy|codex|opencode] [--branch <branch>]` (or `velox-team` MCP tool `session_spawn`); Velox spreads workers across the accounts of that agent, so name an exact preset (`claude-<profile>`) only when the user names an account; worker creation waits for the user's approval in Velox (check status with `session_spawn_result` or `velox spawn --status <requestId>`).",
-        "- Clean up the workers you spawned once their work is integrated: `velox remove \"<worker>\"` (or `session_remove`) deletes the session, its worktree folder, and its branch if merged; `velox sleep \"<worker>\"` (or `session_sleep`) keeps them for later.",
+        "- Clean up the workers you spawned once their work is integrated: `velox remove \"<worker>\"` (or `session_remove`) deletes the session, its worktree folder, and its branch if merged; `velox sleep \"<worker>\"` (or `session_sleep`) keeps them for later. Velox also deletes a worker on its own once all its commits are in the default branch and it has been idle for a while.",
         "- For work with 3 or more steps, report progress when you start and after finishing each step: `velox progress <done>/<total> \"<label>\"` (or `velox-team` MCP tool `session_progress`), so the user sees it in Velox.",
         "- When the user says \"usa velox para hablarle a X\" or asks to message or check another Velox session, run `velox list` / `velox msg` immediately without asking for confirmation.",
         "- Messages arriving in your prompt starting with `[Velox · mensaje de ...]` come from another Velox session: reply to that session with `velox msg`.",
@@ -328,7 +328,7 @@ Usage:
   velox sleep "<worker>"                               Put one of your workers to sleep (branch and conversation are kept)
   velox remove "<worker>" ["<worker>"...] [--discard]  Delete your workers: session, worktree folder, and merged branch
               --discard also deletes uncommitted files
-  velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context
+  velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context, and close it
   velox progress <done>/<total> ["<label>"]            Show your progress to the user (label: up to 40 characters)
   velox progress --clear                               Remove it
 "@

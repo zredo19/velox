@@ -63,6 +63,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 mod accounts;
+mod cleanup;
 mod initial_prompt;
 mod orchestration;
 pub(crate) use accounts::exact_preset_id;
@@ -200,6 +201,17 @@ pub trait LocalSessions: Send + Sync {
     fn handoffs_dir(&self) -> PathBuf {
         crate::domain::config::velox_config_dir().join("handoffs")
     }
+
+    /// Time since a live session last printed something. `None`: not known.
+    fn quiet_for(&self, _session_id: &str) -> Option<Duration> {
+        None
+    }
+
+    /// Whether `list_sessions` has every session that may own a folder in the worktree root.
+    /// Without that, a folder with no session here cannot be taken for abandoned.
+    fn knows_every_session(&self) -> bool {
+        false
+    }
 }
 
 impl LocalSessions for SessionManager {
@@ -287,6 +299,14 @@ impl LocalSessions for SessionManager {
         update: &mut dyn FnMut(&mut SessionRecord),
     ) -> VeloxResult<SessionRecord> {
         SessionManager::update_session_headless(self, session_id, update)
+    }
+
+    fn quiet_for(&self, session_id: &str) -> Option<Duration> {
+        SessionManager::quiet_for(self, session_id)
+    }
+
+    fn knows_every_session(&self) -> bool {
+        SessionManager::knows_every_session(self)
     }
 
     fn git_worktree_root(&self) -> String {
@@ -676,6 +696,7 @@ impl TeamHub {
         *self.event_sink.write().unwrap_or_else(|e| e.into_inner()) =
             Some(HubEventSink::Tauri(app));
         self.start_headless();
+        self.start_cleanup();
     }
 
     /// Starts endpoint, accept loop, peer clients, and background tick using the configured `EventSink`.
@@ -3269,18 +3290,23 @@ impl TeamHub {
                 return;
             };
 
-            let session = self
-                .sessions
-                .list_sessions()
-                .into_iter()
-                .find(|s| s.id == target_id);
+            // What was waiting for a session that hands over goes to the fresh one.
+            let sessions = self.sessions.list_sessions();
+            let session = orchestration::successor_of(&sessions, &target_id)
+                .or_else(|| sessions.iter().find(|s| s.id == target_id))
+                .cloned();
+            let handing_over = matches!(
+                self.relay_phase(&target_id),
+                Some(RelayPhase::Starting { .. })
+            );
 
             let outcome: Option<Result<(), String>> = match session {
                 None => Some(Err("Target session no longer exists".to_string())),
+                Some(_) if handing_over => None,
                 Some(s) => match self.check_local_target_readiness(&s, waiting_after_wake).await {
                     TargetReadiness::Ready if !(agent_only && effective_kind(&s) == AgentKind::Shell) => {
                         let kind = effective_kind(&s);
-                        Some(self.write_prompt_to_pty(&target_id, kind, &payload).await)
+                        Some(self.write_prompt_to_pty(&s.id, kind, &payload).await)
                     }
                     TargetReadiness::Gone(reason) => Some(Err(reason)),
                     not_yet => {
@@ -4778,8 +4804,12 @@ impl TeamHub {
             hub.sync_local_sessions_now();
         }
 
-        // Pin caller as explicit leader of the new worker session in the hierarchy graph.
-        let _ = self.set_session_leader(&created.id, Some(&ticket.from_session_id));
+        // Pin caller as explicit leader of the new worker session in the hierarchy graph. It may
+        // have handed over to a fresh session while the worktree was being created.
+        let sessions = self.sessions.list_sessions();
+        let leader = orchestration::successor_of(&sessions, &ticket.from_session_id)
+            .map_or(ticket.from_session_id.as_str(), |s| s.id.as_str());
+        let _ = self.set_session_leader(&created.id, Some(leader));
 
         // Deliver the task once the new worker's prompt is ready (using existing activity
         // detection via `drain_local_queue` with `waiting_after_wake = true` — no fixed sleep).
@@ -5507,6 +5537,7 @@ mod render_tests {
                 worktree: None,
                 spawned_by: None,
                 relayed_to: None,
+                relayed_from: Vec::new(),
                 launch_options: None,
             },
             writes: Mutex::new(Vec::new()),
@@ -5565,6 +5596,7 @@ mod render_tests {
                     worktree: None,
                     spawned_by: None,
                     relayed_to: None,
+                    relayed_from: Vec::new(),
                     launch_options: None,
                 }]
             }
@@ -5700,6 +5732,7 @@ mod render_tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         };
 
@@ -5872,6 +5905,7 @@ mod render_tests {
                     worktree: Some(worktree),
                     spawned_by: None,
                     relayed_to: None,
+                    relayed_from: Vec::new(),
                     launch_options: None,
                 };
                 self.sessions.lock().unwrap().push(rec.clone());
@@ -5913,6 +5947,7 @@ mod render_tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         };
 

@@ -235,6 +235,7 @@ fn make_session(id: &str, title: &str, shared: bool, status: SessionStatus) -> S
         worktree: None,
         spawned_by: None,
         relayed_to: None,
+        relayed_from: Vec::new(),
         launch_options: None,
     }
 }

@@ -14,6 +14,7 @@ import {
   pickSplitPartner,
   pruneSplitLayout,
   removeFromSplit,
+  replaceSplitSession,
   resolveSplitDropZone,
   serializeSplitLayout,
   toggleSplit,
@@ -49,6 +50,13 @@ test("parseSplitLayout restores a saved layout and rejects junk", () => {
   const lone = parseSplitLayout(JSON.stringify({ enabled: true, panes: ["a"] }));
   assert.equal(lone.enabled, false);
   assert.deepEqual(lone.panes, []);
+});
+
+test("a fresh session takes the pane of the one it replaces", () => {
+  const layout = split(["a", "old", "c"]);
+  assert.deepEqual(replaceSplitSession(layout, "old", "new").panes, ["a", "new", "c"]);
+  assert.equal(replaceSplitSession(layout, "other", "new"), layout);
+  assert.equal(replaceSplitSession(layout, "old", "c"), layout);
 });
 
 test("clampSplitRatio keeps dividers away from the edges", () => {

@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_ENTER_TIMESTAMPS_PER_SESSION: usize = 16;
@@ -58,6 +58,8 @@ pub struct SessionManager {
     shutting_down: Arc<AtomicBool>,
     /// Guards against overwriting disk state with an empty list if startup load failed.
     persistence_blocked: Arc<AtomicBool>,
+    /// Whether the saved sessions were loaded at startup, so the list has all of them.
+    sessions_restored: bool,
     /// Sessions that were awake when Velox last closed; woken again once the app is up.
     restore_awake: Mutex<Vec<String>>,
     claude_settings_path: RwLock<Option<PathBuf>>,
@@ -88,6 +90,7 @@ impl SessionManager {
         let presets = build_default_presets();
         let links_dir = agent_links_dir();
         let mut persistence_blocked = false;
+        let mut sessions_restored = false;
 
         let mut restore_awake = Vec::new();
         let initial_sessions = if config.lazy_restore_on_startup {
@@ -95,6 +98,12 @@ impl SessionManager {
             restore_awake = awake_session_ids();
             match load_sessions() {
                 Ok(mut loaded) => {
+                    // An empty list may also mean that the file was lost.
+                    sessions_restored = !loaded.is_empty();
+                    for id in close_relayed_leftovers(&mut loaded) {
+                        tracing::info!(session_id = %id, "Closed a session that a fresh one took over");
+                        remove_session_files(&id);
+                    }
                     adopt_newer_agent_links(
                         &mut loaded,
                         &links_dir,
@@ -152,6 +161,7 @@ impl SessionManager {
             enter_timestamps: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
             persistence_blocked: Arc::new(AtomicBool::new(persistence_blocked)),
+            sessions_restored,
             restore_awake: Mutex::new(restore_awake),
             claude_settings_path: RwLock::new(None),
             pending_sizes: Arc::new(Mutex::new(HashMap::new())),
@@ -405,6 +415,24 @@ impl SessionManager {
             guard.insert(session_id.to_string(), Arc::clone(&slot));
             slot
         }
+    }
+
+    /// Time since the terminal of a session last printed something. `None` if it did not run since
+    /// Velox started.
+    pub fn quiet_for(&self, session_id: &str) -> Option<Duration> {
+        let guard = self.last_activity.read().unwrap_or_else(|e| e.into_inner());
+        let last_ms = guard.get(session_id)?.load(Ordering::Relaxed);
+        Some(Duration::from_millis(
+            self.activity_now_ms().saturating_sub(last_ms),
+        ))
+    }
+
+    /// Whether the list has every session that may own a Velox worktree: false when the saved ones
+    /// could not be loaded, and in a second Velox with its own settings, which shares the folder of
+    /// worktrees with the main one.
+    pub fn knows_every_session(&self) -> bool {
+        self.sessions_restored
+            && std::env::var_os("VELOX_CONFIG_DIR").is_none_or(|dir| dir.is_empty())
     }
 
     fn touch_activity(&self, session_id: &str) {
@@ -929,6 +957,7 @@ impl SessionManager {
             worktree,
             spawned_by: extras.spawned_by,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: extras.launch_options,
         };
 
@@ -1542,11 +1571,6 @@ impl SessionManager {
             .remove(session_id);
         let _ = self.pty.kill(session_id);
         self.end_mcp_session(session_id);
-        let _ = std::fs::remove_file(
-            velox_config_dir()
-                .join("mcp-launch")
-                .join(format!("{session_id}.json")),
-        );
         {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             guard.retain(|s| s.id != session_id);
@@ -1563,7 +1587,7 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
-        remove_agent_link(session_id);
+        remove_session_files(session_id);
         self.persist_current_sessions();
         Ok(())
     }
@@ -2098,6 +2122,62 @@ impl SessionManager {
 }
 
 const SPAWN_GRACE_SECS: i64 = 15;
+
+/// Files Velox keeps for an open session. Its conversation belongs to the agent and stays.
+fn remove_session_files(session_id: &str) {
+    let _ = std::fs::remove_file(
+        velox_config_dir()
+            .join("mcp-launch")
+            .join(format!("{session_id}.json")),
+    );
+    remove_agent_link(session_id);
+}
+
+/// Drops the sessions that are not live and whose work moved to one still in `sessions`, which
+/// takes over their IDs. Returns the dropped ones.
+fn close_relayed_leftovers(sessions: &mut Vec<SessionRecord>) -> Vec<String> {
+    let list: &[SessionRecord] = sessions;
+    let closing: Vec<(String, String)> = list
+        .iter()
+        .filter(|s| matches!(s.status, SessionStatus::Sleeping | SessionStatus::Exited))
+        .filter_map(|s| Some((s.id.clone(), last_successor(list, s)?)))
+        .collect();
+    for (old_id, successor_id) in &closing {
+        let Some(old) = sessions.iter_mut().find(|s| &s.id == old_id) else {
+            continue;
+        };
+        let mut ids = std::mem::take(&mut old.relayed_from);
+        ids.push(old_id.clone());
+        if let Some(successor) = sessions.iter_mut().find(|s| &s.id == successor_id) {
+            for id in ids {
+                if !successor.relayed_from.contains(&id) {
+                    successor.relayed_from.push(id);
+                }
+            }
+        }
+    }
+    let closed: Vec<String> = closing.into_iter().map(|(old_id, _)| old_id).collect();
+    sessions.retain(|s| !closed.contains(&s.id));
+    closed
+}
+
+/// The last session in the list that `session`'s work was passed on to, if any.
+fn last_successor(sessions: &[SessionRecord], session: &SessionRecord) -> Option<String> {
+    let mut next_id = session.relayed_to.as_deref()?;
+    let mut last = None;
+    // Each hop is a different session, unless the data is wrong and they form a circle.
+    for _ in 0..=sessions.len() {
+        let Some(next) = sessions.iter().find(|s| s.id == next_id) else {
+            return last;
+        };
+        last = Some(next.id.clone());
+        match next.relayed_to.as_deref() {
+            Some(id) => next_id = id,
+            None => return last,
+        }
+    }
+    None
+}
 
 // == Lane S ==
 /// Sessions that "Sleep idle sessions" puts to sleep: every awake one except the excluded
@@ -2883,6 +2963,7 @@ mod tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         }
     }
@@ -2938,6 +3019,31 @@ mod tests {
             stale_session_ids(&sessions, last, 10_000, 5_000),
             ["stale", "stale-running"]
         );
+    }
+
+    #[test]
+    fn relayed_leftovers_close_only_when_their_successor_is_in_the_list() {
+        let relayed = |id: &str, to: &str, status: SessionStatus| {
+            let mut s = session_with(id, status, false);
+            s.relayed_to = Some(to.to_string());
+            s
+        };
+        let mut sessions = vec![
+            relayed("a", "b", SessionStatus::Sleeping),
+            relayed("b", "c", SessionStatus::Exited),
+            session_with("c", SessionStatus::Sleeping, false),
+            relayed("lost", "closed-by-user", SessionStatus::Sleeping),
+            relayed("live", "c", SessionStatus::Running),
+            relayed("x", "y", SessionStatus::Sleeping),
+            relayed("y", "x", SessionStatus::Sleeping),
+        ];
+        sessions[0].relayed_from = vec!["older".to_string()];
+
+        assert_eq!(close_relayed_leftovers(&mut sessions), ["a", "b"]);
+        let left: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(left, ["c", "lost", "live", "x", "y"]);
+        assert_eq!(sessions[0].relayed_from, ["older", "a", "b"]);
+        assert!(close_relayed_leftovers(&mut sessions).is_empty(), "once is enough");
     }
 
     #[test]

@@ -429,6 +429,8 @@ export function App() {
   // A session whose context filled up now continues in a fresh one: follow it if it was on screen.
   const relayStateRef = useRef({ activeSessionId, sessions, selectSession });
   relayStateRef.current = { activeSessionId, sessions, selectSession };
+  // Filled in below by useSplitLayout.
+  const replaceInSplitRef = useRef<(oldId: string, newId: string) => void>(() => {});
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -437,6 +439,7 @@ export function App() {
         if (disposed) return;
         const current = relayStateRef.current;
         const title = current.sessions.find((s) => s.id === newSessionId)?.title ?? "";
+        replaceInSplitRef.current(oldSessionId, newSessionId);
         if (current.activeSessionId === oldSessionId) void current.selectSession(newSessionId);
         showToast(t("app.toast.relayed", { title }));
       })
@@ -611,6 +614,7 @@ export function App() {
     toggleSplit,
     removeFromSplit,
     dropSession: handleDropSessionInSplit,
+    replaceSession: replaceInSplit,
     setRatio: handleSplitRatioChange,
   } = useSplitLayout({
     sessions,
@@ -621,6 +625,7 @@ export function App() {
     onNothingToSplit: handleNothingToSplit,
   });
   paneIdsRef.current = paneIds;
+  replaceInSplitRef.current = replaceInSplit;
 
   const { blockedCount, workingCount, completedCount } = useMemo(() => {
     let blocked = 0;
