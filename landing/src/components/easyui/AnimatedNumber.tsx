@@ -53,10 +53,9 @@ const DigitColumn: React.FC<{ digit: string; active: boolean }> = ({
         {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
           <span
             key={n}
+            data-ch={n}
             className="flex h-[1.08em] items-center justify-center"
-          >
-            {n}
-          </span>
+          />
         ))}
       </motion.span>
     </span>
@@ -94,8 +93,8 @@ export const AnimatedNumber: React.FC<AnimatedNumberProps> = ({
         "inline-flex items-baseline tabular-nums text-[var(--ink)] select-none",
         className
       )}
-      aria-label={`${prefix}${formatted}${suffix}`}
     >
+      <span className="sr-only">{`${prefix}${formatted}${suffix}`}</span>
       {prefix && <span className="mr-0.5">{prefix}</span>}
       <span className="inline-flex items-baseline overflow-hidden">
         {formatted.split("").map((char, idx) => (

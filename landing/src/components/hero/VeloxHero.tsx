@@ -82,8 +82,8 @@ export const VeloxHero: React.FC<{ webglFallback: boolean }> = ({ webglFallback 
         <div className="vx-hero-aside">
           <p className="vx-hero-lead">
             {es
-              ? "Claude Code, Antigravity, Codex y OpenCode en un solo escritorio nativo. Pestañas que duermen a 0 MB, procesos aislados y un gateway MCP para todos."
-              : "Claude Code, Antigravity, Codex and OpenCode in one native desktop. Tabs that sleep at 0 MB, isolated processes and one MCP gateway for all of them."}
+              ? "Claude Code, Antigravity, Codex y OpenCode en un solo escritorio para Windows. Se reparten el trabajo, revisas sus cambios y los controlas desde el celular."
+              : "Claude Code, Antigravity, Codex and OpenCode in one Windows desktop. They split the work, you review their changes and control them from your phone."}
           </p>
           <LusionPillButton
             label={es ? "Descargar Velox" : "Download Velox"}
@@ -118,7 +118,7 @@ export const VeloxHero: React.FC<{ webglFallback: boolean }> = ({ webglFallback 
             {es ? "5 agentes · 1 workspace" : "5 agents · 1 workspace"}
           </div>
           <div className="vx-hero-hud vx-hero-hud--tr" aria-hidden="true">
-            42 MB · ConPTY · MCP 43111
+            Rust · ConPTY · MCP 43111
           </div>
 
           <ul className="vx-hero-agents" aria-label={es ? "Agentes soportados" : "Supported agents"}>

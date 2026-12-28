@@ -688,3 +688,78 @@ html.vx-modal-open body {
     grid-template-columns: 1fr;
   }
 }
+
+/* Repeated glyphs of the rolling titles and counters: drawn by CSS, absent from the page text. */
+[data-ch]::before {
+  content: attr(data-ch);
+}
+
+/* Extras list: same rows as the agents, without the trailing icon */
+.vx-extra-row {
+  grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1.4fr);
+}
+
+.vx-extra-row .archive-row-desc {
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+@media (max-width: 768px) {
+  .vx-extra-row {
+    grid-template-columns: 32px minmax(0, 1fr);
+  }
+
+  .vx-extra-row {
+    row-gap: 6px;
+  }
+
+  .vx-extra-row .archive-row-desc {
+    display: block;
+    grid-column: 2;
+  }
+}
+
+/* FAQ */
+.vx-faq-item {
+  border-top: 1px solid var(--line);
+}
+
+.vx-faq-item:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.vx-faq-item summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 24px 0;
+  cursor: pointer;
+  list-style: none;
+  font-size: clamp(18px, 1.8vw, 24px);
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.vx-faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.vx-faq-item summary::after {
+  content: "+";
+  flex: none;
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+.vx-faq-item[open] summary::after {
+  content: "–";
+}
+
+.vx-faq-item p {
+  max-width: 72ch;
+  padding-bottom: 26px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}

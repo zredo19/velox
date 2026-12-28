@@ -3,8 +3,10 @@ import { SmoothScrollProvider } from "@/components/motion/SmoothScrollProvider";
 import { CustomCursor } from "@/components/motion/CustomCursor";
 import { FluidCursorCanvas } from "@/components/motion/FluidCursorCanvas";
 import { ScrollProgressRail } from "@/components/motion/ScrollProgressRail";
+import { META } from "@/data/seo";
+import { LOCALE_PATHS, type Locale } from "@/lib/locale";
 
-export type Locale = "es" | "en";
+export type { Locale };
 export type Theme = "light" | "dark";
 
 /** Bilingual string: Spanish is the default locale, English is opt-in. */
@@ -20,36 +22,14 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-export const LOCALE_KEY = "velox-landing-locale";
-
-function readInitialLocale(): Locale {
-  if (typeof window === "undefined") return "es";
-  try {
-    const q = new URLSearchParams(window.location.search).get("lang");
-    if (q === "en" || q === "es") return q;
-    const saved = window.localStorage.getItem(LOCALE_KEY);
-    if (saved === "en" || saved === "es") return saved;
-  } catch {
-    // storage unavailable (private mode)
-  }
-  return "es";
-}
-
-const META: Record<Locale, { title: string; description: string }> = {
-  es: {
-    title: "Velox — Workspace nativo en Rust para agentes de IA en paralelo",
-    description:
-      "Corre Claude Code, Antigravity, Codex y OpenCode en un solo escritorio nativo en Rust: sesiones que hibernan a 0 MB, aislamiento con Job Objects de Windows, gateway MCP compartido y terminales WebGL.",
-  },
-  en: {
-    title: "Velox — Native Rust workspace for parallel AI coding agents",
-    description:
-      "Run Claude Code, Antigravity, Codex and OpenCode in one native Rust desktop workspace with 0 MB session hibernation, Windows Job Objects isolation, a shared MCP gateway and WebGL terminals.",
-  },
-};
-
-export function AppProviders({ children }: { children: React.ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(readInitialLocale);
+export function AppProviders({
+  initialLocale,
+  children,
+}: {
+  initialLocale: Locale;
+  children: React.ReactNode;
+}) {
+  const [locale, setLocaleState] = useState<Locale>(initialLocale);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -59,27 +39,16 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       ?.setAttribute("content", META[locale].description);
   }, [locale]);
 
+  /** Switches in place, keeping the scroll position, and leaves the URL of that language. */
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
-    try {
-      window.localStorage.setItem(LOCALE_KEY, next);
-    } catch {
-      // ignore
-    }
+    window.history.replaceState(null, "", LOCALE_PATHS[next] + window.location.hash);
   }, []);
 
-  const toggleLocale = useCallback(() => {
-    setLocaleState((prev) => {
-      const next = prev === "es" ? "en" : "es";
-      try {
-        window.localStorage.setItem(LOCALE_KEY, next);
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
-
+  const toggleLocale = useCallback(
+    () => setLocale(locale === "es" ? "en" : "es"),
+    [locale, setLocale],
+  );
   return (
     <AppContext.Provider value={{ locale, setLocale, toggleLocale, theme: "light" }}>
       <SmoothScrollProvider>

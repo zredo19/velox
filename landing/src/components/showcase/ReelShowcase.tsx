@@ -18,8 +18,8 @@ export const ReelThumb: React.FC<{ locale: Locale }> = ({ locale }) => (
         src={REEL_SLIDES[0].src}
         alt={
           locale === "es"
-            ? "Captura real de Velox: sesiones de agentes en paralelo"
-            : "Real Velox capture: parallel agent sessions"
+            ? "Velox con Claude Code y Codex en pantalla dividida y la lista de sesiones"
+            : "Velox with Claude Code and Codex in split view and the session list"
         }
         width={1920}
         height={960}
@@ -27,7 +27,7 @@ export const ReelThumb: React.FC<{ locale: Locale }> = ({ locale }) => (
       />
     </div>
     <figcaption className="reel-thumb-caption">
-      <span>{locale === "es" ? "Capturas reales" : "Real captures"}</span>
+      <span>{locale === "es" ? "Interfaz actual · datos de ejemplo" : "Current UI · sample data"}</span>
       <span>Windows 11 · Rust · Tauri v2</span>
     </figcaption>
   </figure>
@@ -113,7 +113,7 @@ export const ReelTrack: React.FC<{ locale: Locale }> = ({ locale }) => {
           <div className="reel-hud">
             <span className="reel-hud-chip">
               <span className="reel-hud-dot" aria-hidden="true" />
-              {locale === "es" ? "Capturas reales" : "Real captures"}
+              {locale === "es" ? "Interfaz actual · datos de ejemplo" : "Current UI · sample data"}
             </span>
             <span className="reel-hud-meta">
               {String(slide + 1).padStart(2, "0")} / {String(REEL_SLIDES.length).padStart(2, "0")}

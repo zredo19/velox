@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath, URL } from "node:url";
 
-export default defineConfig({
+export default defineConfig(({ isSsrBuild }) => ({
   base: process.env.VITE_BASE_PATH || "/",
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -18,12 +18,8 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          three: ["three"],
-        },
-      },
-    },
+    copyPublicDir: !isSsrBuild,
+    // The SSR bundle only feeds scripts/prerender.mjs, where three stays external.
+    rollupOptions: isSsrBuild ? {} : { output: { manualChunks: { three: ["three"] } } },
   },
-});
+}));

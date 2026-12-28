@@ -138,9 +138,8 @@ export const SplitWaveHeadline: React.FC<SplitWaveHeadlineProps> = ({
                     }}
                     className="split-wave-clone"
                     aria-hidden="true"
-                  >
-                    {char}
-                  </span>
+                    data-ch={char}
+                  />
                 </span>
               ))}
             </span>

@@ -358,7 +358,8 @@ export const ModuleCard: React.FC<ModuleCardProps> = ({ module, locale, index, o
           {metaLine}
         </div>
 
-        <h3 className="project-item-line-2" aria-label={title}>
+        <h3 className="project-item-line-2">
+          <span className="sr-only">{title}</span>
           <span
             ref={line2IconRef}
             className="project-item-line-2-icon"
@@ -381,10 +382,10 @@ export const ModuleCard: React.FC<ModuleCardProps> = ({ module, locale, index, o
                   "\u00A0"
                 ) : (
                   <>
-                    <span>{ch}</span>
-                    <span>{ch}</span>
-                    <span>{ch}</span>
-                    <span>{ch}</span>
+                    <span data-ch={ch} />
+                    <span data-ch={ch} />
+                    <span data-ch={ch} />
+                    <span data-ch={ch} />
                   </>
                 )}
               </span>

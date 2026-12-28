@@ -19,11 +19,14 @@ import { HeroAgentsCanvas } from "@/components/hero/HeroAgentsCanvas";
 import { VeloxHero } from "@/components/hero/VeloxHero";
 import { ModuleDetailModal } from "@/components/ModuleDetailModal";
 import { AgentBrandMark } from "@/components/VeloxMarks";
+import type { Locale } from "@/lib/locale";
 import {
+  FAQ,
   GITHUB_BLOB_BASE,
   GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
   SUPPORTED_AGENTS,
+  VELOX_EXTRAS,
   VELOX_MODULES,
   VELOX_SHORTCUTS,
   type ModuleGroup,
@@ -143,8 +146,8 @@ function Page() {
                 className="approach-lead"
                 text={
                   es
-                    ? "Velox reemplaza las pesadas terminales de agentes hechas en Electron por un runtime nativo en Rust y Tauri v2. Lanza cada perfil de CLI con un clic, limita el scrollback a un buffer circular de 2 MB y deja las pestañas dormidas y los backends MCP en 0 MB hasta que los toques."
-                    : "Velox replaces heavy Electron agent terminals with a native Rust and Tauri v2 runtime. Launch every CLI profile in one click, cap scrollback to a 2 MB ring buffer, and keep sleeping tabs and MCP backends at 0 MB until you touch them."
+                    ? "Velox reemplaza las pesadas terminales de agentes hechas en Electron por un runtime nativo en Rust y Tauri v2. Lanza cada agente con un clic, déjalos repartirse el trabajo, revisa sus cambios y síguelos desde el celular. Las pestañas dormidas y los servidores MCP quedan en 0 MB hasta que los uses."
+                    : "Velox replaces heavy Electron agent terminals with a native Rust and Tauri v2 runtime. Launch any agent in one click, let them split the work, review their changes and follow them from your phone. Sleeping tabs and MCP servers stay at 0 MB until you use them."
                 }
               />
               <div className="approach-actions">
@@ -171,7 +174,7 @@ function Page() {
                 id="modules-title"
                 className="gallery-title"
                 split="chars"
-                lines={es ? ["Módulos", "del núcleo"] : ["Core", "Modules"]}
+                lines={es ? ["Todo lo que", "trae Velox"] : ["What’s inside", "Velox"]}
               />
             </div>
 
@@ -182,16 +185,17 @@ function Page() {
                 delay={180}
                 text={
                   es
-                    ? "Seis piezas de ingeniería en Rust que mantienen a tus agentes rápidos, aislados y a 0 MB cuando duermen."
-                    : "Six pieces of Rust engineering that keep your agents fast, isolated and at 0 MB while they sleep."
+                    ? "Equipos de agentes, revisión de código, conectores y control remoto, sobre un núcleo en Rust que duerme lo que no usas."
+                    : "Agent teams, code review, connectors and remote control, on a Rust core that puts to sleep whatever you are not using."
                 }
               />
               <div className="gallery-filters" role="tablist" aria-label={es ? "Filtrar módulos" : "Filter modules"}>
                 {(
                   [
-                    { id: "all", label: es ? "Todos (6)" : "All (6)" },
-                    { id: "runtime", label: es ? "Runtime & UI" : "Runtime & UI" },
-                    { id: "mcp", label: es ? "MCP & Equipo" : "MCP & Team" },
+                    { id: "all", label: `${es ? "Todos" : "All"} (${VELOX_MODULES.length})` },
+                    { id: "team", label: es ? "Equipo" : "Team" },
+                    { id: "code", label: es ? "Código & MCP" : "Code & MCP" },
+                    { id: "runtime", label: "Runtime & UI" },
                   ] as const
                 ).map((item) => (
                   <button
@@ -241,6 +245,21 @@ function Page() {
               ))}
             </div>
           </div>
+
+          <div id="extras" className="archive-strip">
+            <div className="archive-strip-header">
+              <h3 className="eyebrow">{es ? "Y además" : "Also included"}</h3>
+            </div>
+            <div className="archive-list">
+              {VELOX_EXTRAS.map((extra, idx) => (
+                <div key={extra.title.en} className="archive-row vx-extra-row">
+                  <span className="archive-row-num">0{idx + 1}</span>
+                  <h4 className="archive-row-title">{extra.title[locale]}</h4>
+                  <p className="archive-row-desc">{extra.desc[locale]}</p>
+                </div>
+              ))}
+            </div>
+          </div>
         </section>
 
         {/* ACT 4A: vision prelude + scroll-pinned portal tunnel */}
@@ -264,8 +283,8 @@ function Page() {
             <div className="dark-band-intro">
               <p>
                 {es
-                  ? "Un IDE con varias pestañas de agentes se come más de 2 GB. Velox mantiene app, PTYs y MCP compartidos en un working set plano, y despierta cada sesión solo cuando la necesitas."
-                  : "A multi-tab agent IDE easily eats 2 GB+. Velox keeps the app, PTYs and shared MCP in one flat working set and wakes each session only when you need it."}
+                  ? "Cada agente despierto puede ocupar cientos de MB. Velox duerme los que no usas, comparte los servidores MCP entre todos y despierta cada sesión donde quedó."
+                  : "Every awake agent can take hundreds of MB. Velox puts the idle ones to sleep, shares MCP servers between all of them and wakes each session where it left off."}
               </p>
               <div className="mt-6">
                 <LusionPillButton
@@ -281,10 +300,10 @@ function Page() {
           <div className="impact-metrics-grid">
             <div className="impact-metric">
               <div className="impact-metric-val">
-                <AnimatedNumber value={42} suffix=" MB" groupSeparator={groupSep} decimalSeparator={decSep} className="!text-white" accentSuffix />
+                <AnimatedNumber value={8} suffix=" MB" groupSeparator={groupSep} decimalSeparator={decSep} className="!text-white" accentSuffix />
               </div>
               <div className="impact-metric-label">
-                {es ? "Working set total con 5 sesiones abiertas" : "Total working set with 5 sessions open"}
+                {es ? "Pesa el instalador, sin Electron" : "Installer size, no Electron"}
               </div>
             </div>
             <div className="impact-metric">
@@ -305,10 +324,10 @@ function Page() {
             </div>
             <div className="impact-metric">
               <div className="impact-metric-val">
-                <AnimatedNumber value={120} suffix=" Hz" groupSeparator={groupSep} decimalSeparator={decSep} className="!text-white" accentSuffix />
+                <AnimatedNumber value={60} groupSeparator={groupSep} decimalSeparator={decSep} className="!text-white" />
               </div>
               <div className="impact-metric-label">
-                {es ? "Terminales xterm.js renderizadas en GPU" : "GPU-rendered xterm.js terminals"}
+                {es ? "Conectores MCP listos para todos tus agentes" : "MCP connectors ready for all your agents"}
               </div>
             </div>
           </div>
@@ -318,15 +337,15 @@ function Page() {
               {
                 badge: es ? "Paso 01 · Instala" : "Step 01 · Install",
                 period: "Windows 10/11",
-                title: es ? "Un binario nativo" : "One native binary",
+                title: es ? "Un instalador liviano" : "One small installer",
                 role: "Rust · Tauri v2",
                 summary: es
-                  ? "Descarga el release o compílalo con pnpm tauri build. Al primer arranque Velox registra el MCP velox-team y deja la CLI velox lista en cada pestaña."
-                  : "Grab the release or build it with pnpm tauri build. On first launch Velox registers the velox-team MCP and puts the velox CLI in every tab.",
+                  ? "Descarga el instalador desde GitHub y ábrelo. Desde ahí Velox se actualiza solo con versiones firmadas."
+                  : "Download the installer from GitHub and open it. From then on Velox updates itself with signed releases.",
                 kpis: [
-                  ["42 MB", es ? "Footprint" : "Footprint"],
-                  ["0 deps", "Electron"],
-                  ["1 clic", es ? "Por perfil" : "Per profile"],
+                  ["8 MB", es ? "Instalador" : "Installer"],
+                  ["0", "Electron"],
+                  ["Auto", es ? "Actualización" : "Updates"],
                 ],
                 links: [[es ? "Releases" : "Releases", GITHUB_RELEASES_URL]],
               },
@@ -349,12 +368,12 @@ function Page() {
                 badge: es ? "Paso 03 · Orquesta" : "Step 03 · Orchestrate",
                 period: "velox-team MCP",
                 title: es ? "Agentes que se hablan" : "Agents that talk",
-                role: "velox list · msg · read",
+                role: "velox spawn · msg · read",
                 summary: es
-                  ? "Tus agentes se mandan tareas entre pestañas con la CLI o el MCP integrado, y con Velox Online compartes sesiones con tu equipo por P2P cifrado."
-                  : "Your agents hand off tasks across tabs through the CLI or the built-in MCP, and Velox Online shares sessions with teammates over encrypted P2P.",
+                  ? "Un líder reparte el trabajo entre workers, cada uno en su worktree, y reúne el resultado. Con Velox Online compartes sesiones con tu equipo por P2P cifrado."
+                  : "A leader splits the work between workers, each in its own worktree, and brings the results together. Velox Online shares sessions with teammates over encrypted P2P.",
                 kpis: [
-                  ["0,4 ms", es ? "Mensaje local" : "Local message"],
+                  ["3", es ? "Workers por tarea" : "Workers per task"],
                   ["E2EE", "QUIC + TLS 1.3"],
                   ["opt-in", es ? "Control total" : "Full control"],
                 ],
@@ -410,12 +429,12 @@ function Page() {
               <CapabilityCard
                 index="02"
                 title={es ? "Agentes & MCP" : "Agents & MCP"}
-                items={["Claude Code · Antigravity", "Codex · OpenCode · pwsh", "MCP gateway 127.0.0.1:43111", "velox-team MCP + CLI", "P2P iroh · QUIC + TLS 1.3"]}
+                items={["Claude Code · Antigravity", "Codex · OpenCode · pwsh", "MCP gateway 127.0.0.1:43111", es ? "60 conectores · 20 skills" : "60 connectors · 20 skills", "P2P iroh · QUIC + TLS 1.3"]}
               />
               <CapabilityCard
                 index="03"
                 title={es ? "Interfaz" : "Interface"}
-                items={["React 19 + TypeScript", "xterm.js WebGL · Unicode 11", es ? "12 temas · claro y oscuro" : "12 themes · dark & light", es ? "Paleta Ctrl+K" : "Ctrl+K palette", es ? "Medidores de cuota" : "Quota meters"]}
+                items={["React 19 + TypeScript", "xterm.js WebGL · Unicode 11", es ? "15 temas · claro y oscuro" : "15 themes · dark & light", es ? "Paleta Ctrl+K" : "Ctrl+K palette", es ? "Medidores de cuota" : "Quota meters"]}
               />
             </div>
           </div>
@@ -446,11 +465,33 @@ function Page() {
           </div>
         </section>
 
+        {/* Questions people ask before installing; also published as FAQPage data */}
+        <section id="faq" className="kinetic-section about-section-v3" aria-labelledby="faq-title">
+          <div className="about-grid-v3">
+            <div>
+              <span className="eyebrow text-[var(--accent)]">{es ? "04 / preguntas" : "04 / questions"}</span>
+              <MotionHeading
+                id="faq-title"
+                className="about-title-v3"
+                lines={es ? ["Preguntas", "frecuentes"] : ["Common", "questions"]}
+              />
+            </div>
+            <div>
+              {FAQ.map((item, idx) => (
+                <details key={item.q.en} className="vx-faq-item" open={idx === 0} onToggle={markLayoutDirty}>
+                  <summary>{item.q[locale]}</summary>
+                  <p>{item.a[locale]}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
+
         {/* Principle strip with scroll-scrubbed word illumination */}
         <section id="about" className="kinetic-section about-section-v3" aria-labelledby="about-title">
           <div className="about-grid-v3">
             <div>
-              <span className="eyebrow text-[var(--accent)]">{es ? "04 / principio" : "04 / principle"}</span>
+              <span className="eyebrow text-[var(--accent)]">{es ? "05 / principio" : "05 / principle"}</span>
               <MotionHeading
                 id="about-title"
                 className="about-title-v3"
@@ -495,9 +536,9 @@ function Page() {
   );
 }
 
-export function App() {
+export function App({ initialLocale }: { initialLocale: Locale }) {
   return (
-    <AppProviders>
+    <AppProviders initialLocale={initialLocale}>
       <Page />
     </AppProviders>
   );
