@@ -799,6 +799,7 @@ export const Sidebar = memo(function Sidebar({
   const renderGroupRows = (
     groupKey: string,
     _list: SessionRecord[],
+    workspacePath?: string,
   ) => {
     const rows = nextGroupRows.get(groupKey) ?? [];
     return rows.map((row, index) => {
@@ -832,6 +833,7 @@ export const Sidebar = memo(function Sidebar({
           session={session}
           groupKey={groupKey}
           index={index}
+          workspacePath={workspacePath}
           shortcutIndex={shortcutIndexById.get(session.id)}
           activity={activity[session.id] ?? null}
           isCompleted={Boolean(completedSessions[session.id])}
@@ -858,6 +860,7 @@ export const Sidebar = memo(function Sidebar({
           isLastChild={row.isLastChild}
           leaderTitle={leaderTitle}
           leaderSource={row.leaderSource}
+          crossGroupLeader={row.crossGroupLeader}
           vassalCount={row.vassalCount}
           onOpenLeaderPicker={onOpenLeaderPicker}
         />
@@ -1170,13 +1173,19 @@ export const Sidebar = memo(function Sidebar({
                             <>
                               {renderGroupRows(
                                 `ws:${workspace.id}:awake`,
-                                group.awake)}
+                                group.awake,
+                                workspace.path,
+                              )}
                               {renderGroupRows(
                                 `ws:${workspace.id}:sleeping`,
-                                group.sleeping)}
+                                group.sleeping,
+                                workspace.path,
+                              )}
                               {renderGroupRows(
                                 `ws:${workspace.id}:exited`,
-                                group.exited)}
+                                group.exited,
+                                workspace.path,
+                              )}
                             </>
                           ) : (
                             <button

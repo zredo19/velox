@@ -9,12 +9,20 @@ import {
   resolveSessionStatus,
   type DisplaySessionState,
 } from "../../lib/sessionStatus";
-import { cleanAgentTitle } from "../../lib/sessionTitles";
+import { AGENT_DISPLAY_NAMES, cleanAgentTitle, stripCopySuffix } from "../../lib/sessionTitles";
+import { getFolderBasename, getWorkspaceRelativeSubpath } from "../../lib/workspaces";
 import { AgentIcon } from "../icons/AgentIcons";
-import { LeaderBadge, LeaderHoverButton, TreeGutter } from "../team/SidebarHierarchyMarks";
+import {
+  CrossGroupLeaderChip,
+  LeaderBadge,
+  LeaderHoverButton,
+  TreeGutter,
+} from "../team/SidebarHierarchyMarks";
+// == Lane I ==
+import { WorktreeBranchChip } from "../changes/WorktreeBranchChip";
 // == Lane T ==
 import { stepOnDecorBeat } from "../../lib/decorClock";
-import { ProfileMark } from "./RowMarks";
+import { OverflowMark, ProfileMark } from "./RowMarks";
 import { KeepAwakeButton, KeepAwakeIndicator } from "./KeepAwakeButton"; // == Lane S ==
 
 const WORKING_ACCENT: Record<AgentKind, string> = {
@@ -39,6 +47,7 @@ export interface SessionRowProps {
   session: SessionRecord;
   groupKey: string;
   index: number;
+  workspacePath?: string;
   shortcutIndex?: number;
   activity: AgentActivity | null;
   isCompleted: boolean;
@@ -70,6 +79,7 @@ export interface SessionRowProps {
   isLastChild: boolean;
   leaderTitle: string | null;
   leaderSource: LeaderSource | null;
+  crossGroupLeader: boolean;
   vassalCount: number;
   onOpenLeaderPicker?: (leaderId: string, anchor: { x: number; y: number }) => void;
 }
@@ -79,6 +89,7 @@ export const SessionRow = memo(function SessionRow({
   session,
   groupKey,
   index,
+  workspacePath,
   shortcutIndex,
   activity,
   isCompleted,
@@ -105,6 +116,7 @@ export const SessionRow = memo(function SessionRow({
   isLastChild,
   leaderTitle,
   leaderSource,
+  crossGroupLeader,
   vassalCount,
   onOpenLeaderPicker,
 }: SessionRowProps) {
@@ -141,11 +153,20 @@ export const SessionRow = memo(function SessionRow({
   const ramText = memoryMb === 0 ? "0 MB" : `${memoryMb} MB`;
   const statusLabel = t(STATE_LABEL_KEYS[displayState]);
 
+  const folderLabel = workspacePath
+    ? (getWorkspaceRelativeSubpath(session.cwd, workspacePath) ?? getFolderBasename(session.cwd))
+    : getFolderBasename(session.cwd);
+
   const selectTaskTitle = useCallback(
     (raw: string) => cleanAgentTitle(raw, { sessionTitle: session.title, cwd: session.cwd }),
     [session.title, session.cwd],
   );
   const taskTitle = useSessionWindowTitle(session.id, selectTaskTitle);
+  const folderRepeatsTitle =
+    folderLabel.toLowerCase() === stripCopySuffix(session.title).toLowerCase();
+  const subtitle = taskTitle ?? (folderRepeatsTitle ? AGENT_DISPLAY_NAMES[effectiveKind] : folderLabel);
+  const subtitleIsPath = !taskTitle && !folderRepeatsTitle;
+
   const tooltipLines = [
     t("sidebar.row.tooltip", { title: session.title, status: statusLabel, ram: ramText }),
     taskTitle ? taskTitle : null,
@@ -167,11 +188,39 @@ export const SessionRow = memo(function SessionRow({
   ].filter(Boolean);
   const rowTooltip = tooltipLines.join("\n");
 
-  // One line per session, all the same height: the name, what it is doing, and one quiet number.
-  // The folder, the branch and the leader are in the tooltip.
+  // Line 2, right: what the session costs right now, or why it costs nothing.
   const showMemory = !isAsleep && memoryMb > 0;
   const needsAttention = isWaiting || isError;
-  const detail = needsAttention ? statusLabel : isAsleep ? null : taskTitle;
+
+  // A sleeping session is one quiet line: its folder and state are in the tooltip.
+  const hasSecondLine = !isAsleep || needsAttention;
+
+  // == Lane T: at most one meta chip; the rest collapse into "+N" ==
+  const metaChip = (() => {
+    const showLeader = crossGroupLeader && !!leaderTitle;
+    const wt = session.worktree;
+    if (wt) {
+      return (
+        <>
+          {/* == Lane I: extra session badges (e.g. worktree branch chip) == */}
+          <WorktreeBranchChip worktree={wt} compact />
+          {showLeader && (
+            <OverflowMark
+              count={1}
+              title={
+                leaderSource === "inferred"
+                  ? t("team.hierarchy.reportsToInferred", { leader: leaderTitle! })
+                  : t("team.hierarchy.reportsTo", { leader: leaderTitle! })
+              }
+            />
+          )}
+        </>
+      );
+    }
+    return showLeader ? (
+      <CrossGroupLeaderChip leaderTitle={leaderTitle!} leaderSource={leaderSource} />
+    ) : null;
+  })();
 
   // Keep awake, sleep and close are always there (24px each, 2px apart).
   const actionCount = 3 + (teamEnabled ? 1 : 0) + (onOpenLeaderPicker ? 1 : 0);
@@ -197,7 +246,7 @@ export const SessionRow = memo(function SessionRow({
           onSelect(session, 0);
         }
       }}
-      className={`velox-row group relative flex items-center gap-2 h-9 pl-1.5 pr-3 rounded-full transition-[background-color,transform,opacity] duration-[var(--velox-dur-fast)] cursor-pointer ${
+      className={`velox-row group relative flex items-center gap-2.5 pl-2 pr-2.5 py-1.5 rounded-[14px] transition-[background-color,transform,opacity] duration-[var(--velox-dur-fast)] cursor-pointer ${
         depth > 0 ? "flex-1 min-w-0" : ""
       } ${
         isDragging ? "opacity-45 scale-[0.98]" : isAsleep && !isActive ? "velox-row-asleep opacity-65 hover:opacity-100 active:scale-[0.99]" : "active:scale-[0.99]"
@@ -216,9 +265,9 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
 
-      {/* Agent mark; a comet runs around it while it works */}
+      {/* Agent mark in its tile; a comet runs around the edge while it works */}
       <div
-        className="velox-icon-well relative w-7 h-7 rounded-full flex items-center justify-center shrink-0"
+        className="velox-icon-well relative w-7 h-7 rounded-[9px] flex items-center justify-center shrink-0"
         style={isWorking ? ({ "--comet": workingColor } as React.CSSProperties) : undefined}
       >
         {isWorking && (
@@ -245,25 +294,25 @@ export const SessionRow = memo(function SessionRow({
           <span
             ref={stepOnDecorBeat}
             aria-hidden="true"
-            className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)] animate-pulse motion-reduce:animate-none"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)] animate-pulse motion-reduce:animate-none"
           />
         )}
         {isError && (
           <span
             aria-hidden="true"
-            className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)]"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)]"
           />
         )}
         {showDone && (
           <span
             aria-hidden="true"
-            className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-[var(--velox-success)] ring-2 ring-[var(--velox-surface)] shadow-[0_0_6px_var(--velox-success)]"
+            className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-success)] ring-2 ring-[var(--velox-surface)] shadow-[0_0_6px_var(--velox-success)]"
           />
         )}
       </div>
 
       <div
-        className="velox-row-text flex-1 min-w-0 flex items-center gap-2"
+        className="velox-row-text flex-1 min-w-0"
         style={{ "--dock": `${actionCount * 26}px` } as React.CSSProperties}
       >
         {isRenaming ? (
@@ -288,27 +337,18 @@ export const SessionRow = memo(function SessionRow({
             className="w-full bg-[var(--velox-canvas)] border border-[var(--velox-accent)]/55 rounded-[var(--velox-radius-sm)] px-1.5 py-0.5 text-[length:var(--velox-text-md)] text-[var(--velox-ink)] outline-none"
           />
         ) : (
-          <>
+          <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className={`min-w-0 truncate text-[length:var(--velox-text-md)] leading-normal font-medium ${
-                detail ? "" : "flex-1"
-              } ${
-                isAsleep ? "text-[var(--velox-ink-soft)]" : "text-[var(--velox-ink)]"
+              className={`truncate text-[length:var(--velox-text-md)] leading-[1.3] flex-1 min-w-0 ${
+                isActive
+                  ? "font-medium text-[var(--velox-ink)]"
+                  : isAsleep
+                    ? "font-medium text-[var(--velox-ink-soft)]"
+                    : "font-medium text-[var(--velox-ink)]"
               }`}
             >
               {session.title}
             </span>
-            {detail && (
-              <span
-                className={`flex-1 truncate leading-normal text-[length:var(--velox-text-xs)] ${
-                  needsAttention
-                    ? "min-w-fit font-medium text-[var(--velox-danger-text)]"
-                    : "basis-0 min-w-0 text-[var(--velox-ink-muted)]"
-                }`}
-              >
-                {detail}
-              </span>
-            )}
             <KeepAwakeIndicator session={session} /> {/* == Lane S == */}
             {teamEnabled && session.shared && (
               <span
@@ -320,19 +360,42 @@ export const SessionRow = memo(function SessionRow({
                 <Radio className="w-3 h-3" />
               </span>
             )}
+            {!hasSecondLine && metaChip}
+            {/* == Lane T: compact marks, the name owns line 1 == */}
+            {session.profile && <ProfileMark profile={session.profile} />}
             {vassalCount > 0 && (
               <LeaderBadge
                 vassalCount={vassalCount}
                 onClick={onOpenLeaderPicker ? handleOpenPicker : undefined}
               />
             )}
-            {showMemory && (
-              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--velox-ink-muted)]">
-                {ramText}
-              </span>
+          </div>
+        )}
+
+        {hasSecondLine && (
+        <div className="flex items-center gap-1.5 min-w-0 mt-px">
+          <span
+            className={`truncate text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] flex-1 min-w-[3.5rem] ${
+              subtitleIsPath && !needsAttention ? "font-mono" : ""
+            }`}
+          >
+            {needsAttention && (
+              <span className="font-medium text-[var(--velox-danger-text)]">{statusLabel}</span>
             )}
-            {session.profile && <ProfileMark profile={session.profile} />}
-          </>
+            {needsAttention ? (taskTitle ? ` · ${taskTitle}` : "") : subtitle}
+          </span>
+
+          {metaChip}
+
+          {showMemory && (
+            <span
+              title={t("sidebar.row.tooltip", { title: session.title, status: statusLabel, ram: ramText })}
+              className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--velox-ink-muted)]"
+            >
+              {ramText}
+            </span>
+          )}
+        </div>
         )}
       </div>
 
