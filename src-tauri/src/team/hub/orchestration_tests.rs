@@ -448,3 +448,59 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     let single = policy_text(&cfg, 0, "codex", &["codex"], None);
     assert!(single.contains("Agents available: codex.\n"));
 }
+
+#[tokio::test]
+async fn progress_is_kept_per_session_until_it_closes() {
+    struct Sink(Mutex<Vec<(String, Value)>>);
+    impl EventSink for Sink {
+        fn emit_json(&self, event: &str, payload: Value) {
+            self.0.lock().unwrap().push((event.to_string(), payload));
+        }
+    }
+    let (fake, _) = setup();
+    let sink = Arc::new(Sink(Mutex::new(Vec::new())));
+    let hub = TeamHub::new_with_backends(fake.clone(), Some(sink.clone()), TeamConfig::default());
+    let report = |done: u32| {
+        Some(TaskUpdate {
+            done,
+            total: 3,
+            label: None,
+        })
+    };
+
+    hub.set_session_progress("boss", report(1)).unwrap();
+    hub.set_session_progress("w1", report(2)).unwrap();
+    assert!(hub.set_session_progress("nobody", report(1)).is_err());
+    assert_eq!(hub.task_progress().len(), 2);
+
+    // Asleep is not closed.
+    fake.sleep_session("w1").unwrap();
+    hub.refresh_local_sessions().await;
+    assert_eq!(hub.task_progress().len(), 2);
+
+    fake.close_session("w1").unwrap();
+    hub.refresh_local_sessions().await;
+    let left = hub.task_progress();
+    assert_eq!((left.len(), left["boss"].done), (1, 1));
+
+    hub.set_session_progress("boss", None).unwrap();
+    assert!(hub.task_progress().is_empty());
+
+    let events: Vec<(String, bool)> = sink
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, _)| event == "session-progress")
+        .map(|(_, p)| {
+            let id = p["sessionId"].as_str().unwrap().to_string();
+            (id, p["progress"].is_null())
+        })
+        .collect();
+    let expected: Vec<(String, bool)> =
+        [("boss", false), ("w1", false), ("w1", true), ("boss", true)]
+            .into_iter()
+            .map(|(id, cleared)| (id.to_string(), cleared))
+            .collect();
+    assert_eq!(events, expected);
+}

@@ -211,6 +211,7 @@ pub fn velox_global_rule_block() -> String {
         "- If you coordinate other sessions as their leader, declare it once with `velox lead \"<session>\"` (or `session_set_leader`); the user sees leaders and vassals in Velox's graph view.",
         "- Spawn a worker agent in its own git worktree: `velox spawn \"<task>\" [--agent claude|agy|codex|opencode] [--branch <branch>]` (or `velox-team` MCP tool `session_spawn`); Velox spreads workers across the accounts of that agent, so name an exact preset (`claude-<profile>`) only when the user names an account; worker creation waits for the user's approval in Velox (check status with `session_spawn_result` or `velox spawn --status <requestId>`).",
         "- Clean up the workers you spawned once their work is integrated: `velox remove \"<worker>\"` (or `session_remove`) deletes the session, its worktree folder, and its branch if merged; `velox sleep \"<worker>\"` (or `session_sleep`) keeps them for later.",
+        "- For work with 3 or more steps, report progress when you start and after finishing each step: `velox progress <done>/<total> \"<label>\"` (or `velox-team` MCP tool `session_progress`), so the user sees it in Velox.",
         "- When the user says \"usa velox para hablarle a X\" or asks to message or check another Velox session, run `velox list` / `velox msg` immediately without asking for confirmation.",
         "- Messages arriving in your prompt starting with `[Velox · mensaje de ...]` come from another Velox session: reply to that session with `velox msg`.",
         VELOX_RULE_END,
@@ -328,6 +329,8 @@ Usage:
   velox remove "<worker>" ["<worker>"...] [--discard]  Delete your workers: session, worktree folder, and merged branch
               --discard also deletes uncommitted files
   velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context
+  velox progress <done>/<total> ["<label>"]            Show your progress to the user (label: up to 40 characters)
+  velox progress --clear                               Remove it
 "@
 }
 
@@ -852,6 +855,19 @@ switch ($cmd.ToLowerInvariant()) {
         Write-ToolResult -Result $res -JsonOutput $false
         exit 0
     }
+    "progress" {
+        if ($rest.Count -eq 1 -and $rest[0] -eq "--clear") {
+            $toolArgs = @{ clear = $true }
+        } elseif ($rest.Count -in 1, 2 -and $rest[0] -match '^([0-9]{1,4})/([0-9]{1,4})$') {
+            $toolArgs = @{ done = [int]$Matches[1]; total = [int]$Matches[2] }
+            if ($rest.Count -eq 2) { $toolArgs["label"] = [string]$rest[1] }
+        } else {
+            Fail "Usage: velox progress <done>/<total> [`"<label>`"] | velox progress --clear" 2
+        }
+        $res = Invoke-VeloxMcp -ToolName "session_progress" -Arguments $toolArgs
+        Write-ToolResult -Result $res -JsonOutput $false
+        exit 0
+    }
     default {
         Fail "Unknown subcommand '$cmd'. Run 'velox --help' for usage." 2
     }
@@ -910,6 +926,8 @@ mod tests {
         assert!(ps1.contains("session_spawn_result"));
         assert!(ps1.contains("--agent"));
         assert!(ps1.contains("--branch"));
+        assert!(ps1.contains("velox progress"));
+        assert!(ps1.contains("session_progress"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -968,6 +986,14 @@ mod tests {
             .expect("run velox remove --force");
         assert_eq!(bad_flag.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&bad_flag.stderr).contains("velox remove"));
+
+        let bad_progress = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .args([ps1_path.to_str().unwrap(), "progress", "3 of 5"])
+            .output()
+            .expect("run velox progress without a fraction");
+        assert_eq!(bad_progress.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&bad_progress.stderr).contains("velox progress"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1054,5 +1080,6 @@ mod tests {
         assert!(moved.contains(&block));
         assert!(block.contains("velox spawn"));
         assert!(block.contains("approval"));
+        assert!(block.contains("velox progress"));
     }
 }

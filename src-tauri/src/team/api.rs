@@ -534,6 +534,17 @@ pub trait TeamApi: Send + Sync {
         ))
     }
 
+    /// Shows the steps `session_id` reports as done (`None` clears them).
+    fn set_session_progress(
+        &self,
+        _session_id: &str,
+        _update: Option<crate::progress::tasks::TaskUpdate>,
+    ) -> VeloxResult<()> {
+        Err(crate::domain::error::VeloxError::InvalidInput(
+            "Session progress is not supported by this backend".to_string(),
+        ))
+    }
+
     /// Puts a worker spawned by `caller_id` to sleep. Returns its title.
     fn sleep_worker_session(
         &self,

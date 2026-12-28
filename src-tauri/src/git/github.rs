@@ -410,7 +410,7 @@ pub fn parse_job_id(url: &str) -> Option<u64> {
 }
 
 /// A GitHub owner or repository name, safe to place in an API path.
-fn is_repo_segment(s: &str) -> bool {
+pub(crate) fn is_repo_segment(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('.')
         && s.chars()
