@@ -3,35 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Velox — Workspace nativo en Rust para agentes de IA en paralelo</title>
-    <meta
-      name="description"
-      content="Corre Claude Code, Antigravity, Codex y OpenCode en un solo escritorio nativo en Rust: sesiones que hibernan a 0 MB, aislamiento con Job Objects de Windows, gateway MCP compartido y terminales WebGL."
-    />
     <meta name="theme-color" content="#E9E1F8" />
-    <link rel="canonical" href="https://velox.exotype.cl/" />
-
-    <!-- Open Graph -->
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://velox.exotype.cl/" />
-    <meta property="og:site_name" content="Velox" />
-    <meta property="og:title" content="Velox — Workspace nativo en Rust para agentes de IA" />
-    <meta property="og:locale" content="es_CL" />
-    <meta property="og:locale:alternate" content="en_US" />
-    <meta
-      property="og:description"
-      content="Native Rust desktop workspace for parallel AI coding agents. 42 MB footprint, instant session hibernation, shared MCP gateway, and WebGL terminals."
-    />
-
-    <!-- Twitter / X -->
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Velox — Lightweight Rust Workspace for AI Coding Agents" />
-    <meta
-      name="twitter:description"
-      content="Native Rust desktop workspace for parallel AI coding agents. 42 MB footprint, instant session hibernation, shared MCP gateway, and WebGL terminals."
-    />
-
+    <!-- scripts/prerender.mjs replaces this block with the tags of each language (src/data/seo.ts). -->
+    <!--seo:start-->
+    <title>Velox</title>
+    <!--seo:end-->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
     <script>
       (function () {
@@ -41,8 +19,11 @@
           if (localStorage.getItem("velox-landing-motion") === "reduced") {
             document.documentElement.setAttribute("data-motion", "reduced");
           }
-          var l = new URLSearchParams(location.search).get("lang") || localStorage.getItem("velox-landing-locale");
-          if (l === "en" || l === "es") document.documentElement.lang = l;
+          // Old links used ?lang=; each language now has its own URL.
+          var l = new URLSearchParams(location.search).get("lang");
+          var inEn = /\/en\/?$/.test(location.pathname);
+          if (l === "en" && !inEn) location.replace("/en/" + location.hash);
+          if (l === "es" && inEn) location.replace("/" + location.hash);
         } catch (e) {}
       })();
     </script>

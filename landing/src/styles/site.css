@@ -1745,10 +1745,10 @@ html.dark .project-item-html-stage {
 .project-item-line-2 {
   position: relative;
   overflow: hidden;
-  height: 1.15em;
+  height: 1.28em;
   font-size: clamp(28px, 3vw, 48px);
   font-weight: 500;
-  line-height: 1.15;
+  line-height: 1.28;
   letter-spacing: -0.04em;
   color: var(--ink);
   transition: color 0.32s ease;
@@ -1758,7 +1758,7 @@ html.dark .project-item-html-stage {
   position: absolute;
   left: -1.05em;
   top: 0;
-  height: 1.15em;
+  height: 1.28em;
   display: inline-flex;
   align-items: center;
   color: var(--accent);
@@ -1769,24 +1769,24 @@ html.dark .project-item-html-stage {
   position: relative;
   display: flex;
   align-items: flex-start;
-  height: 1.15em;
+  height: 1.28em;
   overflow: hidden;
 }
 
 .project-item-line-2-char {
   display: flex;
   flex-direction: column;
-  height: 1.15em;
-  line-height: 1.15em;
+  height: 1.28em;
+  line-height: 1.28em;
   transform: translate3d(0, -400%, 0);
   will-change: transform;
 }
 
 .project-item-line-2-char > span {
   display: block;
-  height: 1.15em;
-  line-height: 1.15em;
-  flex: 0 0 1.15em;
+  height: 1.28em;
+  line-height: 1.28em;
+  flex: 0 0 1.28em;
 }
 
 .project-item-line-2-char.is-space {

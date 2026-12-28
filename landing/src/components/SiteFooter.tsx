@@ -56,8 +56,8 @@ export const SiteFooter: React.FC = () => {
 
           <p className="closing-subcopy">
             {es
-              ? "Claude Code, Antigravity, Codex y OpenCode en un solo escritorio nativo: 42 MB, pestañas dormidas a 0 MB y un gateway MCP para todos."
-              : "Claude Code, Antigravity, Codex and OpenCode in one native desktop: 42 MB, sleeping tabs at 0 MB and one MCP gateway for all of them."}
+              ? "Claude Code, Antigravity, Codex y OpenCode en un solo escritorio para Windows. Gratis y se actualiza solo."
+              : "Claude Code, Antigravity, Codex and OpenCode in one Windows desktop. Free and self-updating."}
           </p>
 
           <div className="closing-actions">

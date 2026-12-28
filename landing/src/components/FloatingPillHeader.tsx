@@ -264,6 +264,7 @@ export const FloatingPillHeader: React.FC = () => {
     { href: "#modules", label: es ? "Módulos" : "Modules" },
     { href: "#experience", label: es ? "Rendimiento" : "Performance" },
     { href: "#shortcuts", label: es ? "Atajos" : "Shortcuts" },
+    { href: "#faq", label: es ? "Preguntas" : "FAQ" },
     { href: "#contact", label: es ? "Descargar" : "Download" },
   ];
 
@@ -293,27 +294,35 @@ export const FloatingPillHeader: React.FC = () => {
 
           {/* Language switch: Spanish by default, one click to English */}
           <div className="floating-quick-pill" role="group" aria-label={es ? "Idioma" : "Language"}>
-            <button
-              type="button"
-              onClick={() => setLocale("es")}
+            <a
+              href="/"
+              hrefLang="es"
+              onClick={(e) => {
+                e.preventDefault();
+                setLocale("es");
+              }}
               className={`floating-quick-btn ${es ? "is-active" : ""}`}
-              aria-pressed={es}
+              aria-current={es ? "true" : undefined}
               lang="es"
               aria-label="Ver en español"
             >
               ES
-            </button>
+            </a>
             <span className="floating-quick-sep" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => setLocale("en")}
+            <a
+              href="/en/"
+              hrefLang="en"
+              onClick={(e) => {
+                e.preventDefault();
+                setLocale("en");
+              }}
               className={`floating-quick-btn ${!es ? "is-active" : ""}`}
-              aria-pressed={!es}
+              aria-current={!es ? "true" : undefined}
               lang="en"
               aria-label="View in English"
             >
               EN
-            </button>
+            </a>
           </div>
 
           <MagneticButton strength={0.22}>
