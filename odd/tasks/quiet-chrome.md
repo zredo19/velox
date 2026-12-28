@@ -6,6 +6,7 @@ Pedido original (28-12-2026), con las capturas descritas entre corchetes:
 
 - [x] Fila elegida, botones e iconos del pie sin blanco ni pixeles (`feat/quiet-chrome`)
 - [x] Filas de una línea como el sidebar del TikTok, y todas las cuentas en la barra de arriba (pedido el mismo día)
-- [ ] Mascotas del fondo (`feat/quiet-mascots`, trabajador)
-- [ ] Cerrar sesiones "(anterior)" y borrar worktrees integrados (`feat/auto-cleanup`, trabajador)
-- [ ] Integrar en `feat/quiet-chrome`, revisar y proponer PR
+- [x] Mascotas del fondo (`feat/quiet-mascots`, trabajador)
+- [x] Cerrar sesiones "(anterior)" y borrar worktrees integrados (`feat/auto-cleanup`, trabajador). El código Rust falta compilarlo y probarlo en el CI
+- [x] Integrado en `feat/quiet-chrome`
+- [ ] PR a `main`: CI y `/code-review medium` (espera el sí del usuario)
