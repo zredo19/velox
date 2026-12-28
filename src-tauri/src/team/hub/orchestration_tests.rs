@@ -7,6 +7,8 @@ struct FakeSessions {
     writes: Mutex<HashMap<String, Vec<u8>>>,
     /// Sessions whose terminal takes no input.
     broken: Mutex<HashSet<String>>,
+    /// Pastes into the fresh session that its agent, still loading, will drop.
+    dropped_pastes: Mutex<usize>,
     cfg: Mutex<OrchestrationConfig>,
     dir: PathBuf,
 }
@@ -35,6 +37,11 @@ impl LocalSessions for FakeSessions {
     fn write_pty_bytes(&self, id: &str, data: &[u8]) -> VeloxResult<()> {
         if self.broken.lock().unwrap().contains(id) {
             return Err(VeloxError::InvalidInput("terminal is gone".to_string()));
+        }
+        let mut dropped = self.dropped_pastes.lock().unwrap();
+        if id == "fresh-1" && *dropped > 0 && data.starts_with(b"\x1b[200~") {
+            *dropped -= 1;
+            return Ok(());
         }
         self.writes
             .lock()
@@ -94,6 +101,7 @@ fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
         sessions: Mutex::new(vec![record("boss", "Boss"), worker]),
         writes: Mutex::new(HashMap::new()),
         broken: Mutex::new(HashSet::new()),
+        dropped_pastes: Mutex::new(0),
         cfg: Mutex::new(OrchestrationConfig {
             auto_orchestrate: true,
             relay_tokens: 1000,
@@ -103,7 +111,34 @@ fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
     });
     let hub = TeamHub::new_with_backends(fake.clone(), None, TeamConfig::default());
     hub.set_session_leader("w1", Some("boss")).unwrap();
+    tokio::spawn(submit_first_prompt(Arc::downgrade(&fake), Arc::downgrade(&hub)));
     (fake, hub)
+}
+
+/// The agent of the fresh session: its hook reports the first prompt that reaches it.
+async fn submit_first_prompt(
+    fake: std::sync::Weak<FakeSessions>,
+    hub: std::sync::Weak<TeamHub>,
+) {
+    while let (Some(fake), Some(hub)) = (fake.upgrade(), hub.upgrade()) {
+        let text = written(&fake, "fresh-1");
+        if let Some(start) = text.find("[Velox") {
+            hub.handle_hook_event("fresh-1", "claude", &prompt_event(&text[start..]));
+            return;
+        }
+        drop((fake, hub));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn handoff_text(fake: &FakeSessions) -> String {
+    let file = std::fs::read_dir(&fake.dir)
+        .unwrap()
+        .flatten()
+        .map(|f| f.path())
+        .find(|p| p.extension().is_some_and(|e| e == "md"))
+        .expect("handoff file");
+    std::fs::read_to_string(file).unwrap()
 }
 
 fn written(fake: &FakeSessions, id: &str) -> String {
@@ -238,15 +273,19 @@ async fn relaying_a_leader_moves_workers_and_redirects_messages() {
     assert_eq!(worker.leader_id.as_deref(), Some("fresh-1"));
 
     let prompt = written(&fake, "fresh-1");
-    assert!(prompt.contains("relevo de contexto") && prompt.contains("\"Worker\" (id w1"));
+    assert!(prompt.contains("relevo de contexto"));
+    // A long paste can arrive cut, so everything else is in the file.
+    assert!(prompt.len() < 600, "{} bytes", prompt.len());
+    let text = handoff_text(&fake);
+    assert!(text.contains("\"Worker\" (id w1") && text.contains("auto-orchestration]"));
     // Fresh sessions used to spend most of their context re-reading whole project documents.
-    assert!(prompt.contains("do not rebuild the old context") && prompt.contains("line range"));
+    assert!(text.contains("do not rebuild the old context") && text.contains("line range"));
     let request = relay_request_text(200_000, 200_000, false);
     assert!(request.contains("without opening anything else") && request.contains("line range"));
     assert!(request.contains("closes this one"));
     let handoff = std::fs::read_dir(&fake.dir).unwrap().next().unwrap().unwrap().path();
     assert!(prompt.contains(&*handoff.to_string_lossy()));
-    assert!(std::fs::read_to_string(handoff).unwrap().contains("seguir con T2"));
+    assert!(text.contains("seguir con T2"));
 
     // The worker still knows its leader by the old ID.
     let receipt = hub
@@ -281,8 +320,8 @@ async fn relaying_a_worker_keeps_its_role_and_tells_the_leader() {
     assert_eq!(new.spawned_by.as_deref(), Some("boss"));
     assert_eq!(session(&fake, "w1").spawned_by, None);
     assert_eq!(hub.handle_hook_event("fresh-1", "claude", &prompt_event("hola")), None);
-    let prompt = written(&fake, "fresh-1");
-    assert!(prompt.contains("velox msg \"boss\"") && !prompt.contains("auto-orchestration]"));
+    let text = handoff_text(&fake);
+    assert!(text.contains("velox msg \"boss\"") && !text.contains("auto-orchestration]"));
 
     // Still in its turn: it closes when that ends, once.
     let old = session(&fake, "w1");
@@ -319,6 +358,35 @@ async fn a_handoff_that_cannot_be_delivered_keeps_the_old_session() {
     hub.handle_hook_event("boss", "claude", &stop);
     tokio::time::sleep(CLOSE_AFTER_STOP + Duration::from_millis(500)).await;
     assert!(is_live_status(session(&fake, "boss").status), "nothing closes it later");
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn a_handoff_the_agent_dropped_is_typed_again() {
+    let (fake, hub) = setup();
+    *fake.dropped_pastes.lock().unwrap() = 1;
+    hub.handle_hook_event("boss", "claude", &prompt_event("sigue"));
+    hub.start_relay("boss", "resumen").expect("relay");
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("old session closed", || !is_open(&fake, "boss")).await;
+    assert_eq!(written(&fake, "fresh-1").matches("relevo de contexto").count(), 1);
+    assert_eq!(session(&fake, "fresh-1").relayed_from, ["boss"]);
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn a_handoff_that_never_arrives_keeps_the_old_session() {
+    let (fake, hub) = setup();
+    *fake.dropped_pastes.lock().unwrap() = usize::MAX;
+    hub.handle_hook_event("boss", "claude", &prompt_event("sigue"));
+    hub.start_relay("boss", "resumen").expect("relay");
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("failure notice", || written(&fake, "boss").contains("El relevo de contexto falló"))
+        .await;
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::Failed));
+    assert_eq!(session(&fake, "boss").relayed_to, None);
+    assert_eq!(session(&fake, "w1").spawned_by.as_deref(), Some("boss"));
+    assert_eq!(session(&fake, "fresh-1").status, SessionStatus::Sleeping);
     let _ = std::fs::remove_dir_all(&fake.dir);
 }
 
