@@ -183,8 +183,8 @@ export const AgentIcon = memo(function AgentIcon({
 });
 
 /**
- * Velox mark: the pixel "Glifo V" -- a clean V with one agent on each point inside the
- * Dracula glyph ring, the small yellow agent loose in the middle. Same art as the app icon.
+ * Velox mark: a fox whose ears draw the V. Same art as the app icon; at 32 px or less the SVG
+ * switches to its small-size drawing. Generated from design/icon by scripts/build-icons.mjs.
  */
 export const VeloxLogo = memo(function VeloxLogo({ className = "w-4 h-4" }: { className?: string }) {
   return <img src={veloxIconUrl} alt="" aria-hidden="true" draggable={false} className={className} />;

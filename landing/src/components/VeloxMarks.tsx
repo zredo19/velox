@@ -23,30 +23,10 @@ export interface MarkProps {
   className?: string;
 }
 
-/** The Velox app icon: the pixel "Glifo V" (served as /favicon.svg, same art as the desktop app). */
+/** The Velox app icon: a fox whose ears draw the V (served as /favicon.svg, same art as the desktop app). */
 const VELOX_ICON_URL = `${import.meta.env.BASE_URL}favicon.svg`;
 
-export const VeloxLogo = memo(function VeloxLogo({
-  className,
-  monochrome = false,
-}: MarkProps & { monochrome?: boolean }) {
-  if (monochrome) {
-    // Line version of the Glifo V: the ring, a clean V and the small loose agent above it.
-    return (
-      <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-        <circle cx="12" cy="12" r="10.25" stroke="currentColor" strokeWidth="1.5" strokeDasharray="1.6 1" />
-        <path
-          d="M7 7.6L12 17.2L17 7.6"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-        />
-        <rect x="11" y="8.2" width="2" height="2" fill="currentColor" />
-      </svg>
-    );
-  }
-
+export const VeloxLogo = memo(function VeloxLogo({ className }: MarkProps) {
   return <img src={VELOX_ICON_URL} alt="" aria-hidden="true" draggable={false} className={className} />;
 });
 
