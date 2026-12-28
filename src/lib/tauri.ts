@@ -8,6 +8,13 @@ import type {
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
+import type {
+  CiRef,
+  CiRun,
+  OutputChunk,
+  SessionProgressEvent,
+  TaskProgress,
+} from "./sessionProgress.ts";
 import { createMockSessionGraph } from "./sessionGraphMock.ts";
 // == Lane T == (dev-only `?stress=1` mock data)
 import {
@@ -1054,6 +1061,34 @@ function createDevMockApi() {
       url: "https://github.com/velox/demo/pull/42",
       stdout: "https://github.com/velox/demo/pull/42",
     }),
+    progressOutputs: async (
+      _sessionId: string,
+      cursors: Record<string, number>,
+    ): Promise<OutputChunk[]> => {
+      const log = `running 495 tests\n${"test demo ... ok\n".repeat(320)}`;
+      const offset = cursors["demo.output"] ?? 0;
+      return [
+        { id: "demo.output", offset, endOffset: log.length, text: log.slice(offset), ageMs: 0 },
+      ];
+    },
+    progressCi: async (): Promise<CiRun[]> => {
+      const run = (id: number, name: string, elapsedMin: number, job: string): CiRun => ({
+        id,
+        name,
+        status: "in_progress",
+        conclusion: null,
+        startedAt: new Date(Date.now() - elapsedMin * 60_000).toISOString(),
+        updatedAt: now,
+        typicalMs: 12 * 60_000,
+        jobs: [{ name: job, status: "in_progress", conclusion: null, step: "Build" }],
+      });
+      return [run(1, "CI", 8.4, "Build velox.exe")];
+    },
+    progressTasks: async (): Promise<Record<string, TaskProgress>> =>
+      Object.fromEntries(
+        sessions.map((s) => [s.id, { done: 3, total: 5, label: null, updatedAt: Date.now() }]),
+      ),
+    onSessionProgress: async (): Promise<UnlistenFn> => () => {},
     listSpawnRequests: async (): Promise<SpawnRequestTicket[]> =>
       stress ? stressSpawnRequests(now) : [], // == Lane T ==
     respondSpawnRequest: async (
@@ -1352,6 +1387,13 @@ const tauriApi = {
     listen<SpawnRequestTicket[]>("orchestration-spawns-updated", (e) => cb(e.payload)),
   onSessionRelayed: (cb: (event: SessionRelayedEvent) => void): Promise<UnlistenFn> =>
     listen<SessionRelayedEvent>("session-relayed", (e) => cb(e.payload)),
+  progressOutputs: (sessionId: string, cursors: Record<string, number>) =>
+    invoke<OutputChunk[]>("progress_outputs", { sessionId, cursors }),
+  progressCi: (sessionId: string, refs: CiRef[]) =>
+    invoke<CiRun[]>("progress_ci", { sessionId, refs }),
+  progressTasks: () => invoke<Record<string, TaskProgress>>("progress_tasks"),
+  onSessionProgress: (cb: (event: SessionProgressEvent) => void): Promise<UnlistenFn> =>
+    listen<SessionProgressEvent>("session-progress", (e) => cb(e.payload)),
   // == Lane K ==
   ...connectorsTauriApi,
 };

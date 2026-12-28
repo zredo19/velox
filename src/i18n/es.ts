@@ -1903,4 +1903,15 @@ export const es: Record<MessageKey, string> = {
   "browser.notice.openHere": "Abrir aquí",
   "browser.notice.openExternal": "Navegador del sistema",
   "browser.notice.dismiss": "Descartar",
+
+  // Progress strip under the terminal
+  "progress.aria": "Progreso de la sesión",
+  "progress.tests": "Pruebas",
+  "progress.tests.estimated": "Total estimado según la vez anterior",
+  "progress.failed": "{count} con error",
+  "progress.ci.passed": "listo",
+  "progress.ci.failed": "falló",
+  "progress.ci.minutes": "{n} min",
+  "progress.ci.estimated": "Estimado según lo que tardaron las veces anteriores",
+  "progress.tasks": "Tareas",
 };

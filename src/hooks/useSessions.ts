@@ -4,6 +4,7 @@ import { onKeepAwakeEvent } from "../lib/keepAwake"; // == Lane S ==
 import { uniqueSessionTitle } from "../lib/sessionTitles";
 import { getFolderBasename } from "../lib/workspaces";
 import { veloxApi } from "../lib/tauri";
+import { forgetSessionFeed } from "../lib/sessionProgressStore";
 import type {
   AgentPreset,
   RemoveWorktreeMode,
@@ -141,6 +142,7 @@ export function useSessions() {
             if (ev.removed) dropSession(ev.sessionId);
           }),
           veloxApi.onSessionClosed((ev) => {
+            forgetSessionFeed(ev.sessionId);
             if (mounted) dropSession(ev.sessionId);
           }),
         ]);

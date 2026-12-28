@@ -1905,6 +1905,17 @@ export const en = {
   "browser.notice.openHere": "Open here",
   "browser.notice.openExternal": "System browser",
   "browser.notice.dismiss": "Dismiss",
+
+  // Progress strip under the terminal
+  "progress.aria": "Session progress",
+  "progress.tests": "Tests",
+  "progress.tests.estimated": "Total estimated from the previous run",
+  "progress.failed": "{count} failed",
+  "progress.ci.passed": "passed",
+  "progress.ci.failed": "failed",
+  "progress.ci.minutes": "{n} min",
+  "progress.ci.estimated": "Estimated from how long earlier runs took",
+  "progress.tasks": "Tasks",
 } as const;
 
 export type MessageKey = keyof typeof en;

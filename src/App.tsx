@@ -36,6 +36,7 @@ import {
 } from "./themes/sceneIntensity";
 import { closeAllSessions, summarizeCloseAll } from "./lib/closeAllSessions";
 import type { AgentActivity } from "./lib/agentActivity";
+import { setSessionWorking } from "./lib/sessionProgressStore";
 import {
   playCompletionSound,
   shouldMarkSessionCompleted,
@@ -547,6 +548,7 @@ export function App() {
     }
 
     activityRef.current[id] = next;
+    setSessionWorking(id, next === "working");
     setActivity((map) => (map[id] === next ? map : { ...map, [id]: next }));
   }, [notifyAttention]);
 

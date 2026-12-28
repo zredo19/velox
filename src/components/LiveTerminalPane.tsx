@@ -30,6 +30,7 @@ import {
 } from "../lib/terminalPromptEdit";
 import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
+import { feedSessionOutput } from "../lib/sessionProgressStore";
 import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
 import { t } from "../i18n";
 import { onTerminalSearchRequest } from "../lib/terminalSearch";
@@ -560,6 +561,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
 
     const enqueueBytes = (bytes: Uint8Array) => {
       if (bytes.length === 0) return;
+      feedSessionOutput(session.id, bytes, effectiveKindRef.current === "shell");
 
       if (!isVisibleRef.current) {
         if (flushRaf !== 0) {
