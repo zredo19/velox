@@ -10,6 +10,7 @@ import {
   pickSplitPartner,
   pruneSplitLayout,
   removeFromSplit as removeFromSplitLayout,
+  replaceSplitSession,
   serializeSplitLayout,
   SPLIT_LAYOUT_STORAGE_KEY,
   toggleSplit as toggleSplitLayout,
@@ -153,6 +154,11 @@ export function useSplitLayout({
     [commit],
   );
 
+  /** A fresh session took over the work of another: it takes its pane as well. */
+  const replaceSession = useCallback((oldId: string, newId: string) => {
+    setStored((prev) => replaceSplitSession(prev, oldId, newId));
+  }, []);
+
   const setRatio = useCallback((ratio: SplitRatio) => {
     setStored((prev) => ({
       ...prev,
@@ -168,6 +174,7 @@ export function useSplitLayout({
     toggleSplit,
     removeFromSplit,
     dropSession,
+    replaceSession,
     setRatio,
   };
 }

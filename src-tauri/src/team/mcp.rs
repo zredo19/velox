@@ -540,7 +540,7 @@ impl TeamMcp {
         };
         match self.api.sleep_worker_session(caller, worker).await {
             Ok(title) => tool_text(format!(
-                "Worker \"{title}\" is asleep. Its branch and conversation are kept; a message wakes it."
+                "Worker \"{title}\" is asleep; a message wakes it. Its branch and conversation are kept, until Velox deletes it once all its work is in the default branch."
             )),
             Err(err) => tool_error(format!("Failed to put worker to sleep: {err}")),
         }
@@ -581,7 +581,7 @@ impl TeamMcp {
         };
         match self.api.relay_session(caller, handoff) {
             Ok(title) => tool_text(format!(
-                "Relay started: a fresh session is taking over \"{title}\". End your turn now and do no more work here."
+                "Relay started: a fresh session is taking over \"{title}\". End your turn now and do no more work here: Velox then closes this session."
             )),
             Err(err) => tool_error(format!("Failed to relay session: {err}")),
         }
@@ -1586,7 +1586,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "session_sleep",
-            "description": "Put a worker you spawned to sleep once its work is integrated, freeing a worker slot. Its branch, worktree, and conversation are kept; sending it a message wakes it.",
+            "description": "Put a worker you spawned to sleep once its work is integrated, freeing a worker slot. Sending it a message wakes it. Its branch, worktree, and conversation are kept, until Velox deletes it on its own once all its commits are in the default branch and it has been idle for a while.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1618,7 +1618,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "session_relay",
-            "description": "Hand your session over to a fresh one with empty context, which takes your title, role, leader, and workers. Use it when Velox asks for a context relay or the user requests it. End your turn after it succeeds.",
+            "description": "Hand your session over to a fresh one with empty context, which takes your title, role, leader, and workers. Use it when Velox asks for a context relay or the user requests it. End your turn after it succeeds: Velox then closes this session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

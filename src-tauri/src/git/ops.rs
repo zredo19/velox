@@ -39,7 +39,7 @@ pub(crate) fn toplevel_dir(path: &Path) -> Option<PathBuf> {
 
 /// Resolves the main checkout root for `path` (if `path` is inside a linked worktree, resolves
 /// its parent main repository via `--git-common-dir`; otherwise returns `--show-toplevel`).
-fn main_checkout_dir(path: &Path) -> Option<PathBuf> {
+pub(super) fn main_checkout_dir(path: &Path) -> Option<PathBuf> {
     let top = toplevel_dir(path)?;
     if let Ok(out) = run_git(
         &top,
@@ -127,10 +127,10 @@ fn list_local_branches(dir: &Path, current: &str) -> Vec<String> {
 }
 
 #[derive(Debug, Clone)]
-struct StatusEntry {
-    x: char,
-    y: char,
-    path: String,
+pub(super) struct StatusEntry {
+    pub(super) x: char,
+    pub(super) y: char,
+    pub(super) path: String,
     old_path: Option<String>,
 }
 
@@ -166,7 +166,7 @@ fn parse_porcelain_z(bytes: &[u8]) -> Vec<StatusEntry> {
     entries
 }
 
-fn read_status_entries(dir: &Path) -> VeloxResult<Vec<StatusEntry>> {
+pub(super) fn read_status_entries(dir: &Path) -> VeloxResult<Vec<StatusEntry>> {
     let out = run_git(
         dir,
         ["status", "--porcelain=v1", "-z", "-uall"],
@@ -671,7 +671,7 @@ fn count_unmerged_commits(repo_root: &Path, branch: &str) -> VeloxResult<Option<
 }
 
 /// Git's own data folder for a linked worktree, as its `.git` file names it.
-fn worktree_admin_dir(wt_path: &Path) -> Option<PathBuf> {
+pub(super) fn worktree_admin_dir(wt_path: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(wt_path.join(".git")).ok()?;
     Some(wt_path.join(text.trim().strip_prefix("gitdir:")?.trim()))
 }

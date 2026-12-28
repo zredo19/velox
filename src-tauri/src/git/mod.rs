@@ -1,6 +1,7 @@
 //! Git worktree management, diff inspection, commits, and Phase 2 merge/PR helpers.
 //! Owned by Lane I.
 
+pub mod cleanup;
 pub mod diff;
 pub mod github;
 pub mod ops;

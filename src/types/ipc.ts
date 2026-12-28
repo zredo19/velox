@@ -49,6 +49,8 @@ export interface SessionRecord {
   spawnedBy?: string | null;
   /** Fresh session that took over this one's work. */
   relayedTo?: string | null;
+  /** Sessions whose work ended up in this one; messages to their IDs come here. */
+  relayedFrom?: string[];
 }
 
 // == Lane I ==
