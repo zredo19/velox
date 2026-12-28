@@ -270,7 +270,7 @@ export function UpdateCard({
       <button
         type="button"
         onClick={() => void handleCheck()}
-        className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+        className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
       >
         <RefreshCw className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
         <span>

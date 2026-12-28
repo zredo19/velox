@@ -17,6 +17,7 @@ node scripts/build-icons.mjs 11j-zorro-blanco 11j-chico
 El primer dibujo se usa desde 48 px y el segundo en los tamaños chicos (es opcional). El comando regenera:
 
 - `src-tauri/icons/`: programa, barra de tareas, accesos directos y notificaciones.
-- `src/assets/velox-icon.svg`: el logo dentro de la app.
 - `landing/public/favicon.svg`: la landing.
 - `public/mobile/`: el icono del teléfono, a sangre porque cada teléfono lo recorta a su manera. Necesita un dibujo con fondo.
+
+El logo dentro de la app no se regenera: es el mismo zorro sin cuadro y en un solo color, y se edita a mano en `VeloxLogo` (`src/components/icons/AgentIcons.tsx`).

@@ -304,7 +304,7 @@ export function TeamSettingsSection({
       )}
 
       {/* My Velox Identity card — always visible so user can copy before enabling */}
-      <div className="p-3 rounded-xl bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] space-y-2">
+      <div className="p-3 rounded-xl velox-settings-plate space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11.5px] font-medium text-[var(--velox-ink)]">
@@ -360,7 +360,7 @@ export function TeamSettingsSection({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
+      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] velox-settings-plate">
         <div>
           <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">
             {t("team.enable")}
@@ -400,11 +400,11 @@ export function TeamSettingsSection({
           onChange={(e) =>
             onChange({ ...value, displayName: e.target.value })
           }
-          className="w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
+          className="w-full h-9 px-2.5 rounded-lg velox-settings-field border text-[12.5px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60"
         />
       </div>
 
-      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
+      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] velox-settings-plate">
         <div>
           <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">
             {t("team.autoApprove")}
@@ -448,7 +448,7 @@ export function TeamSettingsSection({
         </div>
 
         {value.peers.length === 0 ? (
-          <div className="px-3 py-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] text-[11.5px] text-[var(--velox-ink-soft)]">
+          <div className="px-3 py-2.5 rounded-lg velox-settings-plate text-[11.5px] text-[var(--velox-ink-soft)]">
             No teammates added yet. Click &quot;Add peer&quot; and paste a teammate&apos;s{" "}
             <span className="font-mono">velox://</span> invite.
           </div>
@@ -484,7 +484,7 @@ export function TeamSettingsSection({
               return (
                 <div
                   key={index}
-                  className="p-2.5 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] space-y-2"
+                  className="p-2.5 rounded-lg velox-settings-plate space-y-2"
                 >
                   <div className="flex items-center gap-1.5">
                     <input
@@ -494,7 +494,7 @@ export function TeamSettingsSection({
                       onChange={(e) =>
                         updatePeer(index, { name: e.target.value })
                       }
-                      className={`w-[30%] h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
+                      className={`w-[30%] h-8 px-2.5 rounded-lg velox-settings-field border text-[12px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
                         rowError ? "border-rose-500/50" : "border-[var(--velox-border)]"
                       }`}
                     />
@@ -511,7 +511,7 @@ export function TeamSettingsSection({
                           handlePeerIdChange(index, pasted);
                         }
                       }}
-                      className={`flex-1 h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[11.5px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
+                      className={`flex-1 h-8 px-2.5 rounded-lg velox-settings-field border text-[11.5px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
                         rowError ? "border-rose-500/50" : "border-[var(--velox-border)]"
                       }`}
                     />
@@ -603,7 +603,7 @@ export function TeamSettingsSection({
       </div>
 
       {/* Collapsed Advanced (Custom relay) disclosure */}
-      <div className="rounded-lg border border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/50 overflow-hidden">
+      <div className="rounded-lg velox-settings-plate overflow-hidden">
         <button
           type="button"
           onClick={() => setAdvancedOpen((v) => !v)}
@@ -635,7 +635,7 @@ export function TeamSettingsSection({
               value={value.relayUrl ?? ""}
               placeholder="Default (n0 public relays)"
               onChange={(e) => onChange({ ...value, relayUrl: e.target.value })}
-              className={`w-full h-8 px-2.5 rounded-lg bg-[var(--velox-canvas)] border text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
+              className={`w-full h-8 px-2.5 rounded-lg velox-settings-field border text-[12px] font-mono text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60 ${
                 validation.relayUrlError
                   ? "border-rose-500/50"
                   : "border-[var(--velox-border)]"

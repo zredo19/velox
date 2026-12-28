@@ -5,9 +5,9 @@ import { RotateCcw } from "lucide-react";
 export type SettingIconTone = "accent" | "default" | "muted";
 
 const ICON_TONE: Record<SettingIconTone, string> = {
-  accent: "bg-[var(--velox-accent)]/14 border-[var(--velox-accent)]/30 text-[var(--velox-accent-soft)]",
-  default: "bg-[var(--velox-canvas)] border-[var(--velox-border)] text-[var(--velox-ink-secondary)]",
-  muted: "bg-[var(--velox-tint-subtle)] border-[var(--velox-border-subtle)] text-[var(--velox-ink-muted)]",
+  accent: "text-[var(--velox-accent-soft)]",
+  default: "text-[var(--velox-ink-secondary)]",
+  muted: "text-[var(--velox-ink-muted)]",
 };
 
 export interface SettingRowProps {
@@ -15,7 +15,7 @@ export interface SettingRowProps {
   settingId?: string;
   /** Brief accent ring shown right after jumping from the search bar. */
   highlighted?: boolean;
-  /** Leading 16px lucide icon rendered inside a uniform 32x32 boxed container. */
+  /** Leading 16px lucide icon; its tone says whether the setting is on. */
   icon: ReactNode;
   iconTone?: SettingIconTone;
   title: ReactNode;
@@ -32,8 +32,9 @@ export interface SettingRowProps {
 }
 
 /**
- * Single visual language for every setting row: boxed 32px icon, title + description,
- * right-aligned control, optional restart note, and optional body slot below.
+ * Single visual language for every setting row: icon, title + description, right-aligned
+ * control, optional restart note, and optional body slot below. Rows carry no box of their own:
+ * wrap them in a `SettingGroup`, which draws the plate and the lines between them.
  */
 export function SettingRow({
   settingId,
@@ -51,17 +52,15 @@ export function SettingRow({
   return (
     <div
       data-setting-id={settingId}
-      className={`rounded-[var(--velox-radius-md)] border px-3.5 py-3 transition-all duration-[var(--velox-dur-base)] ${
-        highlighted
-          ? "bg-[var(--velox-accent)]/8 border-[var(--velox-accent)]/55 ring-1 ring-[var(--velox-accent)]/35"
-          : "bg-[var(--velox-canvas)]/75 border-[var(--velox-border-subtle)]"
+      className={`px-4 py-3.5 transition-colors duration-[var(--velox-dur-base)] ${
+        highlighted ? "velox-row-active rounded-[var(--velox-radius-md)]" : ""
       } ${className}`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0 flex-1">
           <span
             aria-hidden="true"
-            className={`mt-0.5 h-8 w-8 shrink-0 rounded-[var(--velox-radius-md)] border flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 ${ICON_TONE[iconTone]}`}
+            className={`h-5 w-4 shrink-0 flex items-center justify-center transition-colors duration-[var(--velox-dur-base)] [&>svg]:w-4 [&>svg]:h-4 ${ICON_TONE[iconTone]}`}
           >
             {icon}
           </span>
@@ -87,46 +86,95 @@ export function SettingRow({
         </div>
         {control && <div className="shrink-0 flex items-center gap-2 self-center">{control}</div>}
       </div>
-      {children && <div className="mt-3">{children}</div>}
+      {children && <div className="mt-3 pl-7">{children}</div>}
     </div>
   );
 }
 
 export interface SettingSectionHeaderProps {
-  icon: ReactNode;
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
 }
 
-/** Consistent top header for every Settings section: boxed icon, title, and one-line summary. */
+/** Top of every Settings section: title and one-line summary. */
 export function SettingSectionHeader({
-  icon,
   title,
   description,
   actions,
 }: SettingSectionHeaderProps) {
   return (
-    <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-[var(--velox-border-subtle)]">
-      <div className="flex items-start gap-3 min-w-0">
-        <span
-          aria-hidden="true"
-          className="mt-0.5 h-8 w-8 shrink-0 rounded-[var(--velox-radius-md)] border border-[var(--velox-accent)]/30 bg-[var(--velox-accent)]/12 text-[var(--velox-accent-soft)] flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4"
-        >
-          {icon}
-        </span>
-        <div className="min-w-0">
-          <h3 className="text-[length:var(--velox-text-lg)] font-semibold text-[var(--velox-ink)] leading-tight">
-            {title}
-          </h3>
-          {description && (
-            <p className="mt-0.5 text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)] leading-snug">
-              {description}
-            </p>
-          )}
-        </div>
+    <div className="flex items-start justify-between gap-3 px-1">
+      <div className="min-w-0">
+        <h3 className="text-[length:var(--velox-text-hero)] font-semibold tracking-[-0.02em] text-[var(--velox-ink)] leading-tight">
+          {title}
+        </h3>
+        {description && (
+          <p className="mt-1 text-[length:var(--velox-text-sm)] text-[var(--velox-ink-soft)] leading-snug">
+            {description}
+          </p>
+        )}
       </div>
       {actions && <div className="shrink-0 flex items-center gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+/** One plate holding several `SettingRow`s, with a soft line between them. */
+export function SettingGroup({ children }: { children: ReactNode }) {
+  return <div className="velox-settings-plate velox-settings-group">{children}</div>;
+}
+
+export interface SegmentedOption<T> {
+  value: T;
+  label: ReactNode;
+}
+
+/** Pick one of a few values. The chosen one is lit like the open session in the sidebar. */
+export function SegmentedControl<T extends string | number>({
+  options,
+  value,
+  onChange,
+  ariaLabel,
+  fill = false,
+  mono = false,
+}: {
+  options: readonly SegmentedOption<T>[];
+  value: T;
+  onChange: (next: T) => void;
+  ariaLabel: string;
+  /** Stretch to the full width with equal segments. */
+  fill?: boolean;
+  mono?: boolean;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      className={`velox-segmented h-8 p-[3px] rounded-[var(--velox-radius-md)] items-stretch gap-0.5 ${
+        fill ? "flex w-full" : "inline-flex shrink-0"
+      }`}
+    >
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(opt.value)}
+            className={`px-3 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-sm)] font-medium whitespace-nowrap transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+              fill ? "flex-1 min-w-0" : ""
+            } ${mono ? "tabular-nums" : ""} ${
+              active
+                ? "velox-row-active text-[var(--velox-ink)]"
+                : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
     </div>
   );
 }

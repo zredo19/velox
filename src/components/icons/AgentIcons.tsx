@@ -3,7 +3,6 @@ import { ANTIGRAVITY_PATH, ANTIGRAVITY_RAMPS } from "../../themes/agy/logo";
 import { OPENAI_BLOSSOM_PATH } from "../../themes/codex/logo";
 import { OPENCODE_INNER_BLOCK_PATH, OPENCODE_OUTER_PATH } from "../../themes/opencode/logo";
 import type { AgentKind } from "../../types/ipc";
-import veloxIconUrl from "../../assets/velox-icon.svg";
 
 /* Official Claude mark. */
 const CLAUDE_PATH =
@@ -183,9 +182,17 @@ export const AgentIcon = memo(function AgentIcon({
 });
 
 /**
- * Velox mark: a fox whose ears draw the V. Same art as the app icon; at 32 px or less the SVG
- * switches to its small-size drawing. Generated from design/icon by scripts/build-icons.mjs.
+ * Velox mark inside the app: the fox of the app icon (design/icon/11j-chico.svg) without its
+ * tile, in one flat color. White on dark themes, the theme's ink on light ones (`.velox-logo`).
+ * Eyes and nose are holes, so it sits on any surface.
  */
 export const VeloxLogo = memo(function VeloxLogo({ className = "w-4 h-4" }: { className?: string }) {
-  return <img src={veloxIconUrl} alt="" aria-hidden="true" draggable={false} className={className} />;
+  return (
+    <svg viewBox="16 20 480 480" fill="currentColor" aria-hidden="true" className={`velox-logo ${className}`}>
+      <path
+        fillRule="evenodd"
+        d="M256 312C274 301 294 268 310 238C345 171 396 96 464 30C486 108 490 200 468 266C445 334 356 408 298 464C284 479 270 488 256 488C242 488 228 479 214 464C156 408 67 334 44 266C22 200 26 108 48 30C116 96 167 171 202 238C218 268 238 301 256 312ZM298 358C308 312 352 284 398 292C398 338 348 376 298 358ZM214 358C204 312 160 284 114 292C114 338 164 376 214 358ZM222 424C235.6 414 276.4 414 290 424C289 450 273 464 256 464C239 464 223 450 222 424Z"
+      />
+    </svg>
+  );
 });
