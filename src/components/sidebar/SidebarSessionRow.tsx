@@ -11,7 +11,7 @@ import {
 } from "../../lib/sessionStatus";
 import { AGENT_DISPLAY_NAMES, cleanAgentTitle, stripCopySuffix } from "../../lib/sessionTitles";
 import { getFolderBasename, getWorkspaceRelativeSubpath } from "../../lib/workspaces";
-import { AgentTile } from "../icons/AgentTile";
+import { AgentIcon } from "../icons/AgentIcons";
 import {
   CrossGroupLeaderChip,
   LeaderBadge,
@@ -146,7 +146,7 @@ export const SessionRow = memo(function SessionRow({
   const isWaiting = displayState === "waiting";
   const isError = displayState === "error";
   const showDone = resolved.hasUnreadDone;
-  const animation = isWorking ? "float" : undefined;
+  const animation = isWorking ? (effectiveKind === "claude" ? "turn" : "float") : undefined;
   const workingColor = WORKING_ACCENT[effectiveKind];
 
   const memoryMb = useSessionMemoryMb(session.id, session.memoryMb, isAsleep);
@@ -251,7 +251,7 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
 
-      {/* Agent tile; a comet runs around the edge while it works */}
+      {/* Agent mark in its tile; a comet runs around the edge while it works */}
       <div
         className="velox-icon-well relative w-7 h-7 rounded-[9px] flex items-center justify-center shrink-0"
         style={isWorking ? ({ "--comet": workingColor } as React.CSSProperties) : undefined}
@@ -265,13 +265,13 @@ export const SessionRow = memo(function SessionRow({
           // Remounted on every state change, which also drops stale inline animation styles.
           key={displayState}
           data-anim={animation}
-          className={`flex w-7 h-7 items-center justify-center ${
+          className={`flex w-[17px] h-[17px] items-center justify-center ${
             animation ? "velox-anim-layer" : ""
           }`}
         >
-          <AgentTile
+          <AgentIcon
             kind={effectiveKind}
-            className="w-7 h-7"
+            className="w-[17px] h-[17px]"
             active={!isAsleep}
             blocked={isWaiting}
           />

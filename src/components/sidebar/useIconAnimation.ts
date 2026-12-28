@@ -4,13 +4,23 @@ import { decorPhase, onDecorBeat } from "../../lib/decorClock";
 const SLOW_FRAME_MS = 1000 / 12;
 
 /** What a `data-anim` element does while its agent works. */
-type Motion = "orbit" | "float" | "dot";
+type Motion = "orbit" | "turn" | "float" | "dot";
+
+/* Each beat of the Claude mark is a quarter turn that settles, dipping slightly on the way. */
+const TURN_BEATS = 4;
+const TURN_EASE = "cubic-bezier(0.5, 0, 0.18, 1)";
+const turnKeyframes: Keyframe[] = Array.from({ length: TURN_BEATS + 1 }, (_, i) => ({
+  offset: i / TURN_BEATS,
+  transform: `rotate(${(i * 360) / TURN_BEATS}deg)`,
+  easing: TURN_EASE,
+}));
 
 const MOTIONS: Record<Motion, { keyframes: Keyframe[]; duration: number }> = {
   orbit: {
     keyframes: [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
     duration: 2200,
   },
+  turn: { keyframes: turnKeyframes, duration: TURN_BEATS * 1500 },
   float: {
     keyframes: [
       { transform: "translateY(1px)", easing: "ease-in-out" },

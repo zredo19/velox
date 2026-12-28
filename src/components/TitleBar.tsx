@@ -43,8 +43,7 @@ import type {
   UsageConfig,
   UsageSnapshot,
 } from "../types/ipc";
-import { VeloxLogo } from "./icons/AgentIcons";
-import { AgentTile } from "./icons/AgentTile";
+import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
 import { FlowActiveChip, FlowPanel, SpotifyTitleBarButton, type MusicTab } from "./FlowMusic";
 import { UsageMeters } from "./UsageMeters";
 import { ConnectorsAttentionDot } from "./connectors/ConnectorsAttentionDot"; // == Lane R ==
@@ -401,11 +400,11 @@ export const TitleBar = memo(function TitleBar({
         {activeSession ? (
           <div
             data-tauri-drag-region
-            className="velox-titlebar-crumb flex items-center gap-2 min-w-0 max-w-xl h-8 pl-[7px] pr-2 rounded-full"
+            className="velox-titlebar-crumb flex items-center gap-2 min-w-0 max-w-xl h-8 pl-3 pr-2 rounded-full"
           >
-            <AgentTile
+            <AgentIcon
               kind={activeSession.activeAgent ?? activeSession.agentKind}
-              className="w-[18px] h-[18px] pointer-events-none"
+              className="w-3.5 h-3.5 shrink-0 pointer-events-none"
               active={activeSession.status !== "sleeping"}
             />
             <span
