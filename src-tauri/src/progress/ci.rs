@@ -1,7 +1,7 @@
 //! GitHub Actions runs of the repository a session works in, read through `gh`.
 
 use crate::git::github::{is_repo_segment, sanitize_external};
-use crate::git::ops::{find_github_remote, toplevel_dir};
+use crate::git::ops::{github_remote_urls, toplevel_dir};
 use crate::git::runner::{run_gh, run_git, DEFAULT_GIT_TIMEOUT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +11,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_REFS: usize = 6;
+/// Remotes looked at, so a folder with many forks does not cost many requests.
+const MAX_REPOS: usize = 3;
 const MAX_FIELD_CHARS: usize = 80;
 const TYPICAL_TTL: Duration = Duration::from_secs(30 * 60);
 
@@ -27,7 +29,7 @@ pub enum CiRefKind {
 pub struct CiRef {
     pub kind: CiRefKind,
     pub id: u64,
-    /// `owner/name` it was seen in. Only used to drop refs of other repositories.
+    /// `owner/name` it was seen in. Refs of repositories that are not a remote of the folder are dropped.
     pub repo: String,
 }
 
@@ -60,52 +62,62 @@ type TypicalCache = HashMap<(String, u64), (Instant, Option<u64>)>;
 
 static TYPICAL: LazyLock<Mutex<TypicalCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub fn session_ci(cwd: &Path, refs: &[CiRef]) -> Vec<CiRun> {
-    let Some(repo) = Repo::of(cwd) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(CiRun, u64)> = Vec::new();
+/// Runs of the PRs and runs in `refs`, or of the folder's own commit without them. An error means
+/// GitHub could not be asked, so the caller should keep what it knew.
+pub fn session_ci(cwd: &Path, refs: &[CiRef]) -> Result<Vec<CiRun>, String> {
+    let repos = Repo::all_of(cwd);
+    let mut found: Vec<(&Repo, CiRun, u64)> = Vec::new();
     if refs.is_empty() {
-        if let Some(sha) = repo.head_commit() {
-            found = repo.runs_of_commit(&sha);
+        let sha = repos.first().and_then(Repo::head_commit);
+        if let Some(sha) = sha {
+            // The runs of a fork's pull request are in the repository it was opened against.
+            for repo in &repos {
+                let runs = repo.runs_of_commit(&sha)?;
+                found.extend(runs.into_iter().map(|(run, workflow)| (repo, run, workflow)));
+            }
         }
     } else {
-        for r in select_refs(refs, &repo.slug) {
-            match r.kind {
+        let slugs: Vec<&str> = repos.iter().map(|r| r.slug.as_str()).collect();
+        for (at, r) in select_refs(refs, &slugs) {
+            let repo = &repos[at];
+            let runs = match r.kind {
                 CiRefKind::Pr => {
-                    let sha = repo
-                        .get(&format!("pulls/{}", r.id))
-                        .and_then(|json| parse_pr_head(&json));
-                    if let Some(sha) = sha {
-                        found.extend(repo.runs_of_commit(&sha));
+                    let json = repo.get(&format!("pulls/{}", r.id))?;
+                    match json.as_ref().and_then(parse_pr_head) {
+                        Some(sha) => repo.runs_of_commit(&sha)?,
+                        None => Vec::new(),
                     }
                 }
-                CiRefKind::Run => found.extend(
-                    repo.get(&format!("actions/runs/{}", r.id))
-                        .and_then(|json| parse_run(&json)),
-                ),
-            }
+                CiRefKind::Run => {
+                    let json = repo.get(&format!("actions/runs/{}", r.id))?;
+                    json.as_ref().and_then(parse_run).into_iter().collect()
+                }
+            };
+            found.extend(runs.into_iter().map(|(run, workflow)| (repo, run, workflow)));
         }
     }
 
     let mut seen = HashSet::new();
-    found.retain(|(run, _)| seen.insert(run.id));
-    found
+    found.retain(|(_, run, _)| seen.insert(run.id));
+    let runs = found
         .into_iter()
-        .map(|(mut run, workflow_id)| {
+        .map(|(repo, mut run, workflow_id)| {
             if run.status != "completed" {
                 run.jobs = repo
                     .get(&format!("actions/runs/{}/jobs?per_page=100", run.id))
+                    .ok()
+                    .flatten()
                     .map(|json| parse_jobs(&json))
                     .unwrap_or_default();
                 run.typical_ms = repo.typical_ms(workflow_id);
             }
             run
         })
-        .collect()
+        .collect();
+    Ok(runs)
 }
 
-/// The GitHub repository of a folder.
+/// A GitHub repository of a folder.
 struct Repo {
     dir: PathBuf,
     /// `owner/name`
@@ -113,15 +125,23 @@ struct Repo {
 }
 
 impl Repo {
-    fn of(cwd: &Path) -> Option<Self> {
-        let dir = toplevel_dir(cwd)?;
-        let (_, url) = find_github_remote(&dir)?;
-        let slug = parse_remote_slug(&url)?;
-        Some(Self { dir, slug })
+    /// The repositories the folder's remotes point to, `origin` first.
+    fn all_of(cwd: &Path) -> Vec<Self> {
+        let Some(dir) = toplevel_dir(cwd) else {
+            return Vec::new();
+        };
+        let mut repos: Vec<Self> = Vec::new();
+        for slug in github_remote_urls(&dir).iter().filter_map(|url| parse_remote_slug(url)) {
+            if !repos.iter().any(|r| r.slug.eq_ignore_ascii_case(&slug)) {
+                repos.push(Self { dir: dir.clone(), slug });
+            }
+        }
+        repos.truncate(MAX_REPOS);
+        repos
     }
 
-    /// GET `repos/<owner>/<name>/<path>`.
-    fn get(&self, path: &str) -> Option<Value> {
+    /// GET `repos/<owner>/<name>/<path>`. `None` when it does not exist.
+    fn get(&self, path: &str) -> Result<Option<Value>, String> {
         let endpoint = format!("repos/{}/{path}", self.slug);
         let out = run_gh(
             &self.dir,
@@ -135,11 +155,12 @@ impl Repo {
             ],
             DEFAULT_GIT_TIMEOUT,
         )
-        .ok()?;
+        .map_err(|e| e.to_string())?;
         if !out.success {
-            return None;
+            let message = out.error_text();
+            return if message.contains("HTTP 404") { Ok(None) } else { Err(message) };
         }
-        serde_json::from_slice(&out.stdout).ok()
+        serde_json::from_slice(&out.stdout).map(Some).map_err(|e| e.to_string())
     }
 
     fn head_commit(&self) -> Option<String> {
@@ -148,10 +169,9 @@ impl Repo {
         (out.success && is_sha(&sha)).then_some(sha)
     }
 
-    fn runs_of_commit(&self, sha: &str) -> Vec<(CiRun, u64)> {
-        self.get(&format!("actions/runs?head_sha={sha}&per_page=20"))
-            .map(|json| parse_runs(&json))
-            .unwrap_or_default()
+    fn runs_of_commit(&self, sha: &str) -> Result<Vec<(CiRun, u64)>, String> {
+        let json = self.get(&format!("actions/runs?head_sha={sha}&per_page=20"))?;
+        Ok(json.map(|json| parse_runs(&json)).unwrap_or_default())
     }
 
     fn typical_ms(&self, workflow_id: u64) -> Option<u64> {
@@ -168,9 +188,12 @@ impl Repo {
         if let Some(typical) = cached {
             return typical;
         }
-        let json = self.get(&format!(
-            "actions/workflows/{workflow_id}/runs?status=success&per_page=5"
-        ))?;
+        let json = self
+            .get(&format!(
+                "actions/workflows/{workflow_id}/runs?status=success&per_page=5"
+            ))
+            .ok()
+            .flatten()?;
         let typical = median(parse_durations(&json));
         TYPICAL
             .lock()
@@ -180,13 +203,16 @@ impl Repo {
     }
 }
 
-/// The refs of `slug`, without repeats, up to the limit.
-fn select_refs<'a>(refs: &'a [CiRef], slug: &str) -> Vec<&'a CiRef> {
-    let mut out: Vec<&'a CiRef> = Vec::new();
+/// The refs of the repositories in `slugs`, each with its position there, without repeats and up
+/// to the limit.
+fn select_refs<'a>(refs: &'a [CiRef], slugs: &[&str]) -> Vec<(usize, &'a CiRef)> {
+    let mut out: Vec<(usize, &'a CiRef)> = Vec::new();
     for r in refs {
-        let known = out.iter().any(|o| o.kind == r.kind && o.id == r.id);
-        if !known && r.repo.trim().eq_ignore_ascii_case(slug) {
-            out.push(r);
+        let Some(at) = slugs.iter().position(|s| r.repo.trim().eq_ignore_ascii_case(s)) else {
+            continue;
+        };
+        if !out.iter().any(|(o_at, o)| *o_at == at && o.kind == r.kind && o.id == r.id) {
+            out.push((at, r));
         }
     }
     out.truncate(MAX_REFS);
@@ -359,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_refs_of_this_repo() {
+    fn keeps_only_refs_of_the_folders_repos() {
         let mut refs = vec![
             ci_ref(CiRefKind::Pr, 14, "other/project"),
             ci_ref(CiRefKind::Pr, 14, "Zredo19/Velox"),
@@ -367,14 +393,24 @@ mod tests {
             ci_ref(CiRefKind::Run, 14, "zredo19/velox"),
             ci_ref(CiRefKind::Pr, 15, ""),
         ];
-        let kept: Vec<_> = select_refs(&refs, "zredo19/velox")
-            .iter()
-            .map(|r| (r.kind, r.id))
-            .collect();
-        assert_eq!(kept, vec![(CiRefKind::Pr, 14), (CiRefKind::Run, 14)]);
+        let kept = |slugs: &[&str]| -> Vec<(usize, CiRefKind, u64)> {
+            select_refs(&refs, slugs)
+                .iter()
+                .map(|(at, r)| (*at, r.kind, r.id))
+                .collect()
+        };
+        assert_eq!(
+            kept(&["zredo19/velox"]),
+            vec![(0, CiRefKind::Pr, 14), (0, CiRefKind::Run, 14)]
+        );
+        // A fork: the same number in each repository is a different pull request.
+        assert_eq!(
+            kept(&["zredo19/velox", "other/project"]),
+            vec![(1, CiRefKind::Pr, 14), (0, CiRefKind::Pr, 14), (0, CiRefKind::Run, 14)]
+        );
 
         refs.extend((100..120).map(|id| ci_ref(CiRefKind::Run, id, "zredo19/velox")));
-        assert_eq!(select_refs(&refs, "zredo19/velox").len(), MAX_REFS);
+        assert_eq!(select_refs(&refs, &["zredo19/velox"]).len(), MAX_REFS);
     }
 
     #[test]

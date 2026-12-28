@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { veloxApi } from "../lib/tauri";
+import { CiPoller } from "../lib/ciPoller";
 import {
   ciProgress,
-  ciRefKey,
   TestCounter,
   type CiProgress,
-  type CiRun,
   type TaskProgress,
   type TestProgress,
 } from "../lib/sessionProgress";
 import {
   ciRefs,
   isSessionWorking,
+  LINK_TAIL,
   noteCiLinks,
   onSessionFeed,
   previousTestTotals,
@@ -19,13 +19,8 @@ import {
 } from "../lib/sessionProgressStore";
 
 const OUTPUT_POLL_MS = 2000;
-const CI_POLL_MS = 20_000;
-/** With nothing running, CI is looked at this often, and only while the agent works. */
-const CI_IDLE_POLL_MS = 60_000;
 /** How long a result stays after it finishes. */
 const RESULT_MS = 20_000;
-/** Links on screen can change often; GitHub is not asked more than once in this time. */
-const CI_MIN_GAP_MS = 10_000;
 /** Tasks an agent left unfinished and never cleared. */
 const TASKS_STALE_MS = 2 * 60 * 60_000;
 /** A test run silent for this long is taken as over. */
@@ -52,15 +47,15 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
     let disposed = false;
     let timer = 0;
     let tasksTimer = 0;
-    let ciPending = false;
     let busy = false;
     let again = false;
     let tasks: TaskProgress | null = null;
-    let runs: CiRun[] = [];
-    let ciAt = 0;
-    let refsKey = "";
+    const ciPoller = new CiPoller((refs) => veloxApi.progressCi(sessionId, refs));
     let shown = JSON.stringify(EMPTY);
-    const files = new Map<string, { counter: TestCounter; end: number; ageMs: number }>();
+    const files = new Map<
+      string,
+      { counter: TestCounter; end: number; ageMs: number; tail: string }
+    >();
     const finishedAt = new Map<string, number>();
     const seenRunning = new Set<number>();
 
@@ -85,14 +80,16 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
       for (const chunk of chunks) {
         let file = files.get(chunk.id);
         if (!file || chunk.offset !== file.end) {
-          file = { counter: new TestCounter(previousTestTotals(sessionId)), end: 0, ageMs: 0 };
+          const counter = new TestCounter(previousTestTotals(sessionId));
+          file = { counter, end: 0, ageMs: 0, tail: "" };
           files.set(chunk.id, file);
         }
         file.end = chunk.endOffset;
         file.ageMs = chunk.ageMs;
         if (!chunk.text) continue;
         file.counter.push(chunk.text);
-        noteCiLinks(sessionId, chunk.text);
+        noteCiLinks(sessionId, file.tail + chunk.text);
+        file.tail = (file.tail + chunk.text).slice(-LINK_TAIL);
       }
       const sources = [...files].map(([id, f]) => ({ id, counter: f.counter, ageMs: f.ageMs }));
       const shell = shellTests(sessionId);
@@ -111,24 +108,7 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
     };
 
     const readCi = async (now: number): Promise<CiProgress[]> => {
-      const refs = ciRefs(sessionId);
-      const key = JSON.stringify(refs.map(ciRefKey).sort());
-      const running = runs.some((r) => r.status !== "completed");
-      const wait = running ? CI_POLL_MS : CI_IDLE_POLL_MS;
-      const due = now - ciAt >= wait && (running || isSessionWorking(sessionId));
-      ciPending = key !== refsKey && refs.length > 0;
-      if (due || (ciPending && now - ciAt >= CI_MIN_GAP_MS)) {
-        ciPending = false;
-        ciAt = now;
-        refsKey = key;
-        try {
-          runs = await veloxApi.progressCi(sessionId, refs);
-          // Links to other repositories give nothing: fall back to the folder's own commit.
-          if (runs.length === 0 && refs.length > 0) runs = await veloxApi.progressCi(sessionId, []);
-        } catch {
-          // Keep the last known state; the next poll tries again.
-        }
-      }
+      const runs = await ciPoller.poll(ciRefs(sessionId), isSessionWorking(sessionId), now);
       for (const run of runs) if (run.status !== "completed") seenRunning.add(run.id);
       return runs
         .filter(
@@ -163,10 +143,13 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
         ci: ci.map((c) => ({ ...c, elapsedMs: Math.floor(c.elapsedMs / 60_000) * 60_000 })),
         tasks,
       });
+      // A command left in the background may start its tests after the agent ends its turn.
+      const hasLiveOutput = [...files.values()].some((f) => f.ageMs < SILENT_MS);
+      const isBusy = tests || ci.length > 0 || hasLiveOutput || ciPoller.isPending(now);
       if (again) {
         again = false;
         void tick();
-      } else if (isSessionWorking(sessionId) || tests || ci.length > 0 || ciPending) {
+      } else if (isSessionWorking(sessionId) || isBusy) {
         timer = window.setTimeout(() => void tick(), OUTPUT_POLL_MS);
       }
     };

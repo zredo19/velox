@@ -117,12 +117,19 @@ fn rules_apply_in_order() {
 }
 
 #[test]
-fn unknown_usage_neither_wins_nor_blocks() {
+fn unknown_usage_counts_as_half_used() {
     use AccountReason::*;
-    let known = |live| candidate("b", live, Some((5.0, 5)), Some((5.0, 1)));
-    assert_eq!(choose(&[candidate("a", 0, None, None), known(0)]), ("a", Tie));
-    assert_eq!(choose(&[candidate("a", 0, None, None), known(1)]), ("a", FewestWorkers));
-    assert_eq!(choose(&[candidate("a", 1, None, None), known(0)]), ("b", FewestWorkers));
+    let unknown = |live| candidate("a", live, None, None);
+    let known = |used, live| candidate("b", live, Some((used, 5)), Some((5.0, 1)));
+    assert_eq!(choose(&[unknown(0), known(5.0, 1)]), ("b", MostLeft));
+    assert_eq!(choose(&[unknown(0), known(90.0, 0)]), ("a", MostLeft));
+    // Nothing known: only the workers count.
+    let other = candidate("b", 0, None, None);
+    assert_eq!(choose(&[unknown(0), other.clone()]), ("a", Tie));
+    assert_eq!(choose(&[unknown(1), other]), ("b", FewestWorkers));
+    // One unknown account does not stop the others from being compared.
+    let nearly_full = candidate("c", 0, Some((94.0, 5)), None);
+    assert_eq!(choose(&[nearly_full, known(5.0, 1), unknown(1)]), ("b", MostLeft));
 }
 
 #[test]

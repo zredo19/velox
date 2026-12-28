@@ -925,6 +925,25 @@ pub(crate) fn find_github_remote(dir: &Path) -> Option<(String, String)> {
     fallback
 }
 
+/// Every github.com remote url of a repository, `origin` first.
+pub(crate) fn github_remote_urls(dir: &Path) -> Vec<String> {
+    let Some((_, first)) = find_github_remote(dir) else {
+        return Vec::new();
+    };
+    let mut urls = vec![first];
+    if let Ok(out) = run_git(dir, ["remote", "-v"], true, DEFAULT_GIT_TIMEOUT) {
+        for line in out.stdout_lossy().lines() {
+            let Some(url) = line.split_whitespace().nth(1) else {
+                continue;
+            };
+            if url.to_ascii_lowercase().contains("github.com") && !urls.iter().any(|u| u == url) {
+                urls.push(url.to_string());
+            }
+        }
+    }
+    urls
+}
+
 /// Phase 2: Checks whether `gh` CLI is available and whether this repo has a GitHub remote.
 pub fn pr_info(path: &Path) -> GitPrInfo {
     let Some(top) = toplevel_dir(path) else {

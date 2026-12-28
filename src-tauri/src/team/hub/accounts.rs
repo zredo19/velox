@@ -17,6 +17,9 @@ const EXHAUSTED_PERCENT: f64 = 95.0;
 /// What a live worker counts for, in points of usage: its spending shows up in the numbers late,
 /// so without this a burst of spawns would all land on one account.
 const WORKER_PERCENT: f64 = 15.0;
+/// Assumed for an account whose usage is unknown, so it neither wins over one known to be nearly
+/// free nor loses to one nearly full.
+const UNKNOWN_PERCENT: f64 = 50.0;
 /// Longest a spawn waits for usage numbers when there are none yet.
 const USAGE_WAIT: Duration = Duration::from_secs(2);
 const DEFAULT_ACCOUNT: &str = "default";
@@ -50,18 +53,19 @@ impl Candidate {
         self.exhausted_gauges().next().is_some()
     }
 
-    /// The fullest known window: the one that would stop a worker first.
-    fn used(&self) -> Option<f64> {
+    /// The fullest window: the one that would stop a worker first.
+    fn used(&self) -> f64 {
         [&self.short, &self.weekly]
             .into_iter()
             .flatten()
             .map(|g| g.used)
             .reduce(f64::max)
+            .unwrap_or(UNKNOWN_PERCENT)
     }
 
     /// Usage once its live workers are counted in.
-    fn expected_use(&self) -> Option<f64> {
-        self.used().map(|used| used + self.live as f64 * WORKER_PERCENT)
+    fn expected_use(&self) -> f64 {
+        self.used() + self.live as f64 * WORKER_PERCENT
     }
 
     /// When every used-up window is free again. `None` when one of them is unknown.
@@ -109,16 +113,16 @@ fn choose_account(candidates: &[Candidate]) -> Option<(&Candidate, AccountReason
         (_, 1) => AccountReason::OthersExhausted,
         _ => AccountReason::Tie,
     };
-    let least_used = pool.iter().filter_map(|c| c.used()).reduce(f64::min);
-    if keep_lowest(&mut pool, Candidate::expected_use) {
-        // A fuller account can only win because the others are busier.
-        reason = if pool.iter().any(|c| c.used() == least_used) {
+    let least = pool.iter().map(|c| c.used()).fold(f64::INFINITY, f64::min);
+    let most = pool.iter().map(|c| c.used()).fold(0.0, f64::max);
+    if keep_lowest(&mut pool, |c| Some(c.expected_use())) {
+        // A fuller account, or an equal one, can only win because the others are busier.
+        reason = if least < most && pool.iter().any(|c| c.used() <= least) {
             AccountReason::MostLeft
         } else {
             AccountReason::FewestWorkers
         };
     }
-    // Decides when some usage is unknown, and between equals.
     if keep_lowest(&mut pool, |c| Some(c.live)) {
         reason = AccountReason::FewestWorkers;
     }

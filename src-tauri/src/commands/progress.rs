@@ -29,10 +29,10 @@ pub fn progress_ci(
     state: State<'_, AppState>,
     session_id: String,
     refs: Vec<CiRef>,
-) -> Vec<CiRun> {
+) -> Result<Vec<CiRun>, String> {
     match state.sessions.get_session(&session_id) {
         Some(session) => session_ci(Path::new(&session.cwd), &refs),
-        None => Vec::new(),
+        None => Ok(Vec::new()),
     }
 }
 

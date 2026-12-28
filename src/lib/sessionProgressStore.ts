@@ -5,7 +5,7 @@ import { ciRefKey, findCiRefs, TestCounter, type CiRef } from "./sessionProgress
 const REF_TTL_MS = 60 * 60_000;
 const MAX_REFS = 4;
 /** Enough to join a link split between two chunks. */
-const LINK_TAIL = 200;
+export const LINK_TAIL = 200;
 
 interface Feed {
   working: boolean;
@@ -14,6 +14,7 @@ interface Feed {
   refs: Map<string, { ref: CiRef; seenAt: number }>;
   /** Tests run by hand in a plain shell tab. */
   shell: TestCounter;
+  /** When its counts last changed. */
   shellAt: number;
   previousTotals: Map<string, number>;
   listeners: Set<() => void>;
@@ -73,11 +74,14 @@ export function feedSessionOutput(sessionId: string, bytes: Uint8Array, isShell:
   if (joined.includes("github.com/")) noteCiLinks(sessionId, joined);
   feed.tail = joined.slice(-LINK_TAIL);
   if (!isShell) return;
-  feed.shell.push(text);
-  const was = feed.shellAt;
+  const before = feed.shell.read();
+  feed.shell.pushShell(text);
+  const tests = feed.shell.read();
+  if (JSON.stringify(tests) === JSON.stringify(before)) return;
   feed.shellAt = Date.now();
-  // The strip polls while there is something to show; wake it when output starts again.
-  if (feed.shell.read() && feed.shellAt - was > 1000) for (const cb of feed.listeners) cb();
+  // The strip polls while there is something to show; wake it when a run starts or ends at once.
+  const wasRunning = before !== null && !before.finished;
+  if (tests && !wasRunning) for (const cb of feed.listeners) cb();
 }
 
 export function shellTests(sessionId: string): { counter: TestCounter; ageMs: number } | null {
