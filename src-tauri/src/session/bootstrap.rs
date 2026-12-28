@@ -321,7 +321,7 @@ Usage:
   velox unlead [--auto] <session>                      Pin session as independent (--auto: infer again)
   velox spawn "<task>" [--agent <kind>] [--branch <b>] Request a worker session in a new worktree (awaits approval)
               [--model <m>] [--effort low|medium|high|xhigh|max] [--title <t>]; --file <path> reads the task from a file
-              --agent claude|agy|codex|opencode: Velox picks the least used account of that agent (default: spreads evenly across agents; with --model, your own)
+              --agent claude|agy|codex|opencode: Velox picks the least used account of that agent (default: the agent with the most usage left; with --model, your own)
               --agent <preset>, e.g. claude-work: that exact account
   velox spawn --status <requestId> [--json]            Check approval status of a spawn request
   velox sleep "<worker>"                               Put one of your workers to sleep (branch and conversation are kept)

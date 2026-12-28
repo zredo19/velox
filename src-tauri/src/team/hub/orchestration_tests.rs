@@ -432,8 +432,8 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
         "never invent parts to fill it",
         "Effort, per part: low",
         "Model, per part:",
-        "Share workers evenly among claude, agy",
-        "Pass the bare kind",
+        "Share workers among claude, agy",
+        "pass the bare kind",
         "an exact preset (`claude-personal`) only when the user names an account",
         "can be behind the main branch",
         "Never push, open, or merge a PR without that yes.",
@@ -445,7 +445,7 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
 
     cfg.balance_accounts = false;
     let off = policy_text(&cfg, 0, agents, &["claude", "agy"], Some("claude-personal"));
-    assert!(!off.contains("balances") && !off.contains("evenly"));
+    assert!(!off.contains("balances") && !off.contains("Share workers"));
     cfg.balance_accounts = true;
     let single = policy_text(&cfg, 0, "codex", &["codex"], None);
     assert!(single.contains("Agents available: codex.\n"));

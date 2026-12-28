@@ -1515,7 +1515,7 @@ fn tool_definitions() -> Value {
                     },
                     "preset": {
                         "type": "string",
-                        "description": "Optional agent kind (claude, agy, codex, opencode, shell) or exact preset ID (e.g. claude-<profile>, or claude-default for the account without a profile). A bare kind means any account of that agent: Velox picks the one with the fewest live workers, then the least usage. Pass an exact preset only when the user names an account. Leave it out to spread workers evenly across the agents in use here; with a model, the default is the calling session's agent kind."
+                        "description": "Optional agent kind (claude, agy, codex, opencode, shell) or exact preset ID (e.g. claude-<profile>, or claude-default for the account without a profile). A bare kind means any account of that agent: Velox picks the one with the most usage left, counting its live workers. Pass an exact preset only when the user names an account. Leave it out to use whichever agent here has the most usage left; with a model, the default is the calling session's agent kind."
                     },
                     "branch": {
                         "type": "string",

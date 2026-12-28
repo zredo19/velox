@@ -122,7 +122,7 @@ fn policy_text(
     let max = cfg.max_workers_per_task;
     let share = if cfg.balance_accounts && shared.len() > 1 {
         format!(
-            " Share workers evenly among {}, not just your own kind: leave out agent and model, and Velox picks the kind with the fewest live workers, then the least used. If a part needs a model, name its agent too and give the next part to another kind.",
+            " Share workers among {}, not just your own kind: leave out agent and model, and Velox picks the account with the most usage left. If a part needs a model, name its agent too, preferring the one with more usage left.",
             shared.join(", ")
         )
     } else {
@@ -131,7 +131,7 @@ fn policy_text(
     let pick = match example {
         None => String::new(),
         Some(id) if cfg.balance_accounts => format!(
-            " Pass the bare kind and Velox balances its accounts; pass an exact preset (`{id}`) only when the user names an account."
+            " If you name an agent, pass the bare kind and Velox balances its accounts; pass an exact preset (`{id}`) only when the user names an account."
         ),
         Some(id) => format!(" A bare kind uses its first account; an exact preset (`{id}`) picks one."),
     };
