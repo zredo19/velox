@@ -989,8 +989,8 @@ export const en = {
   "settings.orchestration.autoApprove": "Allow agents to create workers without asking",
   "settings.orchestration.autoApproveHint": "Off by default. When enabled, agents can spawn worktree workers immediately without showing an approval card.",
   "settings.orchestration.maxSpawned": "Max live agent-spawned workers",
-  "settings.orchestration.balance": "Spread workers across accounts",
-  "settings.orchestration.balanceHint": "If you have several accounts of the same agent, each new worker uses the one with the fewest active workers, then the least usage. When off, it uses the account of the session that asks.",
+  "settings.orchestration.balance": "Spread workers across agents and accounts",
+  "settings.orchestration.balanceHint": "Each new worker goes to the agent (Claude, Antigravity...) with the fewest active workers, then the least usage, and the same way to one of its accounts. When off, it uses the account of the session that asks.",
 
   // == Lane K keys (connectors) go below ==
   "palette.action.connectors": "Connectors",

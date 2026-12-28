@@ -6,7 +6,7 @@ Branch: `velox/reparto-cuentas` (worker; the leader merges and releases).
 - "que revise igual que esté bien puesto eso de que cuando le doy una tarea… esta tarea debería dividirla en [agentes], o debería hacerla solo, o en cuántos agentes debería hacerlo, y en qué… Effort cada uno"
 
 ## Rules (`src-tauri/src/team/hub/accounts.rs`)
-- No preset = the caller's agent kind. A bare kind (`claude`) = any account of that kind. An exact preset (`claude-personal`) is always honoured. `<kind>-default` names the account without a profile, because its preset ID equals the kind.
+- No preset = any agent kind in use: the caller's plus every installed one with usage numbers. The kind is picked first (fewest live workers over all its accounts, then the usage rules below), its account second. No preset but a model = the caller's kind. A bare kind (`claude`) = any account of that kind. An exact preset (`claude-personal`) is always honoured. `<kind>-default` names the account without a profile, because its preset ID equals the kind.
 - Order: skip accounts with a 5h or weekly window at 95% or more while another is free; fewest live workers, counting reserved spawns; lower weekly use; lower 5h use; weekly window that resets sooner; preset ID. An unknown value skips that comparison.
 - All full: the one usable again first, with a warning in the spawn response and the approval card.
 - Choice and reservation happen under the `spawn_tracker` lock. A request waiting for approval keeps its place until it is approved, rejected, or expires, and runs on the account its card showed.

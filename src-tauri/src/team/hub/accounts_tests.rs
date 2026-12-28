@@ -216,8 +216,8 @@ fn targets_exact_kind_and_default() {
         label: id.split('-').next().unwrap().to_string(),
         named,
     };
-    assert_eq!(resolve(None, true), SpawnTarget::AnyAccount(AgentKind::Claude));
-    assert_eq!(resolve(Some(" "), true), SpawnTarget::AnyAccount(AgentKind::Claude));
+    assert_eq!(resolve(None, true), SpawnTarget::AnyAgent(AgentKind::Claude));
+    assert_eq!(resolve(Some(" "), true), SpawnTarget::AnyAgent(AgentKind::Claude));
     assert_eq!(resolve(Some("claude"), true), SpawnTarget::AnyAccount(AgentKind::Claude));
     assert_eq!(resolve(Some("antigravity"), true), SpawnTarget::AnyAccount(AgentKind::Agy));
     for balance in [true, false] {
@@ -240,7 +240,7 @@ fn targets_exact_kind_and_default() {
     let mut shell = session("sh", &preset("shell", AgentKind::Shell, None), None);
     shell.active_agent = Some(AgentKind::Agy);
     let target = resolve_spawn_target(None, &shell, &presets, true).unwrap();
-    assert_eq!(target, SpawnTarget::AnyAccount(AgentKind::Agy));
+    assert_eq!(target, SpawnTarget::AnyAgent(AgentKind::Agy));
     let codex = session("cx", &preset("codex", AgentKind::Codex, None), None);
     let target = resolve_spawn_target(None, &codex, &presets, true).unwrap();
     assert_eq!(target, exact("codex", false));
@@ -392,6 +392,50 @@ async fn parallel_spawns_alternate_between_accounts() {
     let (_fake, hub) = setup(vec![claude("a"), claude("b"), claude("c")], true);
     let counts = spawn_together(&hub, 3).await;
     assert_eq!(counts.len(), 3, "one worker per account: {counts:?}");
+}
+
+/// A Claude leader used to get only Claude workers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workers_without_an_agent_are_split_evenly_between_kinds() {
+    let agy = || preset("agy-solo", AgentKind::Agy, Some("solo"));
+    let codex = || preset("codex", AgentKind::Codex, None);
+    let meters = |claude_used: f64, agy_used: f64| {
+        vec![
+            meter("claude:a", vec![window("7d", claude_used, 20)]),
+            meter("claude:b", vec![window("7d", claude_used, 20)]),
+            meter("agy:solo", vec![window("7d Gemini", agy_used, 20)]),
+        ]
+    };
+    // Codex is installed but shows no usage, so it may not be signed in: it gets nothing.
+    let (_fake, hub) = setup(vec![claude("a"), claude("b"), agy(), codex()], true);
+    let service = Arc::new(UsageService::new());
+    hub.set_usage_service(Arc::clone(&service));
+    service.publish(meters(89.0, 8.0), &UsageConfig::default());
+    let counts = spawn_together(&hub, 4).await;
+    // By kind, not by account: two Claude accounts do not get twice the workers.
+    assert_eq!(counts.get("agy-solo"), Some(&2), "{counts:?}");
+    assert_eq!((counts.get("claude-a"), counts.get("claude-b")), (Some(&1), Some(&1)));
+
+    // Even again: the least used kind goes first.
+    let next = hub.spawn_session_inner(request(None, "next")).await.unwrap();
+    assert_eq!(next.preset_id, "agy-solo");
+    // A model without an agent is one of the caller's.
+    let mut with_model = request(None, "model");
+    with_model.model = Some("sonnet".to_string());
+    let res = hub.spawn_session_inner(with_model).await.unwrap();
+    assert!(res.preset_id.starts_with("claude-"), "{}", res.preset_id);
+
+    // A kind at its limit is skipped, and a named kind is always honoured.
+    let (_fake, hub) = setup(vec![claude("a"), agy()], true);
+    let service = Arc::new(UsageService::new());
+    hub.set_usage_service(Arc::clone(&service));
+    service.publish(meters(97.0, 8.0), &UsageConfig::default());
+    for title in ["one", "two"] {
+        let res = hub.spawn_session_inner(request(None, title)).await.unwrap();
+        assert_eq!(res.preset_id, "agy-solo");
+    }
+    let named = hub.spawn_session_inner(request(Some("claude"), "three")).await.unwrap();
+    assert_eq!(named.preset_id, "claude-a");
 }
 
 #[test]

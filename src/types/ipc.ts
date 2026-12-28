@@ -545,7 +545,7 @@ export interface OrchestrationConfig {
   maxWorkersPerTask: number;
   /** Context tokens at which a session hands over to a fresh one; 0 disables it. */
   relayTokens: number;
-  /** Spread workers across every account of an agent (default: true). */
+  /** Spread workers across agents and every account of each (default: true). */
   balanceAccounts: boolean;
 }
 

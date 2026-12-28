@@ -4366,7 +4366,9 @@ impl TeamHub {
             orchestration.balance_accounts,
         )?;
         let usage = match target {
-            accounts::SpawnTarget::AnyAccount(_) => self.usage_for_spawn().await,
+            accounts::SpawnTarget::AnyAccount(_) | accounts::SpawnTarget::AnyAgent(_) => {
+                self.usage_for_spawn().await
+            }
             accounts::SpawnTarget::Preset { .. } => Vec::new(),
         };
 

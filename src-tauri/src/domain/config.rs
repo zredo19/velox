@@ -804,7 +804,8 @@ pub struct OrchestrationConfig {
     #[serde(default = "default_relay_tokens")]
     pub relay_tokens: u64,
 
-    /// Spread workers across every account of an agent. When off, a worker uses the caller's
+    /// Spread workers across agents and across every account of each. When off, a
+    /// worker uses the caller's
     /// account, or the first one of the kind asked for.
     #[serde(default = "default_true")]
     pub balance_accounts: bool,

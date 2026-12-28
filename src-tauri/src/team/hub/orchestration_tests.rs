@@ -423,13 +423,14 @@ async fn closing_a_relay_never_loses_the_old_session_stop() {
 fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     let mut cfg = OrchestrationConfig::default();
     let agents = "claude (2 accounts: personal 12% weekly, trabajo 96% 5h)";
-    let text = policy_text(&cfg, 1, agents, Some("claude-personal"));
+    let text = policy_text(&cfg, 1, agents, &["claude", "agy"], Some("claude-personal"));
     for part in [
         agents,
         "always wins",
         "never invent parts to fill it",
         "Effort, per part: low",
         "Model, per part:",
+        "Share workers evenly among claude, agy",
         "Pass the bare kind",
         "an exact preset (`claude-personal`) only when the user names an account",
         "can be behind the main branch",
@@ -441,6 +442,9 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     assert!(text.len() < 3_600, "{} bytes", text.len());
 
     cfg.balance_accounts = false;
-    assert!(!policy_text(&cfg, 0, agents, Some("claude-personal")).contains("balances"));
-    assert!(policy_text(&cfg, 0, "codex", None).contains("Agents available: codex.\n"));
+    let off = policy_text(&cfg, 0, agents, &["claude", "agy"], Some("claude-personal"));
+    assert!(!off.contains("balances") && !off.contains("evenly"));
+    cfg.balance_accounts = true;
+    let single = policy_text(&cfg, 0, "codex", &["codex"], None);
+    assert!(single.contains("Agents available: codex.\n"));
 }
