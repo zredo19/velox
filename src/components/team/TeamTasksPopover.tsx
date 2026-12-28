@@ -62,7 +62,7 @@ export const TeamTasksPopover = memo(function TeamTasksPopover({
       ref={popoverRef}
       role="dialog"
       aria-label={t("tasks.popover.aria")}
-      className="fixed right-3 top-11 z-[var(--velox-z-popover)] w-[396px] max-w-[calc(100vw-1.5rem)] max-h-[70vh] rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in"
+      className="fixed right-3 top-12 z-[var(--velox-z-popover)] w-[396px] max-w-[calc(100vw-1.5rem)] max-h-[70vh] rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in"
     >
       <div className="px-3.5 py-2.5 border-b border-[var(--velox-border-subtle)] flex items-center justify-between gap-2 bg-[var(--velox-surface)]/80">
         <div className="flex items-center gap-2 min-w-0">

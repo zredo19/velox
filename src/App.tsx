@@ -1386,7 +1386,7 @@ export function App() {
         <div
           className="velox-sidebar-shell"
           style={{
-            width: sidebarOpen ? 276 : 0,
+            width: sidebarOpen ? 284 : 0,
             opacity: sidebarOpen ? 1 : 0,
             pointerEvents: sidebarOpen ? "auto" : "none",
           }}

@@ -54,10 +54,6 @@
   --velox-agent-opencode-muted: #87827E;
   --velox-agent-shell: #94A3B8;
   --velox-agent-shell-muted: #52607A;
-  --velox-crew-oc-body: #EDEAE6;
-  --velox-crew-oc-light: #FFFFFF;
-  --velox-crew-oc-dark: #5C5855;
-  --velox-crew-oc-eye: #FDFCFC;
 }
 
 /* ---- Dark Mode Themes ---------------------------------------------------------------- */
@@ -372,10 +368,6 @@
   --velox-agent-opencode-muted: #6C6661;
   --velox-agent-shell: #3B495E;
   --velox-agent-shell-muted: #75869C;
-  --velox-crew-oc-body: #4C4844;
-  --velox-crew-oc-light: #6E6863;
-  --velox-crew-oc-dark: #B5B0AA;
-  --velox-crew-oc-eye: #FAFAF9;
 }
 
 /* Light: Velox Slate (explicit block so nested previews never inherit another light theme) */
@@ -830,6 +822,16 @@ main[data-velox-scene-main] {
   opacity: var(--velox-scene-opacity, 1);
 }
 
+/* The sky rises out of the canvas under the title bar instead of starting at a hard line. */
+.velox-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 56px;
+  pointer-events: none;
+  background-image: linear-gradient(180deg, var(--velox-canvas), transparent);
+}
+
 .velox-scene canvas:nth-of-type(3) {
   opacity: var(--velox-emblem-opacity, 1);
 }
@@ -842,68 +844,227 @@ main[data-velox-scene-main] {
   height: 100%;
   overflow: hidden;
   transition:
-    width var(--velox-dur-smooth) var(--velox-ease-out),
-    opacity var(--velox-dur-base) var(--velox-ease-out);
+    width 360ms var(--velox-ease-glide),
+    opacity 240ms ease;
 }
 
 .velox-sidebar-shell > .velox-sidebar {
   transform: translate3d(0, 0, 0);
-  transition: transform var(--velox-dur-smooth) var(--velox-ease-out);
+  transition: transform 360ms var(--velox-ease-glide);
 }
 
 .velox-sidebar-shell[aria-hidden="true"] > .velox-sidebar {
-  transform: translate3d(-16px, 0, 0);
+  transform: translate3d(-40px, 0, 0) scale(0.98);
 }
 
-/* The sidebar is not a panel: it is a shade over the same sky, dark enough at the left for
- * its text and clearing towards the terminal. No blur, so the stars stay sharp and free. */
+/* The sidebar is a panel of its own, floating over the sky with air on every side. One even
+ * veil, no blur, so the stars stay sharp and free behind it. */
 .velox-sidebar {
   position: relative;
   z-index: 20;
+  height: calc(100% - 8px);
+  margin-left: 8px;
+  border-radius: 20px;
   background-color: var(--velox-surface);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 7%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--velox-ink) 6%, transparent);
 }
 
 [data-velox-scene] .velox-sidebar {
-  background-color: transparent;
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--velox-surface) 80%, transparent) 0%,
-    color-mix(in srgb, var(--velox-surface) 66%, transparent) 62%,
-    color-mix(in srgb, var(--velox-surface) 40%, transparent) 100%
-  );
+  background-color: color-mix(in srgb, var(--velox-surface) 78%, transparent);
 }
 
-/* A horizon line that fades out at both ends instead of a hard border. */
-.velox-sidebar::after {
-  content: "";
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 1px;
-  pointer-events: none;
-  background: linear-gradient(
-    180deg,
-    transparent 0%,
-    color-mix(in srgb, var(--velox-accent) 34%, transparent) 24%,
-    var(--velox-border) 70%,
-    transparent 100%
-  );
+[data-color-mode="light"] .velox-sidebar {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 9%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
 }
 
 [data-color-mode="light"] [data-velox-scene] .velox-sidebar {
-  background-color: transparent;
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--velox-surface) 74%, transparent) 0%,
-    color-mix(in srgb, var(--velox-surface) 58%, transparent) 62%,
-    color-mix(in srgb, var(--velox-surface) 30%, transparent) 100%
-  );
+  background-color: color-mix(in srgb, var(--velox-surface) 66%, transparent);
 }
 
-.velox-row:hover {
+/* ---- The white pill: whatever is chosen or primary, in the sidebar and the title bar ---- */
+
+/* One pill for the whole list. It slides from row to row (see useSelectionPill). */
+.velox-selection-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  border-radius: 14px;
+  background-color: var(--velox-pill-solid);
+  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.velox-selection-pill[data-slide] {
+  will-change: transform;
+  transition:
+    transform 380ms var(--velox-ease-glide),
+    width 380ms var(--velox-ease-glide),
+    height 380ms var(--velox-ease-glide),
+    opacity 160ms ease;
+}
+
+[data-color-mode="light"] .velox-selection-pill {
+  box-shadow:
+    0 6px 16px -8px rgba(15, 23, 42, 0.34),
+    0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Everything on the pill is dark ink, also in the dark themes. */
+.velox-row-selected {
+  --velox-ink: #12151C;
+  --velox-ink-secondary: #3A4152;
+  --velox-ink-soft: #4A5162;
+  --velox-ink-muted: #596073;
+  --velox-ink-faint: #666D7F;
+  --velox-surface: var(--velox-pill-solid);
+  --velox-canvas: #FFFFFF;
+  --velox-elevated: #FFFFFF;
+  --velox-active: #FFFFFF;
+  --velox-border-subtle: rgba(15, 23, 42, 0.09);
+  --velox-border: rgba(15, 23, 42, 0.14);
+  --velox-border-strong: rgba(15, 23, 42, 0.22);
+  --velox-tint-subtle: rgba(15, 23, 42, 0.04);
+  --velox-tint: rgba(15, 23, 42, 0.07);
+  --velox-tint-strong: rgba(15, 23, 42, 0.11);
+  --velox-accent-soft: #3A4152;
+  --velox-danger-text: #AE1634;
+  --velox-warning-text: #934105;
+  --velox-success-text: #046549;
+  --velox-profile-work: #09615A;
+  --velox-profile-work-bg: rgba(13, 148, 136, 0.15);
+  --velox-profile-other: #92154C;
+  --velox-profile-other-bg: rgba(219, 39, 119, 0.13);
+  --velox-shadow-popover: 0 4px 12px -6px rgba(15, 23, 42, 0.3);
+}
+
+.velox-row-solid {
+  background-color: var(--velox-pill-solid);
+}
+
+/* The ink turns while the pill arrives, not before it. */
+.velox-row span {
+  transition: color 180ms ease;
+}
+
+.velox-primary-pill {
+  color: #12151C;
+  background-color: var(--velox-pill-solid);
+  transition:
+    background-color 180ms ease,
+    transform 240ms var(--velox-ease-spring);
+}
+
+.velox-primary-pill:hover {
+  background-color: color-mix(in srgb, var(--velox-pill-solid) 86%, var(--velox-accent));
+}
+
+[data-color-mode="light"] .velox-primary-pill {
+  color: #FFFFFF;
+  background-color: var(--velox-ink);
+}
+
+[data-color-mode="light"] .velox-primary-pill:hover {
+  background-color: color-mix(in srgb, var(--velox-ink) 84%, var(--velox-accent));
+}
+
+/* A quiet round control. Pressed or open, it becomes the white pill. */
+.velox-round {
+  color: var(--velox-ink-secondary);
+  transition:
+    color 180ms ease,
+    background-color 180ms ease,
+    transform 240ms var(--velox-ease-spring);
+}
+
+.velox-round:hover {
+  color: var(--velox-ink);
+  background-color: color-mix(in srgb, var(--velox-ink) 9%, transparent);
+}
+
+.velox-round:is([aria-pressed="true"], [aria-expanded="true"], [data-on]):not(.velox-mode-toggle, [data-soft]) {
+  color: #12151C;
+  background-color: var(--velox-pill-solid);
+}
+
+/* Holds related controls together, as one lozenge apart from the rest. */
+.velox-capsule {
+  background-color: color-mix(in srgb, var(--velox-ink) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 7%, transparent);
+}
+
+[data-color-mode="light"] .velox-capsule {
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 62%, transparent);
+}
+
+/* ---- Agent tiles: the app icon's style, one colour per agent --------------------------- */
+
+.velox-tile {
+  --tile-a: #7B8699;
+  --tile-b: #4A5568;
+  --tile-eye: #1A2130;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 30%;
+  color: #FFFFFF;
+  background-image: linear-gradient(180deg, var(--tile-a), var(--tile-b));
+}
+
+.velox-tile > svg {
+  width: 70%;
+  height: 70%;
+}
+
+.velox-tile[data-kind="claude"] {
+  --tile-a: #EC7F56;
+  --tile-b: #BC4A22;
+  --tile-eye: #4A1605;
+}
+
+.velox-tile[data-kind="agy"] {
+  --tile-a: #5C97FA;
+  --tile-b: #2A57D6;
+  --tile-eye: #0B1F5C;
+}
+
+.velox-tile[data-kind="codex"] {
+  --tile-a: #1DB077;
+  --tile-b: #08754A;
+  --tile-eye: #03301E;
+}
+
+.velox-tile[data-kind="opencode"] {
+  --tile-a: #7D7783;
+  --tile-b: #47434D;
+  --tile-eye: #26232B;
+}
+
+.velox-tile[data-state="blocked"] {
+  --tile-a: #FB5A73;
+  --tile-b: #CB1F40;
+  --tile-eye: #4F0615;
+}
+
+/* Colour means awake. */
+.velox-tile[data-state="asleep"] {
+  --tile-eye: color-mix(in srgb, var(--velox-surface) 88%, var(--velox-ink));
+  color: var(--velox-ink-muted);
+  background-image: none;
+  background-color: color-mix(in srgb, var(--velox-ink) 9%, transparent);
+}
+
+.velox-row:not(.velox-row-selected):hover {
   background-color: color-mix(in srgb, var(--velox-ink) 6%, transparent);
 }
 
-/* The open session: the one lit surface in the sidebar. */
+/* The open section in Settings, and a setting found by search. */
 .velox-row-active,
 .velox-row-active:hover {
   background-color: color-mix(in srgb, var(--velox-ink) 8%, transparent);
@@ -918,17 +1079,8 @@ main[data-velox-scene-main] {
 }
 
 /* Waiting for an answer: tinted, never as loud as the open session. */
-.velox-row-waiting:not(.velox-row-active) {
+.velox-row-waiting:not(.velox-row-selected) {
   background-color: var(--velox-danger-bg);
-}
-
-.velox-icon-well {
-  background-color: color-mix(in srgb, var(--velox-ink) 6%, transparent);
-}
-
-[data-color-mode="light"] .velox-icon-well {
-  background-color: color-mix(in srgb, var(--velox-modal-bg) 52%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 8%, transparent);
 }
 
 /* ---- Settings: the same sky and lit row as the sidebar, not a stack of black boxes ---- */
@@ -1033,7 +1185,7 @@ main[data-velox-scene-main] {
   inset: -1px;
   overflow: hidden;
   padding: 1.75px;
-  border-radius: 11px;
+  border-radius: 10px;
   pointer-events: none;
   background-color: color-mix(in srgb, var(--comet) 20%, transparent);
   -webkit-mask:
@@ -1058,29 +1210,10 @@ main[data-velox-scene-main] {
   );
 }
 
-.velox-sidebar-footer-zone {
-  background-image: linear-gradient(
-    90deg,
-    var(--velox-border-subtle) 0%,
-    transparent 100%
-  );
-  background-size: 100% 1px;
-  background-repeat: no-repeat;
-}
-
-.velox-titlebar {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-}
-
+/* The title bar has no surface: its controls float over the canvas in capsules. */
 .velox-titlebar-crumb {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.05) 0%,
-    transparent 100%
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 2px 10px -4px rgba(0, 0, 0, 0.4);
+  background-color: color-mix(in srgb, var(--velox-ink) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 7%, transparent);
 }
 
 .velox-accent-btn {
@@ -1106,30 +1239,8 @@ main[data-velox-scene-main] {
 }
 
 /* Calm Pastel Light Chrome: translucent theme-tinted veil, hairline rings */
-[data-color-mode="light"] .velox-titlebar {
-  background-color: color-mix(in srgb, var(--velox-surface) 88%, var(--velox-canvas));
-  background-image: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--velox-modal-bg) 56%, transparent) 0%,
-    color-mix(in srgb, var(--velox-surface) 64%, transparent) 100%
-  );
-  border-bottom-color: color-mix(in srgb, var(--velox-accent) 16%, var(--velox-border));
-  box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.62);
-}
-
 [data-color-mode="light"] .velox-titlebar-crumb {
-  background-color: color-mix(in srgb, var(--velox-modal-bg) 72%, transparent);
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.42) 0%,
-    transparent 100%
-  );
-  border-color: color-mix(in srgb, var(--velox-accent) 16%, var(--velox-border));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 2px 8px -4px rgba(15, 23, 42, 0.12);
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 62%, transparent);
 }
 
 [data-color-mode="light"] .velox-row-active,
@@ -1199,17 +1310,6 @@ main[data-velox-scene-main] {
 }
 
 /* ---- The crew at the foot of the sidebar --------------------------------------------- */
-
-.velox-crew::before {
-  /* The ground they stand on. */
-  content: "";
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 7px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--velox-border-strong), transparent);
-}
 
 .velox-crew-critter {
   position: relative;
@@ -1311,15 +1411,8 @@ main[data-velox-scene-main] {
     align-items: center;
   }
 
-  .velox-sidebar-crew-row {
-    border-top: 1px solid var(--velox-border-subtle);
-  }
-
   .velox-sidebar-crew-row .velox-crew {
-    padding-left: 12px;
-    padding-right: 8px;
-    padding-top: 8px;
-    padding-bottom: 6px;
+    padding: 6px 8px 10px 12px;
   }
 }
 
@@ -1495,8 +1588,6 @@ main[data-velox-scene-main] {
   .animate-velox-pop-in,
   .animate-velox-toast-in,
   .animate-velox-card-rise,
-  .velox-sidebar-shell,
-  .velox-sidebar-shell > .velox-sidebar,
   .velox-chrome-transition {
     animation: none !important;
     transition: none !important;

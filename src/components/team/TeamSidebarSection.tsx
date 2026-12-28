@@ -169,7 +169,7 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
       }}
       className={`group relative flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer ${
         isActive
-          ? "velox-row-active bg-[var(--velox-active)] border border-[var(--velox-border)]"
+          ? "velox-row-selected velox-row-solid border border-transparent"
           : "velox-row border border-transparent hover:bg-[var(--velox-elevated)]"
       }`}
     >

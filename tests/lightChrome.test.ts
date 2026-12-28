@@ -21,33 +21,37 @@ describe("light chrome parity", () => {
     assert.doesNotMatch(css, /backdrop-filter\s*:/);
   });
 
-  it("lets the shared sky show through the light sidebar with a 3-stop translucent veil", () => {
-    const body = ruleBody('[data-color-mode="light"] [data-velox-scene] .velox-sidebar');
-    assert.match(body, /background-color:\s*transparent/);
-    const stops = [...body.matchAll(/var\(--velox-surface\)\s+(\d+)%/g)].map((m) => Number(m[1]));
-    assert.equal(stops.length, 3, `expected 3 gradient stops, got ${stops.length}`);
-    assert.ok(stops[0] <= 80 && stops[2] <= 40, `sidebar veil too opaque: ${stops.join(", ")}`);
+  it("floats the sidebar as its own panel and lets the shared sky show through it", () => {
+    const panel = ruleBody("\n.velox-sidebar");
+    assert.match(panel, /border-radius:/);
+    assert.match(panel, /height:\s*calc\(100% - 8px\)/);
+
+    const veil = (selector: string) =>
+      Number(ruleBody(selector).match(/var\(--velox-surface\)\s+(\d+)%, transparent/)?.[1] ?? 100);
+    const dark = veil("\n[data-velox-scene] .velox-sidebar");
+    const light = veil('[data-color-mode="light"] [data-velox-scene] .velox-sidebar');
+    assert.ok(dark >= 70 && dark <= 85, `dark veil keeps text readable over the stars: ${dark}`);
+    assert.ok(light <= 80, `light veil too opaque: ${light}`);
   });
 
-  it("keeps dark mode sidebar and empty-state veil unchanged", () => {
-    const darkSidebar = ruleBody("[data-velox-scene] .velox-sidebar");
-    assert.match(darkSidebar, /var\(--velox-surface\)\s+80%/);
-    assert.match(darkSidebar, /var\(--velox-surface\)\s+66%/);
-    assert.match(darkSidebar, /var\(--velox-surface\)\s+40%/);
-
-    const darkVeil = ruleBody(".velox-empty-veil");
-    assert.match(darkVeil, /mix-blend-mode:\s*screen/);
+  it("keeps the dark empty-state veil unchanged", () => {
+    assert.match(ruleBody(".velox-empty-veil"), /mix-blend-mode:\s*screen/);
   });
 
-  it("gives light mode translucent titlebar, crumb, and active row", () => {
-    const titlebar = ruleBody('[data-color-mode="light"] .velox-titlebar');
-    assert.match(titlebar, /var\(--velox-surface\)/);
-    assert.match(titlebar, /linear-gradient/);
+  it("marks the open session with one sliding pill whose contents are dark ink in every theme", () => {
+    assert.match(ruleBody(".velox-selection-pill"), /var\(--velox-pill-solid\)/);
+    assert.match(ruleBody(".velox-selection-pill[data-slide]"), /transform \d+ms/);
+    assert.match(ruleBody("\n.velox-row-selected"), /--velox-ink:\s*#12151C/);
+    const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+    assert.doesNotMatch(
+      reduced,
+      /velox-selection-pill|velox-sidebar-shell/,
+      'Windows "Best performance" sets reduced motion for everyone: these short slides stay',
+    );
+  });
 
-    const crumb = ruleBody('[data-color-mode="light"] .velox-titlebar-crumb');
-    assert.match(crumb, /var\(--velox-modal-bg\)/);
-    assert.match(crumb, /linear-gradient/);
-
+  it("keeps the light title bar crumb translucent and the lit row of Settings", () => {
+    assert.match(ruleBody('[data-color-mode="light"] .velox-titlebar-crumb'), /var\(--velox-modal-bg\)/);
     const activeRow = ruleBody(
       '[data-color-mode="light"] .velox-row-active,\n[data-color-mode="light"] .velox-row-active:hover',
     );

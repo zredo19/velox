@@ -59,14 +59,14 @@ export const SidebarFooter = memo(function SidebarFooter({
       {localMessages.length > 0 && (
         <div
           aria-live="polite"
-          className="px-2 py-1.5 border-b border-[var(--velox-border-subtle)]"
+          className="px-2 pt-1.5"
         >
           <button
             type="button"
             aria-expanded={messagesExpanded}
             aria-label={t("sidebar.msg.toggleAria")}
             onClick={() => setMessagesExpanded((v) => !v)}
-            className="w-full h-7 px-2.5 rounded-[9px] bg-[var(--velox-elevated)]/90 hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] flex items-center gap-1.5 text-[length:var(--velox-text-xs)] text-[var(--velox-ink)] transition-[background-color,border-color] duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="w-full h-8 px-3 rounded-full bg-[var(--velox-elevated)]/90 hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] flex items-center gap-1.5 text-[length:var(--velox-text-xs)] text-[var(--velox-ink)] transition-[background-color,border-color] duration-[var(--velox-dur-fast)] cursor-pointer"
           >
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${summaryDotClass}`} />
             <span className="flex-1 min-w-0 truncate text-left font-medium">{summaryLabel}</span>
@@ -150,7 +150,7 @@ export const SidebarFooter = memo(function SidebarFooter({
 
       {showHibernate && (
         <div
-          className={`px-2.5 py-2 ${
+          className={`px-2 pt-1.5 ${
             showAgentCrew ? "velox-sidebar-hibernate-full" : ""
           }`}
         >
@@ -158,7 +158,7 @@ export const SidebarFooter = memo(function SidebarFooter({
             type="button"
             onClick={onSleepIdleSessions}
             title={t("keepAwake.sleepIdle.tooltip")} // == Lane S ==
-            className="w-full h-8 px-2.5 rounded-[10px] inline-flex items-center justify-center gap-1.5 text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] bg-[var(--velox-tint-subtle)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border-subtle)] hover:border-[var(--velox-accent)]/35 active:scale-[0.985] transition-[color,background-color,border-color,transform] duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="velox-round w-full h-8 px-3 rounded-full inline-flex items-center gap-2.5 text-[length:var(--velox-text-sm)] font-medium active:scale-[0.985] cursor-pointer"
           >
             <Moon className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t("sidebar.sleepIdle")}</span>
