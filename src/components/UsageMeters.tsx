@@ -68,7 +68,7 @@ const LEVEL_BAR_COLORS = {
 } as const;
 
 const LEVEL_CHIP_STYLES = {
-  ok: "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] hover:bg-[var(--velox-hover)]",
+  ok: "border-transparent hover:bg-[var(--velox-tint-strong)]",
   warn: "bg-[var(--velox-warning-bg)] border-[var(--velox-warning-border)] hover:brightness-110",
   critical: "bg-[var(--velox-danger-bg)] border-[var(--velox-danger-border)] hover:brightness-110",
 } as const;
@@ -131,7 +131,7 @@ export const UsageMeters = memo(function UsageMeters({
         onClick={onOpen}
         title={t("usage.meters.tooltip")}
         aria-label={t("usage.meters.aria")}
-        className="h-6 w-6 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+        className="velox-round h-7 w-7 flex items-center justify-center rounded-full cursor-pointer"
       >
         <Gauge className="w-3.5 h-3.5" />
       </button>
@@ -157,10 +157,8 @@ export const UsageMeters = memo(function UsageMeters({
           percent: formatPercent(highest.window.usedPercent),
         })}
         aria-expanded={popoverOpen}
-        style={{
-          boxShadow: highest.level === "ok" ? "var(--velox-pill-shadow)" : undefined,
-        }}
-        className={`h-6 px-2 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[length:var(--velox-text-xs)] font-mono tabular-nums transition-all duration-[var(--velox-dur-fast)] cursor-pointer ${
+        data-soft=""
+        className={`velox-round h-7 px-2.5 flex items-center gap-1.5 rounded-full border text-[length:var(--velox-text-xs)] font-mono tabular-nums cursor-pointer ${
           LEVEL_CHIP_STYLES[highest.level]
         } ${stale ? "opacity-65" : ""}`}
       >
@@ -180,7 +178,7 @@ export const UsageMeters = memo(function UsageMeters({
           onMouseEnter={clearTimers}
           onMouseLeave={scheduleClose}
           style={{ right: anchorRight }}
-          className="fixed top-11 z-[var(--velox-z-popover)] w-[308px] max-w-[calc(100vw-24px)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] p-3 space-y-2.5 animate-velox-pop-in"
+          className="fixed top-12 z-[var(--velox-z-popover)] w-[308px] max-w-[calc(100vw-24px)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] p-3 space-y-2.5 animate-velox-pop-in"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink)] whitespace-nowrap">

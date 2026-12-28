@@ -30,6 +30,8 @@
   --velox-dur-base: 150ms;
   --velox-dur-smooth: 220ms;
   --velox-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Leaves quickly and settles slowly: things that travel (the selection pill, the sidebar) */
+  --velox-ease-glide: cubic-bezier(0.22, 1, 0.24, 1);
   --velox-ease-spring: cubic-bezier(0.22, 1.22, 0.36, 1);
 
   /* Semantic status colors (Dark Mode) */
@@ -53,6 +55,9 @@
   --velox-info-text: #7DD3FC;
   --velox-info-bg: rgba(56, 189, 248, 0.14);
   --velox-info-border: rgba(56, 189, 248, 0.30);
+
+  /* The chosen or primary thing: one white pill, in dark and light */
+  --velox-pill-solid: #F5F6F9;
 
   /* Focus ring */
   --velox-focus-ring: color-mix(in srgb, var(--velox-accent) 72%, transparent);
@@ -79,6 +84,8 @@
 }
 
 [data-color-mode="light"] {
+  --velox-pill-solid: #FFFFFF;
+
   /* High-contrast semantic status colors on pastel light surfaces (WCAG AA) */
   --velox-success: #0D8A58;
   --velox-success-text: #04684B;

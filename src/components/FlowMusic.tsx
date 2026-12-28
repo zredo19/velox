@@ -190,7 +190,7 @@ export function FlowPanel({
       ref={ref}
       role="dialog"
       aria-label={t("flow.panel.aria")}
-      className={`fixed right-3 top-11 z-[var(--velox-z-popover)] max-w-[calc(100vw-1.5rem)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in transition-[width,height] duration-200 ease-out ${
+      className={`fixed right-3 top-12 z-[var(--velox-z-popover)] max-w-[calc(100vw-1.5rem)] rounded-[var(--velox-radius-lg)] bg-[var(--velox-elevated)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-popover)] flex flex-col overflow-hidden animate-velox-pop-in transition-[width,height] duration-200 ease-out ${
         tab === "spotify"
           ? spotifyExpanded
             ? "w-[488px] h-[min(740px,86vh)]"
@@ -472,12 +472,7 @@ export const SpotifyTitleBarButton = memo(function SpotifyTitleBarButton({
         title={tooltip}
         aria-label={t("titlebar.spotify.aria")}
         aria-expanded={open}
-        style={{ boxShadow: open ? undefined : "var(--velox-pill-shadow)" }}
-        className={`h-6 px-2 shrink-0 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border text-[length:var(--velox-text-xs)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
-          open
-            ? "bg-[var(--velox-active)] border-[var(--velox-border-strong)] text-[var(--velox-ink)]"
-            : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
-        }`}
+        className="velox-capsule velox-round h-8 px-3 shrink-0 flex items-center gap-2 rounded-full text-[length:var(--velox-text-sm)] cursor-pointer"
       >
         {sp.playing ? (
           <Equalizer active color={SPOTIFY_GREEN} />
@@ -499,11 +494,7 @@ export const SpotifyTitleBarButton = memo(function SpotifyTitleBarButton({
       title={tooltip}
       aria-label={t("titlebar.spotify.aria")}
       aria-expanded={open}
-      className={`h-6 w-6 shrink-0 flex items-center justify-center rounded-[var(--velox-radius-sm)] transition-all duration-[var(--velox-dur-fast)] cursor-pointer ${
-        open
-          ? "bg-[var(--velox-active)] opacity-100"
-          : "opacity-80 hover:opacity-100 hover:bg-[var(--velox-hover)]"
-      }`}
+      className="velox-round h-8 w-8 shrink-0 flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
     >
       <SpotifyGlyph className="w-3.5 h-3.5" />
     </button>
@@ -535,12 +526,7 @@ export const FlowActiveChip = memo(function FlowActiveChip({
       title={t("flow.button.playing", { name: sourceName(flow.selected) })}
       aria-label={t("flow.button.aria")}
       aria-expanded={open}
-      style={{ boxShadow: open ? undefined : "var(--velox-pill-shadow)" }}
-      className={`h-6 px-2 shrink-0 flex items-center gap-1.5 rounded-[var(--velox-radius-sm)] border transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
-        open
-          ? "bg-[var(--velox-active)] border-[var(--velox-border-strong)] text-[var(--velox-ink)]"
-          : "bg-[var(--velox-pill-bg)] border-[var(--velox-pill-border)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
-      }`}
+      className="velox-capsule velox-round h-8 px-3 shrink-0 flex items-center gap-2 rounded-full cursor-pointer"
     >
       {active ? <Equalizer active={flow.playing} /> : <Headphones className="w-3.5 h-3.5" />}
       {focusRunning && (

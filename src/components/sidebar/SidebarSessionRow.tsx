@@ -181,6 +181,36 @@ export const SessionRow = memo(function SessionRow({
   const showMemory = !isAsleep && memoryMb > 0;
   const needsAttention = isWaiting || isError;
 
+  // A sleeping session is one quiet line: its folder and state are in the tooltip.
+  const hasSecondLine = !isAsleep || needsAttention;
+
+  // == Lane T: at most one meta chip; the rest collapse into "+N" ==
+  const metaChip = (() => {
+    const showLeader = crossGroupLeader && !!leaderTitle;
+    const wt = session.worktree;
+    if (wt) {
+      return (
+        <>
+          {/* == Lane I: extra session badges (e.g. worktree branch chip) == */}
+          <WorktreeBranchChip worktree={wt} compact />
+          {showLeader && (
+            <OverflowMark
+              count={1}
+              title={
+                leaderSource === "inferred"
+                  ? t("team.hierarchy.reportsToInferred", { leader: leaderTitle! })
+                  : t("team.hierarchy.reportsTo", { leader: leaderTitle! })
+              }
+            />
+          )}
+        </>
+      );
+    }
+    return showLeader ? (
+      <CrossGroupLeaderChip leaderTitle={leaderTitle!} leaderSource={leaderSource} />
+    ) : null;
+  })();
+
   const rowCard = (
     <div
       ref={depth > 0 ? undefined : setRowRef}
@@ -202,11 +232,11 @@ export const SessionRow = memo(function SessionRow({
           onSelect(session, 0);
         }
       }}
-      className={`velox-row group relative flex items-center gap-2.5 px-2 py-[7px] rounded-[12px] transition-[background-color,box-shadow,transform,opacity] duration-[var(--velox-dur-fast)] cursor-pointer ${
+      className={`velox-row group relative flex items-center gap-2.5 pl-2 pr-2.5 py-1.5 rounded-[14px] transition-[background-color,transform,opacity] duration-[var(--velox-dur-fast)] cursor-pointer ${
         depth > 0 ? "flex-1 min-w-0" : ""
       } ${
         isDragging ? "opacity-45 scale-[0.98]" : isAsleep && !isActive ? "velox-row-asleep opacity-65 hover:opacity-100 active:scale-[0.99]" : "active:scale-[0.99]"
-      } ${isActive ? "velox-row-active" : ""} ${isWaiting ? "velox-row-waiting" : ""}`}
+      } ${isActive ? "velox-row-selected" : ""} ${isWaiting ? "velox-row-waiting" : ""}`}
     >
       {dropIndicator === "before" && (
         <div
@@ -223,7 +253,7 @@ export const SessionRow = memo(function SessionRow({
 
       {/* Agent mark in its tile; a comet runs around the edge while it works */}
       <div
-        className="velox-icon-well relative w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0"
+        className="velox-icon-well relative w-7 h-7 rounded-[9px] flex items-center justify-center shrink-0"
         style={isWorking ? ({ "--comet": workingColor } as React.CSSProperties) : undefined}
       >
         {isWorking && (
@@ -295,7 +325,7 @@ export const SessionRow = memo(function SessionRow({
             <span
               className={`truncate text-[length:var(--velox-text-md)] leading-[1.3] flex-1 min-w-0 ${
                 isActive
-                  ? "font-semibold text-[var(--velox-ink)]"
+                  ? "font-medium text-[var(--velox-ink)]"
                   : isAsleep
                     ? "font-medium text-[var(--velox-ink-soft)]"
                     : "font-medium text-[var(--velox-ink)]"
@@ -303,6 +333,7 @@ export const SessionRow = memo(function SessionRow({
             >
               {session.title}
             </span>
+            {!hasSecondLine && metaChip}
             {/* == Lane T: compact marks, the name owns line 1 == */}
             {session.profile && <ProfileMark profile={session.profile} />}
             {vassalCount > 0 && (
@@ -314,7 +345,8 @@ export const SessionRow = memo(function SessionRow({
           </div>
         )}
 
-        <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
+        {hasSecondLine && (
+        <div className="flex items-center gap-1.5 min-w-0 mt-px">
           <span
             className={`truncate text-[length:var(--velox-text-xs)] text-[var(--velox-ink-muted)] flex-1 min-w-[3.5rem] ${
               subtitleIsPath && !needsAttention ? "font-mono" : ""
@@ -326,32 +358,7 @@ export const SessionRow = memo(function SessionRow({
             {needsAttention ? (taskTitle ? ` · ${taskTitle}` : "") : subtitle}
           </span>
 
-          {/* == Lane T: at most one meta chip on line 2; the rest collapse into "+N" == */}
-          {(() => {
-            const showLeader = crossGroupLeader && !!leaderTitle;
-            const wt = session.worktree;
-            if (wt) {
-              return (
-                <>
-                  {/* == Lane I: extra session badges (e.g. worktree branch chip) == */}
-                  <WorktreeBranchChip worktree={wt} compact />
-                  {showLeader && (
-                    <OverflowMark
-                      count={1}
-                      title={
-                        leaderSource === "inferred"
-                          ? t("team.hierarchy.reportsToInferred", { leader: leaderTitle! })
-                          : t("team.hierarchy.reportsTo", { leader: leaderTitle! })
-                      }
-                    />
-                  )}
-                </>
-              );
-            }
-            return showLeader ? (
-              <CrossGroupLeaderChip leaderTitle={leaderTitle!} leaderSource={leaderSource} />
-            ) : null;
-          })()}
+          {metaChip}
 
           {showMemory ? (
             <span
@@ -360,13 +367,9 @@ export const SessionRow = memo(function SessionRow({
             >
               {ramText}
             </span>
-          ) : (
-            isSleeping &&
-            workspacePath && (
-              <span className="shrink-0 text-[10.5px] text-[var(--velox-ink-muted)]">{statusLabel}</span>
-            )
-          )}
+          ) : null}
         </div>
+        )}
       </div>
 
       {/* Keyboard shortcut hint when focused: overlaid, so it never reserves row width. */}
