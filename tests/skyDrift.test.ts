@@ -54,7 +54,7 @@ function fakeContext(draws: Draw[] = []): any {
 };
 
 const { createSkyDrift } = await import("../src/themes/shared/skyDrift.ts");
-const { createSpriteScene, makePixelMascot } = await import("../src/themes/shared/scene.ts");
+const { createSpriteScene, makeLogoMascot } = await import("../src/themes/shared/scene.ts");
 
 const WIDTH = 1600;
 const HEIGHT = 900;
@@ -154,7 +154,7 @@ describe("shared scene", () => {
       sparkColors: ["#10B981"],
       emblemAlpha: 1,
       createEmblem: () => ({ prepare() {}, update() {}, draw() {} }),
-      mascot: makePixelMascot({ bodyMap: ["X"], feet: ["X", "X"], colors: {}, blinkBg: "#000000" }),
+      mascot: makeLogoMascot({ viewBox: [0, 0, 24, 24], layers: [{ d: "M0 0h24v24H0z", fill: "#3B82F6" }] }),
     });
     scene.resize(WIDTH, HEIGHT, 1, LEFT);
     // Halo, glyph atlas, mascot, mote atlas, glow, nebula and star atlas: no cloud sprites.

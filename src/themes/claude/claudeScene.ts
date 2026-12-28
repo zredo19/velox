@@ -1,7 +1,8 @@
 import { smoothstep } from "../shared/dither";
-import { createSpriteScene, type Mascot } from "../shared/scene";
+import { createSpriteScene, makeLogoMascot } from "../shared/scene";
 import { createRamp, createTileEmblem, type Emblem } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
+import { CLAUDE_PATH } from "./logo";
 
 /* Ray shades, from the centre of the burst to its tips. */
 const DARK_SHADES = ["#EBC7B4", "#E59A7C", "#D97757", "#B3614A", "#8E4A38"] as const;
@@ -99,53 +100,17 @@ function createBurst(mode: ColorMode): Emblem {
   });
 }
 
-/* The crab. X = body, o = eye. Legs are drawn separately so it can walk. */
-const BODY_MAP = [
-  "..XXXXXXXXXX..",
-  "..XoXXXXXXoX..",
-  "..XoXXXXXXoX..",
-  "XXXXXXXXXXXXXX",
-  "XXXXXXXXXXXXXX",
-  "..XXXXXXXXXX..",
-  "..XXXXXXXXXX..",
-] as const;
+const claudeDarkMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [{ d: CLAUDE_PATH, fill: "#D97757", fillRule: "evenodd" }],
+  size: 40,
+});
 
-const LEGS = [
-  ["...X.X..X.X...", "...X.X..X.X..."],
-  ["...X.X..X.X...", "..X...XX...X.."],
-] as const;
-
-const PX = 5;
-
-const crabBlinking = (t: number) => t % 4 < 0.16;
-const crabStep = (t: number, walking: boolean) => (walking && Math.floor(t * 3) % 2 === 1 ? 1 : 0);
-
-const crab: Mascot = {
-  width: BODY_MAP[0].length * PX,
-  height: (BODY_MAP.length + 2) * PX,
-  bob: 2,
-  bobSpeed: 2.2,
-  pose: (t, walking) => crabStep(t, walking) * 2 + (crabBlinking(t) ? 1 : 0),
-  draw(ctx, x, y, t, walking) {
-    const top = y;
-    const blinking = crabBlinking(t);
-    const step = crabStep(t, walking);
-    const paint = (rows: readonly string[], rowOffset: number) => {
-      rows.forEach((line, r) => {
-        for (let c = 0; c < line.length; c++) {
-          const ch = line[c];
-          if (ch === ".") continue;
-          // A blink keeps only the lower half of each eye.
-          const eye = ch === "o" && !(blinking && r === 1);
-          ctx.fillStyle = eye ? "#17120F" : "#D97757";
-          ctx.fillRect(x + c * PX, top + (r + rowOffset) * PX, PX - 0.5, PX - 0.5);
-        }
-      });
-    };
-    paint(BODY_MAP, 0);
-    paint(LEGS[step], BODY_MAP.length);
-  },
-};
+const claudeLightMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [{ d: CLAUDE_PATH, fill: "#C86440", fillRule: "evenodd" }],
+  size: 40,
+});
 
 export function createClaudeScene(mode: ColorMode = "dark"): Scene {
   if (mode === "light") {
@@ -162,9 +127,8 @@ export function createClaudeScene(mode: ColorMode = "dark"): Scene {
       sparkColors: ["#DF7F58", "#EB9D78", "#C9653F"],
       sparkAlpha: 0.52,
       emblemAlpha: 0.86,
-      mascotAlpha: 0.88,
       createEmblem: () => createBurst("light"),
-      mascot: crab,
+      mascot: claudeLightMark,
     });
   }
   return createSpriteScene({
@@ -177,6 +141,6 @@ export function createClaudeScene(mode: ColorMode = "dark"): Scene {
     sparkColors: ["#EBC7B4"],
     emblemAlpha: BURST_ALPHA,
     createEmblem: () => createBurst("dark"),
-    mascot: crab,
+    mascot: claudeDarkMark,
   });
 }

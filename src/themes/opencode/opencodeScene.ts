@@ -1,5 +1,5 @@
 import { context2d, createCanvas } from "../shared/canvas";
-import { createSpriteScene, type Mascot } from "../shared/scene";
+import { createSpriteScene, makeLogoMascot } from "../shared/scene";
 import { createRamp, createTileEmblem, type Emblem } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
 import { OPENCODE_INNER_BLOCK_PATH, OPENCODE_OUTER_PATH } from "./logo";
@@ -66,65 +66,23 @@ function createOpenCodeEmblem(mode: ColorMode): Emblem {
   });
 }
 
-/* Blocky OpenCode "O" pixel mascot matching AgentCrew. */
-const BODY_MAP = [
-  ".LLLLLLLLL.",
-  ".BBBBBBBBB.",
-  ".BB.....BB.",
-  ".BB.E.E.BB.",
-  ".BB.....BB.",
-  ".BBDDDDDBB.",
-  ".BBDDDDDBB.",
-  ".BBBBBBBBB.",
-  ".BBBBBBBBB.",
-] as const;
+const opencodeDarkMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [
+    { d: OPENCODE_INNER_BLOCK_PATH, fill: "#6E6864", opacity: 0.75 },
+    { d: OPENCODE_OUTER_PATH, fill: "#E8E4DF", fillRule: "evenodd" },
+  ],
+  size: 38,
+});
 
-const FEET = ["..BB...BB..", ".BB.....BB."] as const;
-const PX = 5;
-
-const opencodeBlinking = (t: number) => t % 3.8 < 0.16;
-const opencodeStep = (t: number, walking: boolean) =>
-  walking && Math.floor(t * 3.4) % 2 === 1 ? 1 : 0;
-
-function makeOpencodeMascot(mode: ColorMode): Mascot {
-  const isLight = mode === "light";
-  return {
-    width: BODY_MAP[0].length * PX,
-    height: (BODY_MAP.length + 1) * PX,
-    bob: 3,
-    bobSpeed: 2.0,
-    pose: (t, walking) => opencodeStep(t, walking) * 2 + (opencodeBlinking(t) ? 1 : 0),
-    draw(ctx, x, y, t, walking) {
-      const blinking = opencodeBlinking(t);
-      const step = opencodeStep(t, walking);
-      const drawRows = (rows: readonly string[], rowOffset: number) => {
-        rows.forEach((line, r) => {
-          for (let c = 0; c < line.length; c++) {
-            const ch = line[c];
-            if (ch === ".") continue;
-            if (isLight) {
-              if (ch === "E") ctx.fillStyle = blinking ? "#57534E" : "#FAF9F7";
-              else if (ch === "L") ctx.fillStyle = "#A8A29E";
-              else if (ch === "D") ctx.fillStyle = "#D6D3D1";
-              else ctx.fillStyle = "#78716C";
-            } else {
-              if (ch === "E") ctx.fillStyle = blinking ? "#161414" : "#FDFCFC";
-              else if (ch === "L") ctx.fillStyle = "#FFFFFF";
-              else if (ch === "D") ctx.fillStyle = "#5C5855";
-              else ctx.fillStyle = "#E8E4DF";
-            }
-            ctx.fillRect(x + c * PX, y + (r + rowOffset) * PX, PX - 0.5, PX - 0.5);
-          }
-        });
-      };
-      drawRows(BODY_MAP, 0);
-      drawRows([FEET[step]], BODY_MAP.length);
-    },
-  };
-}
-
-const opencodeDarkMascot = makeOpencodeMascot("dark");
-const opencodeLightMascot = makeOpencodeMascot("light");
+const opencodeLightMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [
+    { d: OPENCODE_INNER_BLOCK_PATH, fill: "#A8A29E", opacity: 0.7 },
+    { d: OPENCODE_OUTER_PATH, fill: "#57534E", fillRule: "evenodd" },
+  ],
+  size: 38,
+});
 
 export function createOpencodeScene(mode: ColorMode = "dark"): Scene {
   if (mode === "light") {
@@ -141,9 +99,8 @@ export function createOpencodeScene(mode: ColorMode = "dark"): Scene {
       sparkColors: ["#78716C", "#A8A29E", "#57534E"],
       sparkAlpha: 0.48,
       emblemAlpha: 0.88,
-      mascotAlpha: 0.86,
       createEmblem: () => createOpenCodeEmblem("light"),
-      mascot: opencodeLightMascot,
+      mascot: opencodeLightMark,
     });
   }
   return createSpriteScene({
@@ -156,6 +113,6 @@ export function createOpencodeScene(mode: ColorMode = "dark"): Scene {
     sparkColors: ["#FFFFFF", "#D6D1CC", "#9E9893"],
     emblemAlpha: MARK_ALPHA,
     createEmblem: () => createOpenCodeEmblem("dark"),
-    mascot: opencodeDarkMascot,
+    mascot: opencodeDarkMark,
   });
 }

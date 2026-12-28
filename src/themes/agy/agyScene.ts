@@ -1,6 +1,6 @@
 import { context2d, createCanvas } from "../shared/canvas";
 import { hexToRgb, mixRgb, type Rgb } from "../shared/color";
-import { createSpriteScene, type Mascot } from "../shared/scene";
+import { createSpriteScene, makeLogoMascot } from "../shared/scene";
 import { createTileEmblem, writeRgb, type Emblem } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
 import { ANTIGRAVITY_PATH, ANTIGRAVITY_RAMPS } from "./logo";
@@ -94,60 +94,21 @@ function createArch(mode: ColorMode): Emblem {
   });
 }
 
-/* A little hovering bot. a = antenna light, X = shell, v = visor, E = eye. */
-const BOT_MAP = [
-  ".....aa.....",
-  ".....XX.....",
-  "..XXXXXXXX..",
-  ".XXXXXXXXXX.",
-  ".XvvvvvvvvX.",
-  ".XvEEvvEEvX.",
-  ".XvvvvvvvvX.",
-  ".XXXXXXXXXX.",
-  "X.XXXXXXXX.X",
-  "..XX....XX..",
-] as const;
-
-const PX = 5;
-/* Shell colour per row, top to bottom. */
-const SHELL = ["#8F64B4", "#8F64B4", "#706ECE", "#706ECE", "#4A81F0", "#4A81F0", "#4285F4", "#3886FB", "#47A8DC", "#43AEAB"];
-const LIGHTS = ["#F6912E", "#EF5442", "#DBB131", "#7CC251"];
-const FLAMES = ["#F6912E", "#DBB131", "#EF5442"];
-const FLAME_ROWS = 2;
-
-const botBlinking = (t: number) => t % 4 < 0.16;
-
-const bot: Mascot = {
-  width: BOT_MAP[0].length * PX,
-  height: (BOT_MAP.length + FLAME_ROWS) * PX,
+const agyDarkMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [{ d: ANTIGRAVITY_PATH, fill: "#8F64B4", fillEnd: "#4285F4" }],
+  size: 40,
   bob: 7,
-  bobSpeed: 1.7,
-  pose: (t) => Math.floor(t * 9) * 8 + (Math.floor(t * 2) % LIGHTS.length) * 2 + (botBlinking(t) ? 1 : 0),
-  draw(ctx, x, y, t) {
-    const top = y;
-    const blinking = botBlinking(t);
-    BOT_MAP.forEach((line, r) => {
-      for (let c = 0; c < line.length; c++) {
-        const ch = line[c];
-        if (ch === ".") continue;
-        if (ch === "a") ctx.fillStyle = LIGHTS[Math.floor(t * 2) % LIGHTS.length];
-        else if (ch === "v") ctx.fillStyle = "#0B0E17";
-        else if (ch === "E") ctx.fillStyle = blinking ? "#0B0E17" : "#9ED0FF";
-        else ctx.fillStyle = SHELL[r];
-        ctx.fillRect(x + c * PX, top + r * PX, PX - 0.5, PX - 0.5);
-      }
-    });
-    // Thrusters flicker under both legs.
-    const flicker = Math.floor(t * 9);
-    for (const column of [2, 8]) {
-      const length = 1 + ((flicker + column) % FLAME_ROWS);
-      for (let i = 0; i < length; i++) {
-        ctx.fillStyle = FLAMES[(flicker + i + column) % FLAMES.length];
-        ctx.fillRect(x + column * PX, top + (BOT_MAP.length + i) * PX, PX * 2 - 0.5, PX - 0.5);
-      }
-    }
-  },
-};
+  bobSpeed: 0.65,
+});
+
+const agyLightMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [{ d: ANTIGRAVITY_PATH, fill: "#6D5CE7", fillEnd: "#3B82F6" }],
+  size: 40,
+  bob: 7,
+  bobSpeed: 0.65,
+});
 
 export function createAgyScene(mode: ColorMode = "dark"): Scene {
   if (mode === "light") {
@@ -163,9 +124,8 @@ export function createAgyScene(mode: ColorMode = "dark"): Scene {
       sparkColors: ["#3B82F6", "#8B5CF6", "#10B981", "#F97316"],
       sparkAlpha: 0.52,
       emblemAlpha: 0.88,
-      mascotAlpha: 0.88,
       createEmblem: () => createArch("light"),
-      mascot: bot,
+      mascot: agyLightMark,
     });
   }
   return createSpriteScene({
@@ -178,6 +138,6 @@ export function createAgyScene(mode: ColorMode = "dark"): Scene {
     // Was 0.7 + 0.2 * light per block; now 0.8 + 0.2 * light, times this: a touch brighter.
     emblemAlpha: 0.97,
     createEmblem: () => createArch("dark"),
-    mascot: bot,
+    mascot: agyDarkMark,
   });
 }

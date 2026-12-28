@@ -1,5 +1,5 @@
 import { context2d, createCanvas } from "../shared/canvas";
-import { createSpriteScene, type Mascot } from "../shared/scene";
+import { createSpriteScene, makeLogoMascot } from "../shared/scene";
 import { createRamp, createTileEmblem, type Emblem } from "../shared/tileEmblem";
 import type { ColorMode, Scene } from "../types";
 import { OPENAI_BLOSSOM_PATH } from "./logo";
@@ -54,51 +54,17 @@ function createBlossomEmblem(mode: ColorMode): Emblem {
   });
 }
 
-/* OpenAI Blossom pixel critter matching AgentCrew. */
-const BODY_MAP = [
-  "...LL.LL...",
-  ".BBB...BBB.",
-  "BBLBBBBBLLB",
-  ".BBEBBBEBB.",
-  "BBBBBBBBBBB",
-  ".BBDBBBDBB.",
-  "BB.BDDDB.BB",
-  ".BBB...BBB.",
-  "...BB.BB...",
-] as const;
+const codexDarkMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [{ d: OPENAI_BLOSSOM_PATH, fill: "#19C37D" }],
+  size: 40,
+});
 
-const FEET = ["...B...B...", "..B.....B.."] as const;
-const PX = 5;
-
-const codexBlinking = (t: number) => t % 4.4 < 0.16;
-const codexStep = (t: number, walking: boolean) => (walking && Math.floor(t * 3.2) % 2 === 1 ? 1 : 0);
-
-const codexMascot: Mascot = {
-  width: BODY_MAP[0].length * PX,
-  height: (BODY_MAP.length + 1) * PX,
-  bob: 3,
-  bobSpeed: 2.0,
-  pose: (t, walking) => codexStep(t, walking) * 2 + (codexBlinking(t) ? 1 : 0),
-  draw(ctx, x, y, t, walking) {
-    const blinking = codexBlinking(t);
-    const step = codexStep(t, walking);
-    const drawRows = (rows: readonly string[], rowOffset: number) => {
-      rows.forEach((line, r) => {
-        for (let c = 0; c < line.length; c++) {
-          const ch = line[c];
-          if (ch === ".") continue;
-          if (ch === "E") ctx.fillStyle = blinking ? "#19C37D" : "#06291C";
-          else if (ch === "L") ctx.fillStyle = "#86F0C5";
-          else if (ch === "D") ctx.fillStyle = "#06291C";
-          else ctx.fillStyle = "#19C37D";
-          ctx.fillRect(x + c * PX, y + (r + rowOffset) * PX, PX - 0.5, PX - 0.5);
-        }
-      });
-    };
-    drawRows(BODY_MAP, 0);
-    drawRows([FEET[step]], BODY_MAP.length);
-  },
-};
+const codexLightMark = makeLogoMascot({
+  viewBox: [0, 0, 24, 24],
+  layers: [{ d: OPENAI_BLOSSOM_PATH, fill: "#0F8F5B" }],
+  size: 40,
+});
 
 export function createCodexScene(mode: ColorMode = "dark"): Scene {
   if (mode === "light") {
@@ -114,9 +80,8 @@ export function createCodexScene(mode: ColorMode = "dark"): Scene {
       sparkColors: ["#10B981", "#34D399", "#059669"],
       sparkAlpha: 0.52,
       emblemAlpha: 0.88,
-      mascotAlpha: 0.88,
       createEmblem: () => createBlossomEmblem("light"),
-      mascot: codexMascot,
+      mascot: codexLightMark,
     });
   }
   return createSpriteScene({
@@ -128,6 +93,6 @@ export function createCodexScene(mode: ColorMode = "dark"): Scene {
     sparkColors: ["#86F0C5", "#19C37D", "#5CF0B8"],
     emblemAlpha: BLOSSOM_ALPHA,
     createEmblem: () => createBlossomEmblem("dark"),
-    mascot: codexMascot,
+    mascot: codexDarkMark,
   });
 }
