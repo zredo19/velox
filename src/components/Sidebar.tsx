@@ -799,7 +799,6 @@ export const Sidebar = memo(function Sidebar({
   const renderGroupRows = (
     groupKey: string,
     _list: SessionRecord[],
-    workspacePath?: string,
   ) => {
     const rows = nextGroupRows.get(groupKey) ?? [];
     return rows.map((row, index) => {
@@ -833,7 +832,6 @@ export const Sidebar = memo(function Sidebar({
           session={session}
           groupKey={groupKey}
           index={index}
-          workspacePath={workspacePath}
           shortcutIndex={shortcutIndexById.get(session.id)}
           activity={activity[session.id] ?? null}
           isCompleted={Boolean(completedSessions[session.id])}
@@ -860,7 +858,6 @@ export const Sidebar = memo(function Sidebar({
           isLastChild={row.isLastChild}
           leaderTitle={leaderTitle}
           leaderSource={row.leaderSource}
-          crossGroupLeader={row.crossGroupLeader}
           vassalCount={row.vassalCount}
           onOpenLeaderPicker={onOpenLeaderPicker}
         />
@@ -1038,7 +1035,7 @@ export const Sidebar = memo(function Sidebar({
                           toggleWorkspaceCollapsed(workspace.id);
                         }
                       }}
-                      className={`group flex items-center gap-1.5 pl-2 pr-1 h-7 rounded-full transition-[background-color,border-color,color] duration-[var(--velox-dur-fast)] cursor-pointer ${
+                      className={`group flex items-center gap-1.5 pl-3 pr-3 h-7 rounded-full transition-[background-color,border-color,color] duration-[var(--velox-dur-fast)] cursor-pointer ${
                         isDropTarget
                           ? "bg-[var(--velox-accent)]/20 text-[var(--velox-ink)]"
                           : hasActiveChild && isCollapsed
@@ -1046,14 +1043,6 @@ export const Sidebar = memo(function Sidebar({
                             : "hover:bg-[var(--velox-hover)]/75 text-[var(--velox-ink-secondary)]"
                       }`}
                     >
-                      <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-[var(--velox-ink-muted)]">
-                        <ChevronRight
-                          className={`w-3 h-3 transition-transform duration-150 ease-[var(--velox-ease-out)] ${
-                            isCollapsed ? "rotate-0" : "rotate-90"
-                          }`}
-                        />
-                      </span>
-
                       {isRenamingWs ? (
                         <input
                           ref={renameWorkspaceInputRef}
@@ -1081,11 +1070,23 @@ export const Sidebar = memo(function Sidebar({
                             e.stopPropagation();
                             handleWorkspaceRenameStart(workspace);
                           }}
-                          className="flex-1 min-w-0 truncate text-[12px] font-medium text-[var(--velox-ink-muted)]"
+                          className="min-w-0 truncate text-[12px] font-medium text-[var(--velox-ink-muted)]"
                         >
                           {workspace.name}
                         </span>
                       )}
+
+                      {/* Open folders keep their chevron for the pointer; closed ones always say so. */}
+                      <span className="flex-1 flex items-center text-[var(--velox-ink-muted)]">
+                        <ChevronRight
+                          aria-hidden="true"
+                          className={`w-3 h-3 transition-[transform,opacity] duration-150 ease-[var(--velox-ease-out)] ${
+                            isCollapsed
+                              ? "rotate-0"
+                              : "rotate-90 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                          }`}
+                        />
+                      </span>
 
                       {/* Compact status dots when collapsed so finished/working/blocked agents never hide */}
                       {isCollapsed && (hasBlockedChild || hasWorkingChild || hasDoneChild) && (
@@ -1119,13 +1120,13 @@ export const Sidebar = memo(function Sidebar({
                       ) : (
                         <>
                           {group.sessions.length > 0 && (
-                            <span className="shrink-0 font-mono text-[10.5px] px-1 text-[var(--velox-ink-muted)] tabular-nums group-hover:hidden">
+                            <span className="shrink-0 font-mono text-[10.5px] text-[var(--velox-ink-muted)] tabular-nums group-hover:hidden group-focus-within:hidden">
                               {group.sessions.length}
                             </span>
                           )}
 
-                          {/* Hover menu button + always-visible "+" launch button for this workspace */}
-                          <div className="shrink-0 flex items-center gap-0.5">
+                          {/* Folder actions take the place of the count on hover or focus */}
+                          <div className="shrink-0 -mr-1.5 hidden group-hover:flex group-focus-within:flex items-center gap-0.5">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1140,7 +1141,7 @@ export const Sidebar = memo(function Sidebar({
                               }}
                               title={t("sidebar.workspace.options")}
                               aria-label={t("sidebar.workspace.optionsFor", { name: workspace.name })}
-                              className="hidden group-hover:flex h-5 w-5 items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)] transition-colors cursor-pointer"
+                              className="flex h-5 w-5 items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-tint-strong)] transition-colors cursor-pointer"
                             >
                               <MoreHorizontal className="w-3 h-3" />
                             </button>
@@ -1169,19 +1170,13 @@ export const Sidebar = memo(function Sidebar({
                             <>
                               {renderGroupRows(
                                 `ws:${workspace.id}:awake`,
-                                group.awake,
-                                workspace.path,
-                              )}
+                                group.awake)}
                               {renderGroupRows(
                                 `ws:${workspace.id}:sleeping`,
-                                group.sleeping,
-                                workspace.path,
-                              )}
+                                group.sleeping)}
                               {renderGroupRows(
                                 `ws:${workspace.id}:exited`,
-                                group.exited,
-                                workspace.path,
-                              )}
+                                group.exited)}
                             </>
                           ) : (
                             <button
@@ -1215,7 +1210,7 @@ export const Sidebar = memo(function Sidebar({
                     : ""
                 }`}
               >
-                <div className="px-2 h-7 flex items-center justify-between gap-2">
+                <div className="px-3 h-7 flex items-center justify-between gap-2">
                   <span className="text-[12px] font-medium text-[var(--velox-ink-muted)]">
                     {t("sidebar.other")}
                   </span>

@@ -12,6 +12,7 @@ import {
 } from "../lib/usage";
 import type { UsageAccount, UsageConfig, UsageSnapshot } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
+import { ProfileMark } from "./sidebar/RowMarks";
 import { t, useT } from "../i18n";
 
 /** Agent icon with its account number (1, 2, ...) when several accounts share the icon. */
@@ -67,13 +68,8 @@ const LEVEL_BAR_COLORS = {
   critical: "var(--velox-danger)",
 } as const;
 
-const LEVEL_CHIP_STYLES = {
-  ok: "border-transparent hover:bg-[var(--velox-tint-strong)]",
-  warn: "bg-[var(--velox-warning-bg)] border-[var(--velox-warning-border)] hover:brightness-110",
-  critical: "bg-[var(--velox-danger-bg)] border-[var(--velox-danger-border)] hover:brightness-110",
-} as const;
-
-/** Compact titlebar chip showing the highest-usage account; hover reveals all accounts, click opens UsageModal. */
+/** Every account with its usage in the title bar (only the fullest one while the window is narrow);
+ *  hover shows the details, click opens UsageModal. */
 export const UsageMeters = memo(function UsageMeters({
   snapshot,
   config,
@@ -138,9 +134,6 @@ export const UsageMeters = memo(function UsageMeters({
     );
   }
 
-  const color = LEVEL_COLORS[highest.level];
-  const stale = highest.account.status === "stale";
-
   return (
     <div
       className="relative flex shrink-0 items-center"
@@ -151,25 +144,48 @@ export const UsageMeters = memo(function UsageMeters({
         ref={btnRef}
         type="button"
         onClick={handleClick}
-        aria-label={t("usage.meter.aria", {
-          label: highest.account.label,
-          index: highest.account.index,
-          percent: formatPercent(highest.window.usedPercent),
-        })}
+        aria-label={accounts
+          .map((account) =>
+            t("usage.meter.aria", {
+              label: account.label,
+              index: account.profile ?? account.index,
+              percent: formatPercent(pickWindow(account, config.display)?.usedPercent ?? 0),
+            }),
+          )
+          .join(", ")}
         aria-expanded={popoverOpen}
         data-soft=""
-        className={`velox-round h-7 px-2.5 flex items-center gap-1.5 rounded-full border text-[length:var(--velox-text-xs)] font-mono tabular-nums cursor-pointer ${
-          LEVEL_CHIP_STYLES[highest.level]
-        } ${stale ? "opacity-65" : ""}`}
+        className="velox-round h-7 px-2.5 flex items-center gap-3 rounded-full text-[length:var(--velox-text-xs)] font-mono tabular-nums cursor-pointer hover:bg-[var(--velox-tint-strong)]"
       >
-        <NumberedAgentIcon account={highest.account} />
-        {config.showPercent ? (
-          <span style={{ color }} className="font-medium ml-0.5">
-            {formatPercent(highest.window.usedPercent)}
-          </span>
-        ) : (
-          <MeterRing percent={highest.window.usedPercent} color={color} />
-        )}
+        {accounts.map((account) => {
+          const win = pickWindow(account, config.display);
+          if (!win) return null;
+          const level = usageLevel(win.usedPercent, config);
+          const color = level === "ok" ? "var(--velox-ink-secondary)" : LEVEL_COLORS[level];
+          return (
+            <span
+              key={account.id}
+              className={`items-center gap-1 ${
+                account.id === highest.account.id ? "flex" : "hidden xl:flex"
+              } ${account.status === "stale" ? "opacity-65" : ""}`}
+            >
+              <AgentIcon kind={account.icon} className="w-3.5 h-3.5" />
+              {account.groupSize > 1 &&
+                (account.profile ? (
+                  <ProfileMark profile={account.profile} />
+                ) : (
+                  <span className="text-[10px] text-[var(--velox-ink-muted)]">{account.index}</span>
+                ))}
+              {config.showPercent ? (
+                <span style={{ color }} className="font-medium">
+                  {formatPercent(win.usedPercent)}
+                </span>
+              ) : (
+                <MeterRing percent={win.usedPercent} color={LEVEL_COLORS[level]} />
+              )}
+            </span>
+          );
+        })}
       </button>
 
       {popoverOpen && (

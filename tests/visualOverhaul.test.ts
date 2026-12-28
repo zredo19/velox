@@ -293,7 +293,7 @@ describe("Sidebar redesign & 144fps icon animation invariants", () => {
   it("shows each awake session's RAM on the row itself, not only in the tooltip", () => {
     const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
     assert.match(row, /showMemory = !isAsleep && memoryMb > 0/);
-    assert.match(row, /\{showMemory \? \(\s*<span[\s\S]{0,400}?\{ramText\}\s*<\/span>/);
+    assert.match(row, /\{showMemory && \(\s*<span[\s\S]{0,400}?\{ramText\}\s*<\/span>/);
   });
 
   it("uses targeted GPU transitions and reduced-motion hygiene across redesigned Sidebar components", () => {
@@ -303,7 +303,7 @@ describe("Sidebar redesign & 144fps icon animation invariants", () => {
     assert.doesNotMatch(row, /\btransition-all\b/, "SidebarSessionRow should avoid broad transition-all");
     assert.doesNotMatch(sidebar, /\btransition-all\b/, "Sidebar should avoid broad transition-all");
     assert.doesNotMatch(footer, /\btransition-all\b/, "SidebarFooter should avoid broad transition-all");
-    assert.match(row, /velox-icon-well/, "SidebarSessionRow should frame agent icons inside sculpted squircle icon wells");
+    assert.match(row, /velox-icon-well/, "SidebarSessionRow should give the agent mark its own round well (the comet runs around it)");
     assert.match(row, /group-hover:opacity-100/, "SidebarSessionRow hover actions should transition smoothly via GPU opacity/transform");
     assert.match(row, /animate-pulse\s+motion-reduce:animate-none/, "SidebarSessionRow waiting dot should honor reduced motion");
   });

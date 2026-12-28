@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { CornerDownRight, Crown } from "lucide-react";
+import { Crown } from "lucide-react";
 import type { LeaderSource } from "../../types/ipc";
 import { useT } from "../../i18n";
 
@@ -100,38 +100,11 @@ export const LeaderBadge = memo(function LeaderBadge({
       }}
       title={tooltip}
       aria-label={tooltip}
-      className="shrink-0 inline-flex h-4 items-center gap-0.5 px-1 rounded-[4px] text-[9.5px] font-semibold leading-none tabular-nums text-[var(--velox-warning-text)] hover:bg-[var(--velox-warning-bg)] transition-colors cursor-pointer"
+      className="shrink-0 inline-flex h-4 items-center gap-0.5 px-1 rounded-[4px] text-[9.5px] font-semibold leading-none tabular-nums text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] transition-colors cursor-pointer"
     >
       <Crown className="w-2.5 h-2.5 shrink-0" />
       <span>{vassalCount}</span>
     </button>
-  );
-});
-
-/**
- * Subtle chip shown on vassal rows whose leader lives in a different sidebar group.
- */
-export const CrossGroupLeaderChip = memo(function CrossGroupLeaderChip({
-  leaderTitle,
-  leaderSource,
-}: {
-  leaderTitle: string;
-  leaderSource: LeaderSource | null;
-}) {
-  const t = useT();
-  const tooltip =
-    leaderSource === "inferred"
-      ? t("team.hierarchy.reportsToInferred", { leader: leaderTitle })
-      : t("team.hierarchy.reportsTo", { leader: leaderTitle });
-
-  return (
-    <span
-      title={tooltip}
-      className="min-w-0 max-w-[55%] shrink inline-flex h-4 items-center gap-0.5 px-1 rounded-[4px] text-[9.5px] font-medium leading-none bg-[var(--velox-tint)] text-[var(--velox-ink-soft)] border border-[var(--velox-border-subtle)]"
-    >
-      <CornerDownRight className="w-2.5 h-2.5 shrink-0 text-[var(--velox-ink-muted)]" />
-      <span className="truncate">{leaderTitle}</span>
-    </span>
   );
 });
 

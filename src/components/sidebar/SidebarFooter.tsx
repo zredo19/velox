@@ -66,7 +66,7 @@ export const SidebarFooter = memo(function SidebarFooter({
             aria-expanded={messagesExpanded}
             aria-label={t("sidebar.msg.toggleAria")}
             onClick={() => setMessagesExpanded((v) => !v)}
-            className="w-full h-8 px-3 rounded-full bg-[var(--velox-elevated)]/90 hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] flex items-center gap-1.5 text-[length:var(--velox-text-xs)] text-[var(--velox-ink)] transition-[background-color,border-color] duration-[var(--velox-dur-fast)] cursor-pointer"
+            className="velox-round w-full h-8 px-3 rounded-full flex items-center gap-2 text-[length:var(--velox-text-sm)] cursor-pointer"
           >
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${summaryDotClass}`} />
             <span className="flex-1 min-w-0 truncate text-left font-medium">{summaryLabel}</span>
