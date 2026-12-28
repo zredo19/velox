@@ -69,7 +69,14 @@ import {
 import { Badge, IconButton, ModalShell } from "./ui";
 import { AboutSettingsSection } from "./settings/AboutSettingsSection";
 import { KeepAwakeSettings } from "./settings/KeepAwakeSettings";
-import { SettingRow, SettingSectionHeader, ToggleSwitch } from "./settings/SettingRow";
+import { VeloxLogo } from "./icons/AgentIcons";
+import {
+  SegmentedControl,
+  SettingGroup,
+  SettingRow,
+  SettingSectionHeader,
+  ToggleSwitch,
+} from "./settings/SettingRow";
 import { SettingsSearchResults } from "./settings/SettingsSearchResults";
 
 export type { SettingsSectionId };
@@ -487,7 +494,6 @@ export function SettingsModal({
   };
 
   const activeNav = NAV_BY_ID.get(section) ?? SETTINGS_NAV[0];
-  const ActiveNavIcon = activeNav.icon;
   const footerError = saveError ?? mcpPortError ?? teamValidation.summaryError;
 
   const searchBox = (
@@ -521,7 +527,7 @@ export function SettingsModal({
         }}
         placeholder={t("settings.search.placeholder")}
         aria-label={t("settings.search.aria")}
-        className="w-full h-8 pl-8 pr-14 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] focus:outline-none focus:border-[var(--velox-accent)]/65 transition-colors"
+        className="velox-settings-field w-full h-8 pl-8 pr-14 rounded-[var(--velox-radius-md)] border text-[length:var(--velox-text-xs)] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-muted)] focus:outline-none focus:border-[var(--velox-accent)]/65 transition-colors"
       />
       {isSearching ? (
         <IconButton
@@ -536,36 +542,30 @@ export function SettingsModal({
           <X className="w-3 h-3" />
         </IconButton>
       ) : (
-        <kbd className="pointer-events-none absolute right-2 px-1.5 py-0.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-elevated)] border border-[var(--velox-border-subtle)] text-[10px] font-mono text-[var(--velox-ink-muted)]">
+        <kbd className="velox-kbd pointer-events-none absolute right-1.5">
           Ctrl+F
         </kbd>
       )}
     </div>
   );
 
-  const footerContent = (
-    <div className="w-full flex items-center justify-between gap-3">
-      <div className="min-w-0 flex items-center gap-2 text-[length:var(--velox-text-xs)]">
-        {footerError ? (
-          <span className="text-[var(--velox-danger-text)] truncate">{footerError}</span>
-        ) : saveState === "saving" ? (
-          <span className="text-[var(--velox-ink-muted)]">{t("common.saving")}</span>
-        ) : saveState === "saved" ? (
-          <span className="inline-flex items-center gap-1 text-[var(--velox-success-text)]">
-            <Check className="w-3.5 h-3.5" />
-            <span>{t("settings.autoSaved")}</span>
-          </span>
-        ) : (
-          <span className="text-[var(--velox-ink-muted)]">{t("settings.appliesInstantly")}</span>
-        )}
-      </div>
-      <button
-        type="button"
-        onClick={handleClose}
-        className="h-7 px-3.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-sm)] font-medium text-[var(--velox-ink)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer shrink-0"
-      >
-        {t("common.close")}
-      </button>
+  const saveStatus = (
+    <div
+      role="status"
+      className="px-2.5 pt-3 pb-1 text-[length:var(--velox-text-xs)] leading-snug"
+    >
+      {footerError ? (
+        <span className="text-[var(--velox-danger-text)]">{footerError}</span>
+      ) : saveState === "saving" ? (
+        <span className="text-[var(--velox-ink-muted)]">{t("common.saving")}</span>
+      ) : saveState === "saved" ? (
+        <span className="inline-flex items-center gap-1 text-[var(--velox-success-text)]">
+          <Check className="w-3.5 h-3.5" />
+          <span>{t("settings.autoSaved")}</span>
+        </span>
+      ) : (
+        <span className="text-[var(--velox-ink-muted)]">{t("settings.appliesInstantly")}</span>
+      )}
     </div>
   );
 
@@ -574,13 +574,12 @@ export function SettingsModal({
       open={open}
       onClose={handleClose}
       title={t("settings.title")}
-      icon={<Settings />}
+      icon={<VeloxLogo className="!w-5 !h-5" />}
       headerActions={searchBox}
-      footer={footerContent}
       width="xl"
       padded={false}
       closeOnEscape={false}
-      className="h-[min(660px,86vh)]"
+      className="velox-settings h-[min(660px,86vh)]"
       bodyClassName="flex flex-1 min-h-0 overflow-hidden"
       titleId="velox-settings-title"
     >
@@ -590,7 +589,7 @@ export function SettingsModal({
         role="tablist"
         aria-orientation="vertical"
         onKeyDown={handleNavKeyDown}
-        className="w-[196px] shrink-0 border-r border-[var(--velox-border-subtle)] bg-[var(--velox-canvas)]/45 p-2.5 space-y-0.5 overflow-y-auto"
+        className="velox-settings-nav relative w-[200px] shrink-0 flex flex-col gap-0.5 px-3 pb-3 pt-1 overflow-y-auto"
       >
         {SETTINGS_NAV.map((item) => {
           const Icon = item.icon;
@@ -611,10 +610,10 @@ export function SettingsModal({
               }}
               className={`w-full px-2.5 py-2 rounded-[var(--velox-radius-md)] text-left text-[length:var(--velox-text-sm)] font-medium flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--velox-accent)]/55 ${
                 active
-                  ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
+                  ? "velox-row-active text-[var(--velox-ink)]"
                   : dimmed
-                    ? "text-[var(--velox-ink-muted)]/60 hover:text-[var(--velox-ink-secondary)] hover:bg-[var(--velox-hover)]"
-                    : "text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)]"
+                    ? "text-[var(--velox-ink-muted)]/60 hover:text-[var(--velox-ink-secondary)] velox-row"
+                    : "text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] velox-row"
               }`}
             >
               <Icon
@@ -631,6 +630,7 @@ export function SettingsModal({
             </button>
           );
         })}
+        <div className="mt-auto">{saveStatus}</div>
       </nav>
 
       {/* Right content area */}
@@ -638,7 +638,7 @@ export function SettingsModal({
         ref={panelRef}
         role="tabpanel"
         aria-label={isSearching ? t("settings.search.aria") : t(activeNav.labelKey)}
-        className="flex-1 min-w-0 overflow-y-auto p-5 space-y-5"
+        className="flex-1 min-w-0 overflow-y-auto px-6 pb-6 pt-1 space-y-4"
       >
         {isSearching ? (
           <SettingsSearchResults
@@ -655,13 +655,12 @@ export function SettingsModal({
         ) : (
           <>
             <SettingSectionHeader
-              icon={<ActiveNavIcon />}
               title={t(activeNav.labelKey)}
               description={t(activeNav.descKey)}
             />
 
             {section === "general" && (
-              <div className="space-y-3">
+              <SettingGroup>
                 {/* Language */}
                 <SettingRow
                   settingId="general-language"
@@ -671,27 +670,15 @@ export function SettingsModal({
                   title={t("language.title")}
                   description={t("language.hint")}
                   control={
-                    <div
-                      role="group"
-                      aria-label={t("language.title")}
-                      className="h-7 p-0.5 shrink-0 rounded-[var(--velox-radius-md)] border border-[var(--velox-border)] bg-[var(--velox-modal-bg)] inline-flex items-center"
-                    >
-                      {LOCALE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setLocalePreference(opt.id)}
-                          aria-pressed={localePref === opt.id}
-                          className={`h-full px-2.5 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] font-medium transition-colors cursor-pointer ${
-                            localePref === opt.id
-                              ? "bg-[var(--velox-active)] text-[var(--velox-ink)]"
-                              : "text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)]"
-                          }`}
-                        >
-                          {opt.id === "auto" ? t("language.auto") : opt.label}
-                        </button>
-                      ))}
-                    </div>
+                    <SegmentedControl
+                      ariaLabel={t("language.title")}
+                      value={localePref}
+                      onChange={setLocalePreference}
+                      options={LOCALE_OPTIONS.map((opt) => ({
+                        value: opt.id,
+                        label: opt.id === "auto" ? t("language.auto") : opt.label,
+                      }))}
+                    />
                   }
                 />
 
@@ -711,7 +698,7 @@ export function SettingsModal({
                         type="button"
                         onClick={() => playCompletionSound(true)}
                         title={t("settings.sound.testTooltip")}
-                        className="h-7 px-2.5 rounded-[var(--velox-radius-sm)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                        className="h-7 px-2.5 rounded-[var(--velox-radius-sm)] velox-settings-btn border text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                       >
                         <Volume2 className="w-3 h-3" />
                         <span>{t("settings.sound.test")}</span>
@@ -761,19 +748,19 @@ export function SettingsModal({
                       value={draft.defaultCwd}
                       onChange={(e) => updateDebounced({ defaultCwd: e.target.value })}
                       onBlur={() => void persistNow(draft)}
-                      className="flex-1 min-w-0 h-9 px-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border)] text-[length:var(--velox-text-sm)] font-mono text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors"
+                      className="flex-1 min-w-0 h-9 px-2.5 rounded-[var(--velox-radius-md)] velox-settings-field border text-[length:var(--velox-text-sm)] font-mono text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors"
                     />
                     <button
                       type="button"
                       onClick={() => void handlePickDefaultCwd()}
-                      className="h-9 px-3 shrink-0 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-[0.97] border border-[var(--velox-border)] text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                      className="h-9 px-3 shrink-0 rounded-[var(--velox-radius-md)] velox-settings-btn active:scale-[0.97] border text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                     >
                       <FolderOpen className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)]" />
                       <span>{t("settings.browse")}</span>
                     </button>
                   </div>
                 </SettingRow>
-              </div>
+              </SettingGroup>
             )}
 
             {section === "appearance" && (
@@ -802,212 +789,197 @@ export function SettingsModal({
                   />
                 </div>
 
-                {/* AgentCrew footer mascots toggle */}
-                <SettingRow
-                  settingId="appearance-agent-crew"
-                  highlighted={highlightedId === "appearance-agent-crew"}
-                  icon={<Sparkles />}
-                  iconTone={showAgentCrew ? "accent" : "muted"}
-                  title={t("settings.agentCrew.title")}
-                  description={t("settings.agentCrew.desc")}
-                  control={
-                    <ToggleSwitch
-                      checked={showAgentCrew}
-                      ariaLabel={t("settings.agentCrew.title")}
-                      onChange={setShowAgentCrew}
-                    />
-                  }
-                />
+                <SettingGroup>
+                  {/* AgentCrew footer mascots toggle */}
+                  <SettingRow
+                    settingId="appearance-agent-crew"
+                    highlighted={highlightedId === "appearance-agent-crew"}
+                    icon={<Sparkles />}
+                    iconTone={showAgentCrew ? "accent" : "muted"}
+                    title={t("settings.agentCrew.title")}
+                    description={t("settings.agentCrew.desc")}
+                    control={
+                      <ToggleSwitch
+                        checked={showAgentCrew}
+                        ariaLabel={t("settings.agentCrew.title")}
+                        onChange={setShowAgentCrew}
+                      />
+                    }
+                  />
 
-                {/* Terminal font settings */}
-                <SettingRow
-                  settingId="appearance-font"
-                  highlighted={highlightedId === "appearance-font"}
-                  icon={<Type />}
-                  title={t("settings.section.terminalFont")}
-                  titleMeta={
-                    <Badge tone="neutral" mono>
-                      {draft.fontSize}px
-                    </Badge>
-                  }
-                  description={t("settings.appearance.fontDesc")}
-                >
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-3 gap-2.5">
-                      <div className="col-span-2">
-                        <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
-                          {t("settings.fontFamily")}
-                        </label>
-                        <input
-                          type="text"
-                          value={draft.fontFamily}
-                          onChange={(e) => updateDebounced({ fontFamily: e.target.value })}
-                          onBlur={() => void persistNow(draft)}
-                          className="w-full h-9 px-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border)] text-[length:var(--velox-text-sm)] font-mono text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
-                          {t("settings.fontSize", { size: draft.fontSize })}
-                        </label>
-                        <div className="flex items-center gap-1.5 h-9">
-                          <button
-                            type="button"
-                            aria-label={t("settings.fontSize.decrease")}
-                            onClick={() =>
-                              updateImmediate({ fontSize: Math.max(10, draft.fontSize - 1) })
-                            }
-                            className="h-9 w-9 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-95 border border-[var(--velox-border)] text-[var(--velox-ink)] font-mono transition-colors cursor-pointer"
-                          >
-                            -
-                          </button>
-                          <span className="flex-1 text-center font-mono text-[length:var(--velox-text-md)] tabular-nums text-[var(--velox-ink)]">
-                            {draft.fontSize}
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={t("settings.fontSize.increase")}
-                            onClick={() =>
-                              updateImmediate({ fontSize: Math.min(20, draft.fontSize + 1) })
-                            }
-                            className="h-9 w-9 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] active:scale-95 border border-[var(--velox-border)] text-[var(--velox-ink)] font-mono transition-colors cursor-pointer"
-                          >
-                            +
-                          </button>
+                  {/* Terminal font settings */}
+                  <SettingRow
+                    settingId="appearance-font"
+                    highlighted={highlightedId === "appearance-font"}
+                    icon={<Type />}
+                    title={t("settings.section.terminalFont")}
+                    titleMeta={
+                      <Badge tone="neutral" mono>
+                        {draft.fontSize}px
+                      </Badge>
+                    }
+                    description={t("settings.appearance.fontDesc")}
+                  >
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <div className="col-span-2">
+                          <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
+                            {t("settings.fontFamily")}
+                          </label>
+                          <input
+                            type="text"
+                            value={draft.fontFamily}
+                            onChange={(e) => updateDebounced({ fontFamily: e.target.value })}
+                            onBlur={() => void persistNow(draft)}
+                            className="w-full h-9 px-2.5 rounded-[var(--velox-radius-md)] velox-settings-field border text-[length:var(--velox-text-sm)] font-mono text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
+                            {t("settings.fontSize", { size: draft.fontSize })}
+                          </label>
+                          <div className="flex items-center gap-1.5 h-9">
+                            <button
+                              type="button"
+                              aria-label={t("settings.fontSize.decrease")}
+                              onClick={() =>
+                                updateImmediate({ fontSize: Math.max(10, draft.fontSize - 1) })
+                              }
+                              className="h-9 w-9 rounded-[var(--velox-radius-md)] velox-settings-btn active:scale-95 border text-[var(--velox-ink)] font-mono transition-colors cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="flex-1 text-center font-mono text-[length:var(--velox-text-md)] tabular-nums text-[var(--velox-ink)]">
+                              {draft.fontSize}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={t("settings.fontSize.increase")}
+                              onClick={() =>
+                                updateImmediate({ fontSize: Math.min(20, draft.fontSize + 1) })
+                              }
+                              className="h-9 w-9 rounded-[var(--velox-radius-md)] velox-settings-btn active:scale-95 border text-[var(--velox-ink)] font-mono transition-colors cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {FONT_PRESETS.map((fp) => (
-                        <button
-                          key={fp.label}
-                          type="button"
-                          onClick={() => updateImmediate({ fontFamily: fp.value })}
-                          className={`px-2.5 py-1 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] border transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
-                            draft.fontFamily === fp.value
-                              ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/45 text-[var(--velox-accent-soft)]"
-                              : "bg-[var(--velox-modal-bg)] border-[var(--velox-border-subtle)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)]"
-                          }`}
-                        >
-                          {fp.label}
-                        </button>
-                      ))}
-                    </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {FONT_PRESETS.map((fp) => (
+                          <button
+                            key={fp.label}
+                            type="button"
+                            onClick={() => updateImmediate({ fontFamily: fp.value })}
+                            className={`px-2.5 py-1 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] border transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
+                              draft.fontFamily === fp.value
+                                ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/45 text-[var(--velox-accent-soft)]"
+                                : "bg-[var(--velox-modal-bg)] border-[var(--velox-border-subtle)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)]"
+                            }`}
+                          >
+                            {fp.label}
+                          </button>
+                        ))}
+                      </div>
 
-                    <div
-                      className="px-3 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-subtle)] text-[var(--velox-ink-secondary)] truncate"
-                      style={{
-                        fontFamily: draft.fontFamily,
-                        fontSize: `${draft.fontSize}px`,
-                      }}
-                    >
-                      <span className="text-[var(--velox-accent-soft)]">~/Projects/velox</span>{" "}
-                      <span className="text-[var(--velox-accent)]">❯</span> cargo test --release
+                      <div
+                        className="px-3 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-subtle)] text-[var(--velox-ink-secondary)] truncate"
+                        style={{
+                          fontFamily: draft.fontFamily,
+                          fontSize: `${draft.fontSize}px`,
+                        }}
+                      >
+                        <span className="text-[var(--velox-accent-soft)]">~/Projects/velox</span>{" "}
+                        <span className="text-[var(--velox-accent)]">❯</span> cargo test --release
+                      </div>
                     </div>
-                  </div>
-                </SettingRow>
+                  </SettingRow>
+                </SettingGroup>
               </div>
             )}
 
             {section === "sessions" && (
-              <div className="space-y-3">
-                <SettingRow
-                  settingId="sessions-lazy-restore"
-                  highlighted={highlightedId === "sessions-lazy-restore"}
-                  icon={<Power />}
-                  iconTone={draft.lazyRestoreOnStartup ? "accent" : "muted"}
-                  title={t("settings.lazyRestore.title")}
-                  description={t("settings.lazyRestore.desc")}
-                  restartNote={t("settings.requiresRestart")}
-                  control={
-                    <ToggleSwitch
-                      checked={draft.lazyRestoreOnStartup}
-                      ariaLabel={t("settings.lazyRestore.title")}
-                      onChange={(checked) => updateImmediate({ lazyRestoreOnStartup: checked })}
-                    />
-                  }
-                />
+              <div className="space-y-4">
+                <SettingGroup>
+                  <SettingRow
+                    settingId="sessions-lazy-restore"
+                    highlighted={highlightedId === "sessions-lazy-restore"}
+                    icon={<Power />}
+                    iconTone={draft.lazyRestoreOnStartup ? "accent" : "muted"}
+                    title={t("settings.lazyRestore.title")}
+                    description={t("settings.lazyRestore.desc")}
+                    restartNote={t("settings.requiresRestart")}
+                    control={
+                      <ToggleSwitch
+                        checked={draft.lazyRestoreOnStartup}
+                        ariaLabel={t("settings.lazyRestore.title")}
+                        onChange={(checked) => updateImmediate({ lazyRestoreOnStartup: checked })}
+                      />
+                    }
+                  />
 
-                {/* == Lane S: auto-hibernate with a clear "Never" + always-awake sessions == */}
-                <SettingRow
-                  settingId="sessions-auto-hibernate"
-                  highlighted={highlightedId === "sessions-auto-hibernate"}
-                  icon={<Moon />}
-                  iconTone={draft.autoHibernateMinutes > 0 ? "accent" : "default"}
-                  title={t("settings.hibernate.title")}
-                  titleMeta={
-                    <Badge tone="neutral" mono={draft.autoHibernateMinutes > 0}>
-                      {draft.autoHibernateMinutes === 0
-                        ? t("keepAwake.settings.never")
-                        : t("settings.hibernate.minutes", { n: draft.autoHibernateMinutes })}
-                    </Badge>
-                  }
-                  description={t("keepAwake.settings.hibernateDesc")}
-                >
-                  <div
-                    role="radiogroup"
-                    aria-label={t("settings.hibernate.title")}
-                    className="flex gap-1.5"
-                  >
-                    {HIBERNATE_PRESETS.map((mins) => (
-                      <button
-                        key={mins}
-                        type="button"
-                        role="radio"
-                        aria-checked={draft.autoHibernateMinutes === mins}
-                        onClick={() => updateImmediate({ autoHibernateMinutes: mins })}
-                        className={`flex-1 h-8 rounded-[var(--velox-radius-md)] text-[length:var(--velox-text-sm)] border transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
-                          mins === 0 ? "" : "font-mono"
-                        } ${
-                          draft.autoHibernateMinutes === mins
-                            ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/50 text-[var(--velox-accent-soft)]"
-                            : "bg-[var(--velox-modal-bg)] border-[var(--velox-border-subtle)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:border-[var(--velox-border-strong)]"
-                        }`}
-                      >
-                        {mins === 0
+                  {/* == Lane S: auto-hibernate with a clear "Never" + always-awake sessions == */}
+                  <SettingRow
+                    settingId="sessions-auto-hibernate"
+                    highlighted={highlightedId === "sessions-auto-hibernate"}
+                    icon={<Moon />}
+                    iconTone={draft.autoHibernateMinutes > 0 ? "accent" : "default"}
+                    title={t("settings.hibernate.title")}
+                    titleMeta={
+                      <Badge tone="neutral" mono={draft.autoHibernateMinutes > 0}>
+                        {draft.autoHibernateMinutes === 0
                           ? t("keepAwake.settings.never")
-                          : t("settings.hibernate.minutesShort", { n: mins })}
-                      </button>
-                    ))}
-                  </div>
-                </SettingRow>
+                          : t("settings.hibernate.minutes", { n: draft.autoHibernateMinutes })}
+                      </Badge>
+                    }
+                    description={t("keepAwake.settings.hibernateDesc")}
+                  >
+                    <SegmentedControl
+                      fill
+                      mono
+                      ariaLabel={t("settings.hibernate.title")}
+                      value={draft.autoHibernateMinutes}
+                      onChange={(mins) => updateImmediate({ autoHibernateMinutes: mins })}
+                      options={HIBERNATE_PRESETS.map((mins) => ({
+                        value: mins,
+                        label:
+                          mins === 0
+                            ? t("keepAwake.settings.never")
+                            : t("settings.hibernate.minutesShort", { n: mins }),
+                      }))}
+                    />
+                  </SettingRow>
 
-                <KeepAwakeSettings
-                  sessions={sessions}
-                  highlighted={highlightedId === "sessions-keep-awake"}
-                />
+                  <KeepAwakeSettings
+                    sessions={sessions}
+                    highlighted={highlightedId === "sessions-keep-awake"}
+                  />
 
-                <SettingRow
-                  settingId="sessions-scrollback"
-                  highlighted={highlightedId === "sessions-scrollback"}
-                  icon={<History />}
-                  title={t("settings.scrollback.title")}
-                  titleMeta={
-                    <Badge tone="neutral" mono>
-                      {Math.round(draft.scrollbackBytes / (1024 * 1024))} MB
-                    </Badge>
-                  }
-                  description={t("settings.scrollback.desc")}
-                  restartNote={t("settings.appliesNewSessions")}
-                >
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {SCROLLBACK_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.bytes}
-                        type="button"
-                        onClick={() => updateImmediate({ scrollbackBytes: opt.bytes })}
-                        className={`h-8 rounded-[var(--velox-radius-md)] text-[length:var(--velox-text-sm)] font-mono border transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
-                          draft.scrollbackBytes === opt.bytes
-                            ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/50 text-[var(--velox-accent-soft)]"
-                            : "bg-[var(--velox-modal-bg)] border-[var(--velox-border-subtle)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)] hover:border-[var(--velox-border-strong)]"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </SettingRow>
+                  <SettingRow
+                    settingId="sessions-scrollback"
+                    highlighted={highlightedId === "sessions-scrollback"}
+                    icon={<History />}
+                    title={t("settings.scrollback.title")}
+                    titleMeta={
+                      <Badge tone="neutral" mono>
+                        {Math.round(draft.scrollbackBytes / (1024 * 1024))} MB
+                      </Badge>
+                    }
+                    description={t("settings.scrollback.desc")}
+                    restartNote={t("settings.appliesNewSessions")}
+                  >
+                    <SegmentedControl
+                      fill
+                      mono
+                      ariaLabel={t("settings.scrollback.title")}
+                      value={draft.scrollbackBytes}
+                      onChange={(scrollbackBytes) => updateImmediate({ scrollbackBytes })}
+                      options={SCROLLBACK_OPTIONS.map((opt) => ({ value: opt.bytes, label: opt.label }))}
+                    />
+                  </SettingRow>
+
+                </SettingGroup>
 
                 {/* == Lane I2: Agent orchestration == */}
                 <div
@@ -1028,78 +1000,81 @@ export function SettingsModal({
 
             {section === "mcp" && (
               <div className="space-y-3">
-                <SettingRow
-                  settingId="mcp-gateway"
-                  highlighted={highlightedId === "mcp-gateway"}
-                  icon={<Server />}
-                  iconTone={draft.mcpGatewayEnabled ? "accent" : "muted"}
-                  title={t("settings.mcp.enable")}
-                  description={t("settings.mcp.enableDesc")}
-                  restartNote={t("settings.requiresRestart")}
-                  control={
-                    <ToggleSwitch
-                      checked={draft.mcpGatewayEnabled}
-                      ariaLabel={t("settings.mcp.enable")}
-                      onChange={(checked) => updateImmediate({ mcpGatewayEnabled: checked })}
-                    />
-                  }
-                />
+                <SettingGroup>
+                  <SettingRow
+                    settingId="mcp-gateway"
+                    highlighted={highlightedId === "mcp-gateway"}
+                    icon={<Server />}
+                    iconTone={draft.mcpGatewayEnabled ? "accent" : "muted"}
+                    title={t("settings.mcp.enable")}
+                    description={t("settings.mcp.enableDesc")}
+                    restartNote={t("settings.requiresRestart")}
+                    control={
+                      <ToggleSwitch
+                        checked={draft.mcpGatewayEnabled}
+                        ariaLabel={t("settings.mcp.enable")}
+                        onChange={(checked) => updateImmediate({ mcpGatewayEnabled: checked })}
+                      />
+                    }
+                  />
 
-                <SettingRow
-                  settingId="mcp-network"
-                  highlighted={highlightedId === "mcp-network"}
-                  icon={<Network />}
-                  title={t("settings.mcp.networkTitle")}
-                  description={t("settings.mcp.networkDesc")}
-                  restartNote={mcpPortError ? undefined : t("settings.requiresRestart")}
-                >
-                  <div className="space-y-2">
-                    <div className="grid grid-cols-3 gap-2.5">
-                      <div>
-                        <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
-                          {t("settings.mcp.port")}
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={mcpPortInput}
-                          onChange={(e) => {
-                            const nextStr = e.target.value;
-                            if (!/^\d*$/.test(nextStr)) return;
-                            setMcpPortInput(nextStr);
-                            setSaveError(null);
-                            const n = Number(nextStr);
-                            if (nextStr.length > 0 && Number.isInteger(n) && n >= 1024 && n <= 65535) {
-                              updateDebounced({ mcpGatewayPort: n });
-                            }
-                          }}
-                          className={`w-full h-9 px-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-modal-bg)] border text-[length:var(--velox-text-md)] font-mono tabular-nums text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors ${
-                            mcpPortError
-                              ? "border-[var(--velox-danger-border)]"
-                              : "border-[var(--velox-border)]"
-                          }`}
-                        />
+                  <SettingRow
+                    settingId="mcp-network"
+                    highlighted={highlightedId === "mcp-network"}
+                    icon={<Network />}
+                    title={t("settings.mcp.networkTitle")}
+                    description={t("settings.mcp.networkDesc")}
+                    restartNote={mcpPortError ? undefined : t("settings.requiresRestart")}
+                  >
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
+                            {t("settings.mcp.port")}
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={mcpPortInput}
+                            onChange={(e) => {
+                              const nextStr = e.target.value;
+                              if (!/^\d*$/.test(nextStr)) return;
+                              setMcpPortInput(nextStr);
+                              setSaveError(null);
+                              const n = Number(nextStr);
+                              if (nextStr.length > 0 && Number.isInteger(n) && n >= 1024 && n <= 65535) {
+                                updateDebounced({ mcpGatewayPort: n });
+                              }
+                            }}
+                            className={`w-full h-9 px-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-modal-bg)] border text-[length:var(--velox-text-md)] font-mono tabular-nums text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors ${
+                              mcpPortError
+                                ? "border-[var(--velox-danger-border)]"
+                                : "border-[var(--velox-border)]"
+                            }`}
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
+                            {t("settings.mcp.backendsPath")}
+                          </label>
+                          <input
+                            type="text"
+                            value={draft.mcpBackendsPath}
+                            onChange={(e) => updateDebounced({ mcpBackendsPath: e.target.value })}
+                            onBlur={() => void persistNow(draft)}
+                            className="w-full h-9 px-2.5 rounded-[var(--velox-radius-md)] velox-settings-field border text-[length:var(--velox-text-sm)] font-mono text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors"
+                          />
+                        </div>
                       </div>
-                      <div className="col-span-2">
-                        <label className="block text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] mb-1">
-                          {t("settings.mcp.backendsPath")}
-                        </label>
-                        <input
-                          type="text"
-                          value={draft.mcpBackendsPath}
-                          onChange={(e) => updateDebounced({ mcpBackendsPath: e.target.value })}
-                          onBlur={() => void persistNow(draft)}
-                          className="w-full h-9 px-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border)] text-[length:var(--velox-text-sm)] font-mono text-[var(--velox-ink)] focus:outline-none focus:border-[var(--velox-accent)]/60 transition-colors"
-                        />
-                      </div>
+                      {mcpPortError && (
+                        <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-danger-text)]">
+                          {mcpPortError}
+                        </div>
+                      )}
                     </div>
-                    {mcpPortError && (
-                      <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-danger-text)]">
-                        {mcpPortError}
-                      </div>
-                    )}
-                  </div>
-                </SettingRow>
+                  </SettingRow>
+
+                </SettingGroup>
 
                 {onOpenMcpDrawer && (
                   <div className="pt-1">
@@ -1109,7 +1084,7 @@ export function SettingsModal({
                         handleClose();
                         onOpenMcpDrawer();
                       }}
-                      className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] inline-flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                      className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] inline-flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                     >
                       <Server className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
                       <span>{t("settings.mcp.openDrawer")}</span>
@@ -1156,68 +1131,63 @@ export function SettingsModal({
 
             {section === "usage" && (
               <div className="space-y-3">
-                <SettingRow
-                  settingId="usage-meters"
-                  highlighted={highlightedId === "usage-meters"}
-                  icon={<Gauge />}
-                  iconTone={usageDraft.enabled ? "accent" : "muted"}
-                  title={t("usage.showMeters")}
-                  description={t("settings.usage.showMetersDesc")}
-                  control={
-                    <ToggleSwitch
-                      checked={usageDraft.enabled}
-                      ariaLabel={t("usage.showMeters.aria")}
-                      onChange={(enabled) =>
-                        updateImmediate({ usage: { ...usageDraft, enabled } })
-                      }
-                    />
-                  }
-                />
-
-                <SettingRow
-                  settingId="usage-percent"
-                  highlighted={highlightedId === "usage-percent"}
-                  icon={<Percent />}
-                  iconTone={usageDraft.showPercent ? "accent" : "muted"}
-                  title={t("usage.showPercent")}
-                  description={t("settings.usage.showPercentDesc")}
-                  control={
-                    <ToggleSwitch
-                      checked={usageDraft.showPercent}
-                      ariaLabel={t("usage.showPercent.aria")}
-                      onChange={(showPercent) =>
-                        updateImmediate({ usage: { ...usageDraft, showPercent } })
-                      }
-                    />
-                  }
-                />
-
-                <SettingRow
-                  settingId="usage-window"
-                  highlighted={highlightedId === "usage-window"}
-                  icon={<Clock />}
-                  title={t("usage.window")}
-                  description={t("settings.usage.windowDesc")}
-                >
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {USAGE_DISPLAY_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() =>
-                          updateImmediate({ usage: { ...usageDraft, display: opt.value } })
+                <SettingGroup>
+                  <SettingRow
+                    settingId="usage-meters"
+                    highlighted={highlightedId === "usage-meters"}
+                    icon={<Gauge />}
+                    iconTone={usageDraft.enabled ? "accent" : "muted"}
+                    title={t("usage.showMeters")}
+                    description={t("settings.usage.showMetersDesc")}
+                    control={
+                      <ToggleSwitch
+                        checked={usageDraft.enabled}
+                        ariaLabel={t("usage.showMeters.aria")}
+                        onChange={(enabled) =>
+                          updateImmediate({ usage: { ...usageDraft, enabled } })
                         }
-                        className={`h-8 rounded-[var(--velox-radius-md)] text-[length:var(--velox-text-sm)] border transition-colors duration-[var(--velox-dur-fast)] cursor-pointer ${
-                          usageDraft.display === opt.value
-                            ? "bg-[var(--velox-active)] border-[var(--velox-accent)]/50 text-[var(--velox-accent-soft)]"
-                            : "bg-[var(--velox-modal-bg)] border-[var(--velox-border-subtle)] text-[var(--velox-ink-soft)] hover:text-[var(--velox-ink)]"
-                        }`}
-                      >
-                        {t(opt.labelKey)}
-                      </button>
-                    ))}
-                  </div>
-                </SettingRow>
+                      />
+                    }
+                  />
+
+                  <SettingRow
+                    settingId="usage-percent"
+                    highlighted={highlightedId === "usage-percent"}
+                    icon={<Percent />}
+                    iconTone={usageDraft.showPercent ? "accent" : "muted"}
+                    title={t("usage.showPercent")}
+                    description={t("settings.usage.showPercentDesc")}
+                    control={
+                      <ToggleSwitch
+                        checked={usageDraft.showPercent}
+                        ariaLabel={t("usage.showPercent.aria")}
+                        onChange={(showPercent) =>
+                          updateImmediate({ usage: { ...usageDraft, showPercent } })
+                        }
+                      />
+                    }
+                  />
+
+                  <SettingRow
+                    settingId="usage-window"
+                    highlighted={highlightedId === "usage-window"}
+                    icon={<Clock />}
+                    title={t("usage.window")}
+                    description={t("settings.usage.windowDesc")}
+                  >
+                    <SegmentedControl
+                      fill
+                      ariaLabel={t("usage.window")}
+                      value={usageDraft.display}
+                      onChange={(display) => updateImmediate({ usage: { ...usageDraft, display } })}
+                      options={USAGE_DISPLAY_OPTIONS.map((opt) => ({
+                        value: opt.value,
+                        label: t(opt.labelKey),
+                      }))}
+                    />
+                  </SettingRow>
+
+                </SettingGroup>
 
                 {onOpenUsage && (
                   <div className="pt-1">
@@ -1227,7 +1197,7 @@ export function SettingsModal({
                         handleClose();
                         onOpenUsage();
                       }}
-                      className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] inline-flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                      className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] inline-flex items-center gap-2 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                     >
                       <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
                       <span>{t("settings.usage.openAdvanced")}</span>

@@ -717,7 +717,7 @@ fn agy_root() -> Option<PathBuf> {
 
 /// Every AGY app data dir: the default one plus each isolated account
 /// (`~/.gemini/antigravity-cli-<name>`). Conversation ids are UUIDs, unique across them.
-fn agy_roots() -> Vec<PathBuf> {
+pub(crate) fn agy_roots() -> Vec<PathBuf> {
     dirs::home_dir()
         .map(|home| crate::domain::agent::agy_app_data_dirs(&home))
         .unwrap_or_default()

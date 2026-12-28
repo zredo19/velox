@@ -82,7 +82,7 @@ try {
   copyFileSync(join(tmp, "32x32.png"), join(icons, "32x32.png"));
   render(source(full), [128]);
   copyFileSync(join(tmp, "128x128.png"), join(icons, "128x128.png"));
-  for (const file of ["src/assets/velox-icon.svg", "landing/public/favicon.svg", "public/mobile/icon.svg"]) {
+  for (const file of ["landing/public/favicon.svg", "public/mobile/icon.svg"]) {
     writeFileSync(join(root, file), logo());
   }
   for (const { size, png } of render(phoneDrawing(), [192, 512])) {

@@ -968,6 +968,7 @@ export const en = {
   "spawn.inbox.reason.requested": "requested by name",
   "spawn.inbox.reason.onlyAccount": "the only one for this agent",
   "spawn.inbox.reason.othersExhausted": "the others are at their limit",
+  "spawn.inbox.reason.mostLeft": "most usage left",
   "spawn.inbox.reason.fewestWorkers": "fewest active workers",
   "spawn.inbox.reason.lowerWeekly": "lowest weekly usage",
   "spawn.inbox.reason.lowerShort": "lowest 5 h usage",
@@ -990,7 +991,7 @@ export const en = {
   "settings.orchestration.autoApproveHint": "Off by default. When enabled, agents can spawn worktree workers immediately without showing an approval card.",
   "settings.orchestration.maxSpawned": "Max live agent-spawned workers",
   "settings.orchestration.balance": "Spread workers across agents and accounts",
-  "settings.orchestration.balanceHint": "Each new worker goes to the agent (Claude, Antigravity...) with the fewest active workers, then the least usage, and the same way to one of its accounts. When off, it uses the account of the session that asks.",
+  "settings.orchestration.balanceHint": "Each new worker goes to the account with the most usage left, whichever its agent (Claude, Antigravity...). Active workers count as usage, so they do not all land on one. When off, it uses the account of the session that asks.",
 
   // == Lane K keys (connectors) go below ==
   "palette.action.connectors": "Connectors",
@@ -1905,6 +1906,17 @@ export const en = {
   "browser.notice.openHere": "Open here",
   "browser.notice.openExternal": "System browser",
   "browser.notice.dismiss": "Dismiss",
+
+  // Progress strip under the terminal
+  "progress.aria": "Session progress",
+  "progress.tests": "Tests",
+  "progress.tests.estimated": "Total estimated from the previous run",
+  "progress.failed": "{count} failed",
+  "progress.ci.passed": "passed",
+  "progress.ci.failed": "failed",
+  "progress.ci.minutes": "{n} min",
+  "progress.ci.estimated": "Estimated from how long earlier runs took",
+  "progress.tasks": "Tasks",
 } as const;
 
 export type MessageKey = keyof typeof en;

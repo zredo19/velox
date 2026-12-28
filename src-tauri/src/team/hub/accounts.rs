@@ -1,6 +1,6 @@
 //! Which account a new worker runs on. An agent kind can have several accounts on this machine
-//! (Claude config dirs, Antigravity profiles); Velox spreads workers across them so one account
-//! is not used up while another stays idle.
+//! (Claude config dirs, Antigravity profiles); Velox gives more workers to the accounts with more
+//! usage left, so one account is not used up while another stays idle.
 
 use super::*;
 use crate::team::api::{AccountChoice, AccountReason};
@@ -14,6 +14,12 @@ use chrono::DateTime;
 
 /// A window this full counts as used up: the worker would hit the limit almost at once.
 const EXHAUSTED_PERCENT: f64 = 95.0;
+/// What a live worker counts for, in points of usage: its spending shows up in the numbers late,
+/// so without this a burst of spawns would all land on one account.
+const WORKER_PERCENT: f64 = 15.0;
+/// Assumed for an account whose usage is unknown, so it neither wins over one known to be nearly
+/// free nor loses to one nearly full.
+const UNKNOWN_PERCENT: f64 = 50.0;
 /// Longest a spawn waits for usage numbers when there are none yet.
 const USAGE_WAIT: Duration = Duration::from_secs(2);
 const DEFAULT_ACCOUNT: &str = "default";
@@ -33,6 +39,9 @@ struct Candidate {
     live: usize,
     short: Option<Gauge>,
     weekly: Option<Gauge>,
+    /// Last numbers of an account that could not be read lately. Usage never goes down before a
+    /// reset, so the real one is at least this.
+    at_least: f64,
 }
 
 impl Candidate {
@@ -45,6 +54,22 @@ impl Candidate {
 
     fn is_exhausted(&self) -> bool {
         self.exhausted_gauges().next().is_some()
+    }
+
+    /// The fullest window: the one that would stop a worker first.
+    fn used(&self) -> f64 {
+        [&self.short, &self.weekly]
+            .into_iter()
+            .flatten()
+            .map(|g| g.used)
+            .reduce(f64::max)
+            .unwrap_or(UNKNOWN_PERCENT)
+            .max(self.at_least)
+    }
+
+    /// Usage once its live workers are counted in.
+    fn expected_use(&self) -> f64 {
+        self.used() + self.live as f64 * WORKER_PERCENT
     }
 
     /// When every used-up window is free again. `None` when one of them is unknown.
@@ -92,6 +117,16 @@ fn choose_account(candidates: &[Candidate]) -> Option<(&Candidate, AccountReason
         (_, 1) => AccountReason::OthersExhausted,
         _ => AccountReason::Tie,
     };
+    let least = pool.iter().map(|c| c.used()).fold(f64::INFINITY, f64::min);
+    let most = pool.iter().map(|c| c.used()).fold(0.0, f64::max);
+    if keep_lowest(&mut pool, |c| Some(c.expected_use())) {
+        // A fuller account, or an equal one, can only win because the others are busier.
+        reason = if least < most && pool.iter().any(|c| c.used() <= least) {
+            AccountReason::MostLeft
+        } else {
+            AccountReason::FewestWorkers
+        };
+    }
     if keep_lowest(&mut pool, |c| Some(c.live)) {
         reason = AccountReason::FewestWorkers;
     }
@@ -160,6 +195,20 @@ fn account_gauge(
     gauge(&account.windows, scope, model).filter(|g| {
         !account.outdated || (g.used >= EXHAUSTED_PERCENT && g.resets_at.is_some())
     })
+}
+
+/// The least an account with old numbers must have used by now: its fullest window that has not
+/// reset. 0 when nothing is known, or when the numbers are recent and [`account_gauge`] has them.
+fn outdated_use(account: Option<&UsageAccount>, model: Option<&str>) -> f64 {
+    let Some(account) = account.filter(|a| a.outdated) else {
+        return 0.0;
+    };
+    [WindowScope::Short, WindowScope::Long]
+        .into_iter()
+        .filter_map(|scope| gauge(&account.windows, scope, model))
+        .filter(|g| g.resets_at.is_some())
+        .map(|g| g.used)
+        .fold(0.0, f64::max)
 }
 
 /// Whether the login of this account is missing, so a worker would stop at the sign-in screen.
@@ -519,6 +568,7 @@ impl TeamHub {
                     live: load.get(&account_key(p, usage)).copied().unwrap_or(0),
                     short: account_gauge(used, WindowScope::Short, model),
                     weekly: account_gauge(used, WindowScope::Long, model),
+                    at_least: outdated_use(used, model),
                 }
             })
             .collect()
@@ -534,8 +584,8 @@ impl TeamHub {
         Self::spawn_account(&Self::account_candidates(kind, load, presets, model, usage), presets)
     }
 
-    /// Picks the kind first and its account second, so an agent with more accounts does not get
-    /// more workers. Each kind competes with its best account and the workers of all of them.
+    /// Every account of every kind competes on its own: the workers go where usage is left,
+    /// whichever agent that is.
     fn pick_agent(
         kinds: &[AgentKind],
         load: &HashMap<String, usize>,
@@ -543,19 +593,11 @@ impl TeamHub {
         model: Option<&str>,
         usage: &[UsageAccount],
     ) -> Option<SpawnAccount> {
-        if let [only] = kinds {
-            return Self::pick_account(*only, load, presets, model, usage);
-        }
-        let best_of_each: Vec<Candidate> = kinds
+        let accounts: Vec<Candidate> = kinds
             .iter()
-            .filter_map(|kind| {
-                let accounts = Self::account_candidates(*kind, load, presets, model, usage);
-                let mut best = choose_account(&accounts)?.0.clone();
-                best.live = accounts.iter().map(|c| c.live).sum();
-                Some(best)
-            })
+            .flat_map(|kind| Self::account_candidates(*kind, load, presets, model, usage))
             .collect();
-        Self::spawn_account(&best_of_each, presets)
+        Self::spawn_account(&accounts, presets)
     }
 
     fn spawn_account(candidates: &[Candidate], presets: &[AgentPreset]) -> Option<SpawnAccount> {

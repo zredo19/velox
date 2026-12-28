@@ -2,6 +2,7 @@
 //! Lane B owns this file.
 
 use crate::mcp::builtin::BuiltinMcp;
+use crate::progress::tasks::parse_update;
 use crate::team::api::{
     resolve_session_by_query, BoxFuture, LocalMessageStatus, PeerConnectionKind, PeerStatus,
     SendLocalMessageRequest, SendTaskRequest, SessionTarget, SpawnRequestState,
@@ -112,6 +113,7 @@ impl TeamMcp {
             "session_sleep" => self.tool_session_sleep(&args, caller_session_id).await,
             "session_remove" => self.tool_session_remove(&args, caller_session_id).await,
             "session_relay" => self.tool_session_relay(&args, caller_session_id),
+            "session_progress" => self.tool_session_progress(&args, caller_session_id),
             "team_list" => self.tool_list(),
             "team_send_task" => self.tool_send_task(&args, caller_session_id).await,
             "team_task_status" => self.tool_task_status(&args),
@@ -582,6 +584,28 @@ impl TeamMcp {
                 "Relay started: a fresh session is taking over \"{title}\". End your turn now and do no more work here."
             )),
             Err(err) => tool_error(format!("Failed to relay session: {err}")),
+        }
+    }
+
+    fn tool_session_progress(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        caller_session_id: Option<&str>,
+    ) -> Value {
+        let Some(caller) = caller_session_id else {
+            return tool_error("Could not identify calling session (missing X-Velox-Session header)");
+        };
+        let update = match parse_update(args) {
+            Ok(update) => update,
+            Err(err) => return tool_error(err),
+        };
+        let done = match &update {
+            Some(u) => format!("Progress shown in Velox: {}/{}.", u.done, u.total),
+            None => "Progress cleared.".to_string(),
+        };
+        match self.api.set_session_progress(caller, update) {
+            Ok(()) => tool_text(done),
+            Err(err) => tool_error(format!("Failed to report progress: {err}")),
         }
     }
 
@@ -1370,7 +1394,7 @@ fn write_session_line_with_extra(
 }
 
 fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "team_list",
             "description": "List this machine (display name, P2P Velox ID, status), configured teammates (online/offline, direct/relay path) with their shared sessions, and this machine's live sessions (marked shared or not). Note: when sending tasks with team_send_task, a human on the receiving machine must accept every task unless mutual Control total is active.",
@@ -1515,7 +1539,7 @@ fn tool_definitions() -> Value {
                     },
                     "preset": {
                         "type": "string",
-                        "description": "Optional agent kind (claude, agy, codex, opencode, shell) or exact preset ID (e.g. claude-<profile>, or claude-default for the account without a profile). A bare kind means any account of that agent: Velox picks the one with the fewest live workers, then the least usage. Pass an exact preset only when the user names an account. Leave it out to spread workers evenly across the agents in use here; with a model, the default is the calling session's agent kind."
+                        "description": "Optional agent kind (claude, agy, codex, opencode, shell) or exact preset ID (e.g. claude-<profile>, or claude-default for the account without a profile). A bare kind means any account of that agent: Velox picks the one with the most usage left, counting its live workers. Pass an exact preset only when the user names an account. Leave it out to use whichever agent here has the most usage left; with a model, the default is the calling session's agent kind."
                     },
                     "branch": {
                         "type": "string",
@@ -1606,7 +1630,44 @@ fn tool_definitions() -> Value {
                 "required": ["handoff"]
             }
         }
-    ])
+    ]);
+    // Apart from the list above: every entry there brings `json!` closer to its recursion limit.
+    if let Some(list) = tools.as_array_mut() {
+        list.push(session_progress_definition());
+    }
+    tools
+}
+
+fn session_progress_definition() -> Value {
+    json!({
+        "name": "session_progress",
+        "description": "Show the user how far your current work is, under your session's terminal in Velox. For work with 3 or more steps, call it when you start and after finishing each step. Pass done and total, or clear to remove it. It only applies to your own session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "done": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Steps finished so far. Cannot be more than total."
+                },
+                "total": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 999,
+                    "description": "Steps in the whole work."
+                },
+                "label": {
+                    "type": "string",
+                    "maxLength": 40,
+                    "description": "Optional short name of the current step."
+                },
+                "clear": {
+                    "type": "boolean",
+                    "description": "Remove the progress instead of reporting it."
+                }
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1615,6 +1676,7 @@ mod tests {
     use crate::domain::agent::AgentKind;
     use crate::domain::error::VeloxError;
     use crate::domain::session::SessionStatus;
+    use crate::progress::tasks::TaskUpdate;
     use crate::team::api::{
         LocalMessageReceipt, LocalSessionInfo, SpawnRequestState, SpawnRequestTicket,
         SpawnSessionRequest, SpawnSessionResult, TaskDirection, TaskTicket,
@@ -1633,6 +1695,7 @@ mod tests {
         spawn_requests: Mutex<Vec<SpawnSessionRequest>>,
         spawn_tickets: Mutex<HashMap<String, SpawnRequestTicket>>,
         read_replies: Mutex<HashMap<ReadReplyKey, String>>,
+        progress: Mutex<Vec<(String, Option<TaskUpdate>)>>,
         graph: SessionGraphStore,
     }
 
@@ -1783,6 +1846,7 @@ mod tests {
                 spawn_requests: Mutex::new(Vec::new()),
                 spawn_tickets: Mutex::new(HashMap::new()),
                 read_replies: Mutex::new(read_replies),
+                progress: Mutex::new(Vec::new()),
                 graph: SessionGraphStore::in_memory(),
             }
         }
@@ -1878,6 +1942,18 @@ mod tests {
                     detail: None,
                 })
             })
+        }
+
+        fn set_session_progress(
+            &self,
+            session_id: &str,
+            update: Option<TaskUpdate>,
+        ) -> crate::domain::error::VeloxResult<()> {
+            self.progress
+                .lock()
+                .expect("lock")
+                .push((session_id.to_string(), update));
+            Ok(())
         }
 
         fn session_graph(&self) -> SessionGraphSnapshot {
@@ -2022,7 +2098,7 @@ mod tests {
             .await
             .expect("tools/list");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
 
         let names: Vec<&str> = tools
             .iter()
@@ -2043,7 +2119,8 @@ mod tests {
                 "session_spawn_result",
                 "session_sleep",
                 "session_remove",
-                "session_relay"
+                "session_relay",
+                "session_progress"
             ]
         );
         for tool in tools {
@@ -2051,6 +2128,62 @@ mod tests {
         }
         let send_desc = tools[1]["description"].as_str().expect("desc");
         assert!(send_desc.contains("human on the receiving machine must accept every task"));
+    }
+
+    #[tokio::test]
+    async fn session_progress_reports_for_the_calling_session_only() {
+        let (mcp, team) = make_mcp();
+        let call = |arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "session_progress", "arguments": arguments }
+            })
+        };
+        let me = || Some("local-1111-aaaa".to_string());
+
+        let ok = mcp
+            .handle_jsonrpc_with_session(
+                call(json!({ "done": 2, "total": 5, "label": "Tests" })),
+                me(),
+            )
+            .await
+            .expect("report");
+        assert_eq!(ok["result"]["isError"], false);
+        let cleared = mcp
+            .handle_jsonrpc_with_session(call(json!({ "clear": true })), me())
+            .await
+            .expect("clear");
+        assert_eq!(cleared["result"]["isError"], false);
+
+        let bad = mcp
+            .handle_jsonrpc_with_session(call(json!({ "done": 6, "total": 5 })), me())
+            .await
+            .expect("bad report");
+        assert_eq!(bad["result"]["isError"], true);
+        let anonymous = mcp
+            .handle_jsonrpc(call(json!({ "done": 1, "total": 5 })))
+            .await
+            .expect("no session");
+        assert_eq!(anonymous["result"]["isError"], true);
+        assert!(anonymous["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("X-Velox-Session"));
+
+        let expected = TaskUpdate {
+            done: 2,
+            total: 5,
+            label: Some("Tests".to_string()),
+        };
+        assert_eq!(
+            *team.progress.lock().expect("lock"),
+            vec![
+                ("local-1111-aaaa".to_string(), Some(expected)),
+                ("local-1111-aaaa".to_string(), None),
+            ]
+        );
     }
 
     #[tokio::test]

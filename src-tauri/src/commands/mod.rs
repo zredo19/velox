@@ -23,3 +23,5 @@ pub mod skills;
 pub mod updater;
 // == Browser pane ==
 pub mod browser;
+// == Progress strip ==
+pub mod progress;

@@ -225,6 +225,8 @@ pub enum AccountReason {
     Requested,
     OnlyAccount,
     OthersExhausted,
+    /// Most usage left, its live workers counted in.
+    MostLeft,
     FewestWorkers,
     LowerWeekly,
     LowerShort,
@@ -253,6 +255,7 @@ impl AccountChoice {
             AccountReason::Requested => "as requested",
             AccountReason::OnlyAccount => "only account",
             AccountReason::OthersExhausted => "the others are at their limit",
+            AccountReason::MostLeft => "most usage left",
             AccountReason::FewestWorkers => "fewest live workers",
             AccountReason::LowerWeekly => "lower weekly usage",
             AccountReason::LowerShort => "lower 5h usage",
@@ -531,6 +534,17 @@ pub trait TeamApi: Send + Sync {
     fn relay_session(&self, _session_id: &str, _handoff: &str) -> VeloxResult<String> {
         Err(crate::domain::error::VeloxError::InvalidInput(
             "Relaying sessions is not supported by this backend".to_string(),
+        ))
+    }
+
+    /// Shows the steps `session_id` reports as done (`None` clears them).
+    fn set_session_progress(
+        &self,
+        _session_id: &str,
+        _update: Option<crate::progress::tasks::TaskUpdate>,
+    ) -> VeloxResult<()> {
+        Err(crate::domain::error::VeloxError::InvalidInput(
+            "Session progress is not supported by this backend".to_string(),
         ))
     }
 

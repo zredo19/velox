@@ -18,6 +18,8 @@ pub mod connectors;
 pub mod skills;
 // == Browser pane ==
 pub mod browser;
+// == Progress strip ==
+pub mod progress;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -270,6 +272,10 @@ pub fn run() {
             commands::browser::browser_cancel_pick,
             commands::browser::browser_open_external,
             commands::browser::browser_send_prompt,
+            // == Progress strip ==
+            commands::progress::progress_outputs,
+            commands::progress::progress_ci,
+            commands::progress::progress_tasks,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

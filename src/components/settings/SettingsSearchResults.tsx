@@ -38,7 +38,7 @@ export function SettingsSearchResults({
         <button
           type="button"
           onClick={onClear}
-          className="mt-4 h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+          className="mt-4 h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
         >
           {t("settings.search.clear")}
         </button>

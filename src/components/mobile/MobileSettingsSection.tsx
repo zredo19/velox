@@ -28,7 +28,7 @@ export interface MobileSettingsSectionProps {
 }
 
 const inputClass =
-  "w-full h-9 px-2.5 rounded-lg bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60";
+  "w-full h-9 px-2.5 rounded-lg velox-settings-field border text-[12px] text-[var(--velox-ink)] placeholder:text-[var(--velox-ink-faint)] outline-none focus:border-[var(--velox-accent)]/60";
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -316,7 +316,7 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
+      <div className="flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-[var(--velox-radius-md)] velox-settings-plate">
         <div>
           <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">{t("mobile.enable")}</div>
           <div className="text-[length:var(--velox-text-xs)] text-[var(--velox-ink-soft)]">
@@ -350,7 +350,7 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
       )}
 
       {/* Remote access (iroh P2P) + published PWA URL */}
-      <div className="px-3.5 py-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)] space-y-2.5">
+      <div className="px-3.5 py-2.5 rounded-[var(--velox-radius-md)] velox-settings-plate space-y-2.5">
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="text-[length:var(--velox-text-md)] text-[var(--velox-ink)]">
@@ -493,7 +493,7 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
           )}
 
           {pairing && (
-            <div className="flex flex-col sm:flex-row items-center gap-4 p-3 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]">
+            <div className="flex flex-col sm:flex-row items-center gap-4 p-3 rounded-lg velox-settings-plate">
               <img
                 src={svgDataUrl(pairing.qrSvg)}
                 alt={t("mobile.pair.qrAlt")}
@@ -513,7 +513,7 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
                   <button
                     type="button"
                     onClick={() => void copyPairingLink(pairing.url)}
-                    className="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--velox-border)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] text-[11.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] cursor-pointer"
+                    className="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-md velox-settings-btn border text-[11.5px] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] cursor-pointer"
                   >
                     {copiedLink ? (
                       <Check className="w-3.5 h-3.5 text-[var(--velox-success-text)]" />
@@ -550,7 +550,7 @@ export function MobileSettingsSection({ config, onSave, onApplied }: MobileSetti
             {devices.map((d) => (
               <li
                 key={d.id}
-                className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[var(--velox-canvas)]/80 border border-[var(--velox-border-subtle)]"
+                className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg velox-settings-plate"
               >
                 <div className="min-w-0">
                   <div className="text-[12.5px] text-[var(--velox-ink)] truncate flex items-center gap-2">

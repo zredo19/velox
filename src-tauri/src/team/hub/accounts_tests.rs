@@ -75,6 +75,7 @@ fn candidate(
         live,
         short: short.map(gauge),
         weekly: weekly.map(gauge),
+        at_least: 0.0,
     }
 }
 
@@ -89,14 +90,25 @@ fn rules_apply_in_order() {
     let low = Some((10.0, 1));
     assert!(choose_account(&[]).is_none());
     assert_eq!(choose(&[candidate("a", 9, None, None)]), ("a", OnlyAccount));
-    // Fewer workers wins over less usage.
+    // Much more usage left wins over fewer workers.
     let c = [candidate("a", 1, Some((1.0, 5)), low), candidate("b", 0, Some((90.0, 5)), low)];
+    assert_eq!(choose(&c), ("a", MostLeft));
+    // With similar usage, the busier one waits.
+    let c = [candidate("a", 1, Some((12.0, 5)), low), candidate("b", 0, Some((20.0, 5)), low)];
     assert_eq!(choose(&c), ("b", FewestWorkers));
-    let c = [candidate("a", 1, Some((40.0, 5)), low), candidate("b", 1, Some((12.0, 5)), low)];
-    assert_eq!(choose(&c), ("b", LowerWeekly));
+    // The fullest window counts, whichever it is.
     let c = [
         candidate("a", 0, Some((12.0, 5)), Some((50.0, 1))),
-        candidate("b", 0, Some((12.0, 5)), Some((20.0, 1))),
+        candidate("b", 0, Some((40.0, 5)), Some((20.0, 1))),
+    ];
+    assert_eq!(choose(&c), ("b", MostLeft));
+    // Same fullest window: the other one decides.
+    let short = Some((50.0, 1));
+    let c = [candidate("a", 0, Some((40.0, 5)), short), candidate("b", 0, Some((12.0, 5)), short)];
+    assert_eq!(choose(&c), ("b", LowerWeekly));
+    let c = [
+        candidate("a", 0, Some((50.0, 5)), Some((40.0, 1))),
+        candidate("b", 0, Some((50.0, 5)), Some((20.0, 1))),
     ];
     assert_eq!(choose(&c), ("b", LowerShort));
     let c = [candidate("a", 0, Some((12.0, 50)), low), candidate("b", 0, Some((12.0, 5)), low)];
@@ -106,12 +118,19 @@ fn rules_apply_in_order() {
 }
 
 #[test]
-fn unknown_usage_neither_wins_nor_blocks() {
+fn unknown_usage_counts_as_half_used() {
     use AccountReason::*;
-    let known = |live| candidate("b", live, Some((5.0, 5)), Some((5.0, 1)));
-    assert_eq!(choose(&[candidate("a", 0, None, None), known(0)]), ("a", Tie));
-    assert_eq!(choose(&[candidate("a", 0, None, None), known(1)]), ("a", FewestWorkers));
-    assert_eq!(choose(&[candidate("a", 1, None, None), known(0)]), ("b", FewestWorkers));
+    let unknown = |live| candidate("a", live, None, None);
+    let known = |used, live| candidate("b", live, Some((used, 5)), Some((5.0, 1)));
+    assert_eq!(choose(&[unknown(0), known(5.0, 1)]), ("b", MostLeft));
+    assert_eq!(choose(&[unknown(0), known(90.0, 0)]), ("a", MostLeft));
+    // Nothing known: only the workers count.
+    let other = candidate("b", 0, None, None);
+    assert_eq!(choose(&[unknown(0), other.clone()]), ("a", Tie));
+    assert_eq!(choose(&[unknown(1), other]), ("b", FewestWorkers));
+    // One unknown account does not stop the others from being compared.
+    let nearly_full = candidate("c", 0, Some((94.0, 5)), None);
+    assert_eq!(choose(&[nearly_full, known(5.0, 1), unknown(1)]), ("b", MostLeft));
 }
 
 #[test]
@@ -394,9 +413,9 @@ async fn parallel_spawns_alternate_between_accounts() {
     assert_eq!(counts.len(), 3, "one worker per account: {counts:?}");
 }
 
-/// A Claude leader used to get only Claude workers.
+/// The workers of a Claude leader go to whichever agent has usage left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn workers_without_an_agent_are_split_evenly_between_kinds() {
+async fn workers_without_an_agent_go_where_usage_is_left() {
     let agy = || preset("agy-solo", AgentKind::Agy, Some("solo"));
     let codex = || preset("codex", AgentKind::Codex, None);
     let meters = |claude_used: f64, agy_used: f64| {
@@ -412,18 +431,21 @@ async fn workers_without_an_agent_are_split_evenly_between_kinds() {
     hub.set_usage_service(Arc::clone(&service));
     service.publish(meters(89.0, 8.0), &UsageConfig::default());
     let counts = spawn_together(&hub, 4).await;
-    // By kind, not by account: two Claude accounts do not get twice the workers.
-    assert_eq!(counts.get("agy-solo"), Some(&2), "{counts:?}");
-    assert_eq!((counts.get("claude-a"), counts.get("claude-b")), (Some(&1), Some(&1)));
-
-    // Even again: the least used kind goes first.
-    let next = hub.spawn_session_inner(request(None, "next")).await.unwrap();
-    assert_eq!(next.preset_id, "agy-solo");
+    assert_eq!(counts.get("agy-solo"), Some(&4), "{counts:?}");
     // A model without an agent is one of the caller's.
     let mut with_model = request(None, "model");
     with_model.model = Some("sonnet".to_string());
     let res = hub.spawn_session_inner(with_model).await.unwrap();
     assert!(res.preset_id.starts_with("claude-"), "{}", res.preset_id);
+
+    // Closer numbers: agy fills up to where the Claude accounts are, then they share.
+    let (_fake, hub) = setup(vec![claude("a"), claude("b"), agy()], true);
+    let service = Arc::new(UsageService::new());
+    hub.set_usage_service(Arc::clone(&service));
+    service.publish(meters(30.0, 8.0), &UsageConfig::default());
+    let counts = spawn_together(&hub, 4).await;
+    assert_eq!(counts.get("agy-solo"), Some(&2), "{counts:?}");
+    assert_eq!((counts.get("claude-a"), counts.get("claude-b")), (Some(&1), Some(&1)));
 
     // A kind at its limit is skipped, and a named kind is always honoured.
     let (_fake, hub) = setup(vec![claude("a"), agy()], true);
@@ -451,6 +473,28 @@ fn old_numbers_only_count_while_a_full_window_lasts() {
     assert_eq!(weekly(&account), None);
     account.outdated = false;
     assert_eq!(weekly(&account), Some(60.0));
+}
+
+#[test]
+fn an_account_last_seen_nearly_full_does_not_pass_for_half_used() {
+    let mut old = meter("claude:a", vec![window("7d", 92.0, 9), window("5h", 10.0, 2)]);
+    assert_eq!(outdated_use(Some(&old), None), 0.0);
+    old.outdated = true;
+    assert_eq!(outdated_use(Some(&old), None), 92.0);
+    assert_eq!(outdated_use(None, None), 0.0);
+
+    let mut a = candidate("a", 0, None, None);
+    a.at_least = outdated_use(Some(&old), None);
+    let b = candidate("b", 0, Some((60.0, 9)), None);
+    assert_eq!(choose(&[a.clone(), b.clone()]), ("b", AccountReason::MostLeft));
+    // Low old numbers say little: the account may have been used since.
+    a.at_least = 5.0;
+    assert_eq!(a.used(), UNKNOWN_PERCENT);
+
+    // The window reset since then.
+    old.windows[0].used_percent = 0.0;
+    old.windows[0].resets_at = None;
+    assert_eq!(outdated_use(Some(&old), None), 10.0);
 }
 
 #[tokio::test]
@@ -481,7 +525,7 @@ async fn signed_out_accounts_get_no_workers_while_another_is_signed_in() {
 }
 
 #[tokio::test]
-async fn usage_breaks_ties_and_skips_full_accounts() {
+async fn usage_decides_and_full_accounts_are_skipped() {
     let (_fake, hub) = setup(vec![claude("a"), claude("b")], true);
     let service = Arc::new(UsageService::new());
     hub.set_usage_service(Arc::clone(&service));
@@ -494,7 +538,7 @@ async fn usage_breaks_ties_and_skips_full_accounts() {
     };
     publish(60.0, 20.0);
     let first = hub.spawn_session_inner(request(None, "one")).await.unwrap();
-    assert_eq!(reason(&first), ("b", AccountReason::LowerWeekly));
+    assert_eq!(reason(&first), ("b", AccountReason::MostLeft));
     publish(60.0, 96.0);
     for title in ["two", "three"] {
         let next = hub.spawn_session_inner(request(Some("claude"), title)).await.unwrap();

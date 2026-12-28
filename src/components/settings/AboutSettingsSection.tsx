@@ -24,7 +24,7 @@ import {
 import { openConfigDir } from "../../lib/updater"; // == Lane V3 ==
 import type { VeloxConfig } from "../../types/ipc";
 import { Badge } from "../ui";
-import { SettingRow } from "./SettingRow";
+import { SettingGroup, SettingRow } from "./SettingRow";
 import { UpdateCard } from "./UpdateCard"; // == Lane V3 ==
 
 const REPO_URL = "https://github.com/zredo19/velox";
@@ -144,7 +144,7 @@ export function AboutSettingsSection({
   };
 
   return (
-    <div className="space-y-3">
+    <SettingGroup>
       {/* Version & identity card */}
       <SettingRow
         settingId="about-version"
@@ -182,7 +182,7 @@ export function AboutSettingsSection({
             <button
               type="button"
               onClick={() => void handleCopy("repo", REPO_URL)}
-              className="h-8 px-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+              className="h-8 px-2.5 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
             >
               {copiedField === "repo" ? (
                 <>
@@ -200,7 +200,7 @@ export function AboutSettingsSection({
               href={REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)]"
+              className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)]"
             >
               <span>GitHub</span>
               <ExternalLink className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
@@ -225,7 +225,7 @@ export function AboutSettingsSection({
             <button
               type="button"
               onClick={() => void handleCopy("dir", configDir)}
-              className="h-8 px-2.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+              className="h-8 px-2.5 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
             >
               {copiedField === "dir" ? (
                 <>
@@ -242,7 +242,7 @@ export function AboutSettingsSection({
             <button
               type="button"
               onClick={() => void handleOpenConfigDir()}
-              className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+              className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
             >
               <FolderOpen className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
               <span>{t("updater.openFolder")}</span>
@@ -282,7 +282,7 @@ export function AboutSettingsSection({
             <button
               type="button"
               onClick={handleExport}
-              className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+              className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
               <span>{t("settings.about.export")}</span>
@@ -290,7 +290,7 @@ export function AboutSettingsSection({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-elevated)] hover:bg-[var(--velox-hover)] border border-[var(--velox-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+              className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink)] inline-flex items-center gap-1.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)]" />
               <span>{t("settings.about.import")}</span>
@@ -322,6 +322,6 @@ export function AboutSettingsSection({
           </div>
         )}
       </SettingRow>
-    </div>
+    </SettingGroup>
   );
 }

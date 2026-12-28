@@ -69,7 +69,7 @@ function NumberRow({
           const parsed = e.target.value.trim() === "" ? fallback : Math.round(Number(e.target.value));
           onChange(Math.max(min, Math.min(max, Number.isFinite(parsed) ? parsed : fallback)));
         }}
-        className="w-18 h-7 px-2 rounded-md bg-[var(--velox-canvas)] border border-[var(--velox-border)] text-[12px] font-mono text-right text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60"
+        className="w-18 h-7 px-2 rounded-md velox-settings-field border text-[12px] font-mono text-right text-[var(--velox-ink)] outline-none focus:border-[var(--velox-accent)]/60"
       />
     </div>
   );
@@ -91,13 +91,13 @@ export function OrchestrationSettingsSection({
   };
 
   return (
-    <section className="space-y-3 pt-4 border-t border-[var(--velox-border-subtle)]">
+    <section className="space-y-2.5 pt-2">
       <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--velox-ink-muted)]">
         <GitBranch className="w-3.5 h-3.5 text-[var(--velox-accent-soft)]" />
         <span>{t("settings.orchestration.title")}</span>
       </div>
 
-      <div className="rounded-xl border border-[var(--velox-border)] bg-[var(--velox-canvas)]/55 p-3.5 space-y-3">
+      <div className="rounded-xl velox-settings-plate p-3.5 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[12.5px] font-medium text-[var(--velox-ink)]">

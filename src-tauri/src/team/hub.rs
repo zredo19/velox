@@ -12,6 +12,9 @@ use crate::domain::session::{
 use crate::git::ops as git_ops;
 use crate::git::slug as git_slug;
 use crate::git::RemoveWorktreeMode;
+use crate::progress::tasks::{
+    SessionProgressEvent, TaskProgress, TaskProgressStore, TaskUpdate, EVT_SESSION_PROGRESS,
+};
 use crate::pty::manager::StreamPos;
 use crate::session::detector::{
     detect_activity_from_lines, last_osc_title, render_screen_lines, AgentActivity,
@@ -552,6 +555,8 @@ pub struct TeamHub {
     relays: Mutex<HashMap<String, RelayPhase>>,
     /// Last prompt each AGY session was given the orchestration policy for.
     agy_prompts: Mutex<HashMap<String, String>>,
+    /// Steps each agent reports as done.
+    progress: TaskProgressStore,
     tick_notify: Notify,
     shutting_down: AtomicBool,
     lifecycle: tokio::sync::Mutex<LifecycleHandles>,
@@ -653,6 +658,7 @@ impl TeamHub {
             usage: OnceLock::new(),
             relays: Mutex::new(HashMap::new()),
             agy_prompts: Mutex::new(HashMap::new()),
+            progress: TaskProgressStore::default(),
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
             lifecycle: tokio::sync::Mutex::new(LifecycleHandles {
@@ -897,6 +903,29 @@ impl TeamHub {
             let local = hub.refresh_local_sessions().await;
             hub.emit_snapshot_if_changed(false, Some(local));
         });
+    }
+
+    /// Steps reported by the agent of each session.
+    pub fn task_progress(&self) -> HashMap<String, TaskProgress> {
+        self.progress.snapshot()
+    }
+
+    fn emit_progress(&self, session_id: String, progress: Option<TaskProgress>) {
+        self.emit_event(
+            EVT_SESSION_PROGRESS,
+            &SessionProgressEvent {
+                session_id,
+                progress,
+            },
+        );
+    }
+
+    /// Drops the progress of sessions that are not in `sessions` anymore.
+    fn forget_closed_progress(&self, sessions: &[SessionRecord]) {
+        let open: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        for closed in self.progress.retain(&open) {
+            self.emit_progress(closed, None);
+        }
     }
 
     pub async fn respond_task(&self, request_id: &str, accept: bool) -> VeloxResult<TaskTicket> {
@@ -1313,6 +1342,7 @@ impl TeamHub {
 
     async fn refresh_local_sessions(&self) -> Vec<LocalSessionInfo> {
         let raw_sessions = self.sessions.list_sessions();
+        self.forget_closed_progress(&raw_sessions);
         let non_exited: Vec<SessionRecord> = raw_sessions
             .into_iter()
             .filter(|s| s.status != SessionStatus::Exited)
@@ -4000,6 +4030,22 @@ impl TeamApi for TeamHub {
 
     fn relay_session(&self, session_id: &str, handoff: &str) -> VeloxResult<String> {
         self.start_relay(session_id, handoff)
+    }
+
+    fn set_session_progress(
+        &self,
+        session_id: &str,
+        update: Option<TaskUpdate>,
+    ) -> VeloxResult<()> {
+        let session = self
+            .sessions
+            .list_sessions()
+            .into_iter()
+            .find(|s| s.id.eq_ignore_ascii_case(session_id))
+            .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
+        let progress = self.progress.set(&session.id, update);
+        self.emit_progress(session.id, progress);
+        Ok(())
     }
 
     fn sleep_worker_session(

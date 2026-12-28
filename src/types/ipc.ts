@@ -562,6 +562,7 @@ export type AccountReason =
   | "requested"
   | "onlyAccount"
   | "othersExhausted"
+  | "mostLeft"
   | "fewestWorkers"
   | "lowerWeekly"
   | "lowerShort"

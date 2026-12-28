@@ -966,6 +966,7 @@ export const es: Record<MessageKey, string> = {
   "spawn.inbox.reason.requested": "pedida por su nombre",
   "spawn.inbox.reason.onlyAccount": "la única de este agente",
   "spawn.inbox.reason.othersExhausted": "las demás llegaron a su límite",
+  "spawn.inbox.reason.mostLeft": "la que tiene más uso disponible",
   "spawn.inbox.reason.fewestWorkers": "la que tiene menos trabajadores activos",
   "spawn.inbox.reason.lowerWeekly": "la de menor uso semanal",
   "spawn.inbox.reason.lowerShort": "la de menor uso en 5 h",
@@ -988,7 +989,7 @@ export const es: Record<MessageKey, string> = {
   "settings.orchestration.autoApproveHint": "Apagado por defecto. Si lo activas, los agentes podrán crear trabajadores en worktrees al instante sin mostrar la tarjeta de aprobación.",
   "settings.orchestration.maxSpawned": "Máximo de trabajadores vivos creados por agentes",
   "settings.orchestration.balance": "Repartir trabajadores entre agentes y cuentas",
-  "settings.orchestration.balanceHint": "Cada trabajador nuevo va al agente (Claude, Antigravity...) con menos trabajadores activos y, si empatan, al menos gastado; igual entre las cuentas de ese agente. Apagado, usa la cuenta de la sesión que lo pide.",
+  "settings.orchestration.balanceHint": "Cada trabajador nuevo va a la cuenta con más uso disponible, sea del agente que sea (Claude, Antigravity...). Los trabajadores activos cuentan como gasto, para que no caigan todos en una. Apagado, usa la cuenta de la sesión que lo pide.",
 
   // == Lane K keys (connectors) go below ==
   "palette.action.connectors": "Conectores",
@@ -1903,4 +1904,15 @@ export const es: Record<MessageKey, string> = {
   "browser.notice.openHere": "Abrir aquí",
   "browser.notice.openExternal": "Navegador del sistema",
   "browser.notice.dismiss": "Descartar",
+
+  // Progress strip under the terminal
+  "progress.aria": "Progreso de la sesión",
+  "progress.tests": "Pruebas",
+  "progress.tests.estimated": "Total estimado según la vez anterior",
+  "progress.failed": "{count} con error",
+  "progress.ci.passed": "listo",
+  "progress.ci.failed": "falló",
+  "progress.ci.minutes": "{n} min",
+  "progress.ci.estimated": "Estimado según lo que tardaron las veces anteriores",
+  "progress.tasks": "Tareas",
 };
