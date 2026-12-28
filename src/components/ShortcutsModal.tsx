@@ -74,11 +74,11 @@ export function ShortcutsContent() {
           <h3 className="text-[length:var(--velox-text-xs)] font-medium uppercase tracking-wider text-[var(--velox-ink-muted)] mb-2">
             {t(group.titleKey)}
           </h3>
-          <div className="space-y-1.5">
+          <div className="velox-settings-plate velox-settings-group">
             {group.items.map((item) => (
               <div
                 key={item.labelKey}
-                className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-[var(--velox-radius-md)] bg-[var(--velox-canvas)]/70 border border-[var(--velox-border-subtle)]"
+                className="flex items-center justify-between gap-3 px-3.5 py-2"
               >
                 <span className="text-[length:var(--velox-text-sm)] text-[var(--velox-ink-secondary)]">
                   {t(item.labelKey)}
