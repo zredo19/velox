@@ -264,7 +264,7 @@ export const AgentCrew = memo(function AgentCrew({
   return (
     <div
       ref={rootRef}
-      className={`velox-crew relative flex items-end justify-around px-5 pt-2.5 pb-2 ${className}`}
+      className={`velox-crew relative flex items-end justify-around px-5 pt-2.5 pb-4 ${className}`}
       aria-label={t("sidebar.agents")}
     >
       {CREW.map((critter) => (

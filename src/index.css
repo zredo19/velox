@@ -1283,7 +1283,7 @@ main[data-velox-scene-main] {
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: 7px;
+  bottom: 15px;
   height: 1px;
   background: linear-gradient(90deg, transparent, var(--velox-border-strong), transparent);
 }
@@ -1390,6 +1390,10 @@ main[data-velox-scene-main] {
 
   .velox-sidebar-crew-row .velox-crew {
     padding: 6px 8px 10px 12px;
+  }
+
+  .velox-sidebar-crew-row .velox-crew::before {
+    bottom: 9px;
   }
 }
 
