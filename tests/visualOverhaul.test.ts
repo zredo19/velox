@@ -61,6 +61,7 @@ function fakeCanvas(recording?: { fillRects: number; fillStyles: Set<string>; st
     quadraticCurveTo() {},
     translate() {},
     rotate() {},
+    scale() {},
     createImageData: (width: number, height: number) => ({
       width,
       height,

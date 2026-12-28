@@ -1,6 +1,15 @@
-import { createSpriteScene, makePixelMascot } from "../shared/scene";
+import { createSpriteScene, makeLogoMascot } from "../shared/scene";
 import { createRamp, createTileEmblem, type Emblem, type EmblemTile } from "../shared/tileEmblem";
+import { VELOX_FOX_PATH, VELOX_FOX_VIEWBOX } from "../shared/veloxLogo";
 import type { ColorMode, Scene } from "../types";
+
+function makeFoxMascot(fill: string, fillEnd?: string) {
+  return makeLogoMascot({
+    viewBox: VELOX_FOX_VIEWBOX,
+    layers: [{ d: VELOX_FOX_PATH, fill, fillEnd, fillRule: "evenodd" }],
+    size: 42,
+  });
+}
 
 function createShapeEmblem(config: {
   /** From the lit side to the shaded one. */
@@ -38,30 +47,10 @@ function createShapeEmblem(config: {
   });
 }
 
-/* ---- 1. Tokyo Night: Neon Torii Gate & Lantern Spirit -------------------------------- */
+/* ---- 1. Tokyo Night: Neon Torii Gate & Quiet Fox Mark -------------------------------- */
 
-const tokyoMascot = makePixelMascot({
-  bodyMap: [
-    "...AAAAA...",
-    "..LLLLLLL..",
-    ".BBBBBBBBB.",
-    ".BBEBBBEBB.",
-    ".BBBBBBBBB.",
-    ".BBDBBBDBB.",
-    "..BBBBBBB..",
-    "...AAAAA...",
-  ],
-  feet: ["...B...B...", "..B.....B.."],
-  colors: {
-    B: "#7AA2F7",
-    L: "#B4D0FF",
-    A: "#BB9AF7",
-    E: "#131522",
-    D: "#131522",
-  },
-  blinkBg: "#7AA2F7",
-  bob: 4,
-});
+const tokyoDarkMark = makeFoxMascot("#7AA2F7", "#BB9AF7");
+const tokyoLightMark = makeFoxMascot("#5A7CE8", "#7E74E8");
 
 export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -76,7 +65,6 @@ export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.22,
           sparkAlpha: 0.52,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#5A7CE8", "#60A5FA", "#9D7CF0"] : ["#7AA2F7", "#BB9AF7", "#7DCFFF"],
@@ -104,34 +92,14 @@ export function createTokyoNightScene(mode: ColorMode = "dark"): Scene {
         shadeAt: (cell, _t, cosSweep, sinSweep) =>
           0.35 + (cell.ny + 0.8) * 0.28 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.24,
       }),
-    mascot: tokyoMascot,
+    mascot: light ? tokyoLightMark : tokyoDarkMark,
   });
 }
 
-/* ---- 2. Catppuccin Mocha: Pastel Crescent Moon & Cozy Cat ---------------------------- */
+/* ---- 2. Catppuccin Mocha: Pastel Crescent Moon & Quiet Fox Mark ---------------------- */
 
-const catppuccinMascot = makePixelMascot({
-  bodyMap: [
-    ".BB.....BB.",
-    ".BBB...BBB.",
-    ".BLLLLLLLB.",
-    ".BBEBBBEBB.",
-    ".BBBBABBBB.",
-    ".BBDBBBDBB.",
-    "..BBBBBBB..",
-    "..BBBBBBB..",
-  ],
-  feet: ["..BB...BB..", ".BB.....BB."],
-  colors: {
-    B: "#CBA6F7",
-    L: "#E2CCFF",
-    A: "#F5C2E7",
-    E: "#181825",
-    D: "#313244",
-  },
-  blinkBg: "#CBA6F7",
-  bob: 3,
-});
+const catppuccinDarkMark = makeFoxMascot("#CBA6F7", "#F5C2E7");
+const catppuccinLightMark = makeFoxMascot("#8B54DC", "#EC4899");
 
 export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -145,7 +113,6 @@ export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.22,
           sparkAlpha: 0.52,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#A855F7", "#EC4899", "#60A5FA", "#14B8A6"] : ["#CBA6F7", "#F5C2E7", "#89B4FA", "#94E2D5"],
@@ -172,34 +139,14 @@ export function createCatppuccinScene(mode: ColorMode = "dark"): Scene {
         shadeAt: (cell, _t, cosSweep, sinSweep) =>
           0.26 + cell.dist * 0.42 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.26,
       }),
-    mascot: catppuccinMascot,
+    mascot: light ? catppuccinLightMark : catppuccinDarkMark,
   });
 }
 
-/* ---- 3. Synthwave '84: Striped Retrowave Sun & Visor Bot ----------------------------- */
+/* ---- 3. Synthwave '84: Striped Retrowave Sun & Quiet Fox Mark ------------------------ */
 
-const synthwaveMascot = makePixelMascot({
-  bodyMap: [
-    "....AAA....",
-    "..BBBBBBB..",
-    ".BDDDDDDDB.",
-    ".BEEEEEEBB.",
-    ".BDDDDDDDB.",
-    ".BBBBBBBBB.",
-    "..BBBBBBB..",
-    "..BB...BB..",
-  ],
-  feet: ["..AA...AA..", ".AA.....AA."],
-  colors: {
-    B: "#FF2E97",
-    A: "#FFD319",
-    D: "#120B1F",
-    E: "#00F0FF",
-  },
-  blinkBg: "#120B1F",
-  bob: 6,
-  bobSpeed: 1.8,
-});
+const synthwaveDarkMark = makeFoxMascot("#FF2E97", "#FFD319");
+const synthwaveLightMark = makeFoxMascot("#E11D80", "#06B6D4");
 
 export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -213,7 +160,6 @@ export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.22,
           sparkAlpha: 0.52,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#E11D80", "#06B6D4", "#F59E0B"] : ["#FF2E97", "#00F0FF", "#FFD319"],
@@ -243,33 +189,14 @@ export function createSynthwaveScene(mode: ColorMode = "dark"): Scene {
         shadeAt: (cell, t) =>
           (cell.ny + 0.96) / 1.92 + cell.dither * 0.12 - Math.sin(t * 2 + cell.nx * 2) * 0.06,
       }),
-    mascot: synthwaveMascot,
+    mascot: light ? synthwaveLightMark : synthwaveDarkMark,
   });
 }
 
-/* ---- 4. Nord Frost: Crystalline Snowflake & Arctic Spirit ---------------------------- */
+/* ---- 4. Nord Frost: Crystalline Snowflake & Quiet Fox Mark --------------------------- */
 
-const nordMascot = makePixelMascot({
-  bodyMap: [
-    ".BB.....BB.",
-    ".BLLLLLLLB.",
-    ".BBBBBBBBB.",
-    ".BBEBBBEBB.",
-    ".BBBBABBBB.",
-    "..BBBBBBB..",
-    "..BLLLLLB..",
-    "...BB.BB...",
-  ],
-  feet: ["...B...B...", "..B.....B.."],
-  colors: {
-    B: "#88C0D0",
-    L: "#D8DEE9",
-    A: "#5E81AC",
-    E: "#181E28",
-  },
-  blinkBg: "#88C0D0",
-  bob: 3,
-});
+const nordDarkMark = makeFoxMascot("#88C0D0");
+const nordLightMark = makeFoxMascot("#4782B2");
 
 export function createNordScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -283,7 +210,6 @@ export function createNordScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.22,
           sparkAlpha: 0.52,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#38BDF8", "#60A5FA", "#64748B"] : ["#88C0D0", "#81A1C1", "#E5E9F0"],
@@ -313,55 +239,14 @@ export function createNordScene(mode: ColorMode = "dark"): Scene {
         shadeAt: (cell, _t, cosSweep, sinSweep) =>
           0.22 + cell.dist * 0.52 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.24,
       }),
-    mascot: nordMascot,
+    mascot: light ? nordLightMark : nordDarkMark,
   });
 }
 
-/* ---- 5. Dracula: Gothic Crest & Pixel Bat -------------------------------------------- */
+/* ---- 5. Dracula: Gothic Crest & Quiet Fox Mark --------------------------------------- */
 
-const draculaMascot = makePixelMascot({
-  bodyMap: [
-    ".B.......B.",
-    "BBB..B..BBB",
-    "BBBBBBBBBBB",
-    "BBBEBBBEBBB",
-    ".BBBBBBBBB.",
-    "..BBAAABB..",
-    "...BBBBB...",
-    "....B.B....",
-  ],
-  feet: ["....B.B....", "...B...B..."],
-  colors: {
-    B: "#BD93F9",
-    A: "#FF79C6",
-    E: "#50FA7B",
-  },
-  blinkBg: "#171824",
-  bob: 6,
-  bobSpeed: 2.3,
-});
-
-const draculaLightMascot = makePixelMascot({
-  bodyMap: [
-    ".B.......B.",
-    "BBB..B..BBB",
-    "BBBBBBBBBBB",
-    "BBBEBBBEBBB",
-    ".BBBBBBBBB.",
-    "..BBAAABB..",
-    "...BBBBB...",
-    "....B.B....",
-  ],
-  feet: ["....B.B....", "...B...B..."],
-  colors: {
-    B: "#8E6BF2",
-    A: "#EC6DB8",
-    E: "#1E1240",
-  },
-  blinkBg: "#8E6BF2",
-  bob: 6,
-  bobSpeed: 2.3,
-});
+const draculaDarkMark = makeFoxMascot("#BD93F9", "#FF79C6");
+const draculaLightMark = makeFoxMascot("#7D4FE2", "#EC6DB8");
 
 export function createDraculaScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -375,7 +260,6 @@ export function createDraculaScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.22,
           sparkAlpha: 0.52,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#8B5CF6", "#EC4899", "#10B981", "#38BDF8"] : ["#BD93F9", "#FF79C6", "#50FA7B", "#8BE9FD"],
@@ -406,34 +290,14 @@ export function createDraculaScene(mode: ColorMode = "dark"): Scene {
         shadeAt: (cell, _t, cosSweep, sinSweep) =>
           0.32 + cell.dist * 0.38 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.26,
       }),
-    mascot: light ? draculaLightMascot : draculaMascot,
+    mascot: light ? draculaLightMark : draculaDarkMark,
   });
 }
 
-/* ---- 6. Gruvbox Dark: Retro Solar Compass & Amber Bot -------------------------------- */
+/* ---- 6. Gruvbox Dark: Retro Solar Compass & Quiet Fox Mark --------------------------- */
 
-const gruvboxMascot = makePixelMascot({
-  bodyMap: [
-    "....AAA....",
-    "..BLLLLLB..",
-    ".BBBBBBBBB.",
-    ".BBEBBBEBB.",
-    ".BBBBBBBBB.",
-    ".BBDDDDDBB.",
-    "..BBBBBBB..",
-    "...BB.BB...",
-  ],
-  feet: ["...B...B...", "..B.....B.."],
-  colors: {
-    B: "#FABD2F",
-    L: "#FBF1C7",
-    A: "#FE8019",
-    E: "#1B1917",
-    D: "#282828",
-  },
-  blinkBg: "#FABD2F",
-  bob: 3,
-});
+const gruvboxDarkMark = makeFoxMascot("#FABD2F", "#FE8019");
+const gruvboxLightMark = makeFoxMascot("#CA681C", "#AE4F14");
 
 export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -447,7 +311,6 @@ export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.22,
           sparkAlpha: 0.52,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#D97706", "#EA580C", "#65A30D", "#0D9488"] : ["#FABD2F", "#FE8019", "#B8BB26", "#83A598"],
@@ -475,34 +338,14 @@ export function createGruvboxScene(mode: ColorMode = "dark"): Scene {
         shadeAt: (cell, _t, cosSweep, sinSweep) =>
           0.26 + cell.dist * 0.46 + cell.dither * 0.16 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.25,
       }),
-    mascot: gruvboxMascot,
+    mascot: light ? gruvboxLightMark : gruvboxDarkMark,
   });
 }
 
-/* ---- 7. Matrix Rain: Phosphor Digital Core & Cyber Bug ------------------------------- */
+/* ---- 7. Matrix Rain: Phosphor Digital Core & Quiet Fox Mark -------------------------- */
 
-const matrixMascot = makePixelMascot({
-  bodyMap: [
-    ".A.......A.",
-    "..B.....B..",
-    ".BLLLLLLLB.",
-    ".BBEBBBEBB.",
-    "BBBBBBBBBBB",
-    ".BBDBBBDBB.",
-    "..BBBBBBB..",
-    "..B.B.B.B..",
-  ],
-  feet: ["..B.B.B.B..", ".B..B.B..B."],
-  colors: {
-    B: "#00E676",
-    L: "#80FFBF",
-    A: "#39FF14",
-    E: "#041208",
-    D: "#041208",
-  },
-  blinkBg: "#00E676",
-  bob: 3,
-});
+const matrixDarkMark = makeFoxMascot("#00E676");
+const matrixLightMark = makeFoxMascot("#16A34A");
 
 export function createMatrixScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -516,7 +359,6 @@ export function createMatrixScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.22,
           sparkAlpha: 0.52,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#10B981", "#16A34A", "#34D399"] : ["#00FF7F", "#39FF14", "#00C853"],
@@ -546,34 +388,14 @@ export function createMatrixScene(mode: ColorMode = "dark"): Scene {
           return Math.min(trail, (1 - trail) * 10) * 0.85 + cell.dither * 0.12;
         },
       }),
-    mascot: matrixMascot,
+    mascot: light ? matrixLightMark : matrixDarkMark,
   });
 }
 
-/* ---- 8. Obsidian Gold: Burnished Diamond Prism & Gilded Owl -------------------------- */
+/* ---- 8. Obsidian Gold: Burnished Diamond Prism & Quiet Fox Mark ---------------------- */
 
-const obsidianMascot = makePixelMascot({
-  bodyMap: [
-    "..A.....A..",
-    ".BLLLLLLLB.",
-    ".BBEBBBEBB.",
-    ".BBBBABBBB.",
-    ".BBBBBBBBB.",
-    "..BBDBDBB..",
-    "...BBBBB...",
-    "...B...B...",
-  ],
-  feet: ["...B...B...", "..B.....B.."],
-  colors: {
-    B: "#E2B366",
-    L: "#F6DFB0",
-    A: "#C9923B",
-    E: "#0C0C0F",
-    D: "#3B2D16",
-  },
-  blinkBg: "#E2B366",
-  bob: 3,
-});
+const obsidianDarkMark = makeFoxMascot("#E2B366", "#B88435");
+const obsidianLightMark = makeFoxMascot("#9E6C1A", "#785012");
 
 export function createObsidianScene(mode: ColorMode = "dark"): Scene {
   const light = mode === "light";
@@ -587,7 +409,6 @@ export function createObsidianScene(mode: ColorMode = "dark"): Scene {
           daylight: true,
           ambientAlphaMax: 0.20,
           sparkAlpha: 0.48,
-          mascotAlpha: 0.88,
         }
       : {}),
     ambientColors: light ? ["#B07B22", "#8C5E14", "#C9923B"] : ["#F3D498", "#E2B366", "#B88435"],
@@ -613,6 +434,6 @@ export function createObsidianScene(mode: ColorMode = "dark"): Scene {
         shadeAt: (cell, _t, cosSweep, sinSweep) =>
           0.32 + cell.dist * 0.36 + cell.dither * 0.14 - (cell.cosA * cosSweep + cell.sinA * sinSweep) * 0.28,
       }),
-    mascot: obsidianMascot,
+    mascot: light ? obsidianLightMark : obsidianDarkMark,
   });
 }
