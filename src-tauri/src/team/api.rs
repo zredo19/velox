@@ -225,6 +225,8 @@ pub enum AccountReason {
     Requested,
     OnlyAccount,
     OthersExhausted,
+    /// Most usage left, its live workers counted in.
+    MostLeft,
     FewestWorkers,
     LowerWeekly,
     LowerShort,
@@ -253,6 +255,7 @@ impl AccountChoice {
             AccountReason::Requested => "as requested",
             AccountReason::OnlyAccount => "only account",
             AccountReason::OthersExhausted => "the others are at their limit",
+            AccountReason::MostLeft => "most usage left",
             AccountReason::FewestWorkers => "fewest live workers",
             AccountReason::LowerWeekly => "lower weekly usage",
             AccountReason::LowerShort => "lower 5h usage",

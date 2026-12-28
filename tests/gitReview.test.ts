@@ -224,6 +224,7 @@ test("approval cards name the account and have a text for every reason", () => {
     "requested",
     "onlyAccount",
     "othersExhausted",
+    "mostLeft",
     "fewestWorkers",
     "lowerWeekly",
     "lowerShort",

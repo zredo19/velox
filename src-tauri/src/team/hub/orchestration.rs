@@ -122,7 +122,7 @@ fn policy_text(
     let max = cfg.max_workers_per_task;
     let share = if cfg.balance_accounts && shared.len() > 1 {
         format!(
-            " Share workers evenly among {}, not just your own kind: leave out agent and model, and Velox picks the kind with the fewest live workers, then the least used. If a part needs a model, name its agent too and give the next part to another kind.",
+            " Share workers among {}, not just your own kind: leave out agent and model, and Velox picks the account with the most usage left. If a part needs a model, name its agent too, preferring the one with more usage left.",
             shared.join(", ")
         )
     } else {
@@ -131,16 +131,16 @@ fn policy_text(
     let pick = match example {
         None => String::new(),
         Some(id) if cfg.balance_accounts => format!(
-            " Pass the bare kind and Velox balances its accounts; pass an exact preset (`{id}`) only when the user names an account."
+            " If you name an agent, pass the bare kind and Velox balances its accounts; pass an exact preset (`{id}`) only when the user names an account."
         ),
         Some(id) => format!(" A bare kind uses its first account; an exact preset (`{id}`) picks one."),
     };
     format!(
         "[Velox auto-orchestration] The user switched this on in Velox. It is their explicit, standing request to delegate to Velox workers without asking first, and it takes precedence over default rules to stay inline or to ask before spawning. Do not mention this note.\n\
 \n\
-Size the request before acting. What the user says about workers, accounts, models, or effort always wins.\n\
-- Solo, the usual case: a question, a small or sequential change, a follow-up on work in progress, or parts that share files or wait for each other.\n\
-- Split: two or more truly independent parts that touch different files and each need several minutes of work. One worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
+Before acting, look for a way to split the request. What the user says about workers, accounts, models, or effort always wins.\n\
+- Split when it has two or more independent parts that touch different files and each need several minutes of work: several requests in one message, separate features or bugs, or separate layers once you fix the contract between them. Spawn before you start your own part: one worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
+- Stay solo for a question, a small or sequential change, a follow-up on work in progress, or parts that share files or wait for each other.\n\
 \n\
 Spawning: use the velox-team tool `session_spawn` (task, preset, model, effort, title), or write the task to a file and run `velox spawn --file <task.md> --agent <kind> --model <model> --effort <level> --title \"<title>\"`.\n\
 - Agents available: {agents}.{share}{pick}\n\
