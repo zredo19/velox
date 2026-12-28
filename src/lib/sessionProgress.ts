@@ -83,8 +83,12 @@ const PLAYWRIGHT_TEST = /^(?:\[(\d+)\/\d+\]|\s*[✓✘ok-]+\s+(\d+) )/;
 const PLAYWRIGHT_FAILED = /^\s+(\d+) failed$/;
 const PLAYWRIGHT_END = /^\s+\d+ passed \(/;
 
-/** The prompt of a shell waiting for a command (PowerShell, cmd, bash and similar). */
-const SHELL_PROMPT = /^(?:\([^)]+\) )?(?:(?:PS )?[A-Za-z]:\\[^>]*>|[^\s@]+@\S+.*[$#](?: |$)|[$❯➜](?: |$))/;
+/**
+ * The prompt of a shell waiting for a command (PowerShell, cmd, bash and similar). Only for the
+ * unfinished last line: test runners print lines that start like one.
+ */
+const SHELL_PROMPT =
+  /^(?:\^C)?(?:\([^)]+\) )?(?:(?:PS )?[A-Za-z]:\\[^<>:"|?*]*> ?|[^\s@]+@\S+.*[$#] ?|[$❯] ?|➜ .*)$/;
 
 /** The number before `word` in a summary line: `count("2 failed, 1 passed", "failed")` is 2. */
 function count(line: string, word: string): number {
@@ -101,6 +105,8 @@ export class TestCounter {
   private finished = false;
   /** A new command started, so the next tests are not more of the same run. */
   private isNewCommand = false;
+  /** Goes up when a run starts or ends, so two equal results can be told apart. */
+  private runMarks = 0;
   /** Failures of the cargo binaries before the current one. */
   private failedBefore = 0;
   private readonly previousTotals: Map<string, number>;
@@ -118,12 +124,12 @@ export class TestCounter {
 
   /** [`push`] for a shell tab, where many commands share one output. */
   pushShell(text: string): void {
-    const lines = (this.partial + text).split(/(?<=\n)/);
-    this.partial = "";
-    for (const line of lines) {
-      this.push(line);
-      if (SHELL_PROMPT.test(line.replace(ANSI, "").trimStart())) this.endCommand();
-    }
+    this.push(text);
+    if (SHELL_PROMPT.test(this.partial)) this.endCommand();
+  }
+
+  get mark(): number {
+    return this.runMarks;
   }
 
   /** The shell is back at its prompt: a run without a result was cancelled. */
@@ -166,11 +172,13 @@ export class TestCounter {
     this.runner = runner;
     this.finished = false;
     this.isNewCommand = false;
+    this.runMarks += 1;
     this.failedBefore = this.failed;
     if (total !== null) this.total = (this.total ?? 0) + total;
   }
 
   private finish(total: number, failed: number): void {
+    this.runMarks += 1;
     this.total = total;
     this.done = total;
     this.failed = failed;

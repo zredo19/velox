@@ -49,20 +49,23 @@ export class CiPoller {
     this.hasNewRef = false;
     this.askedAt = now;
     try {
-      this.runs = await this.ask(refs);
+      const linked = refs.length > 0 ? await this.query(refs) : [];
+      this.addKnown(linked);
+      // The links may be old, or of other repositories: look at the folder's own commit too.
+      if (!linked.some(isActive)) {
+        const own = await this.query([]);
+        this.runs = [...linked, ...own.filter((run) => !linked.some((l) => l.id === run.id))];
+      } else this.runs = linked;
       this.failures = 0;
     } catch {
       this.failures += 1;
-      if (this.failures >= MAX_FAILURES) this.runs = [];
+      if (this.failures >= MAX_FAILURES) this.runs = this.runs.filter((run) => !isActive(run));
     }
     return this.runs;
   }
 
-  private async ask(refs: CiRef[]): Promise<CiRun[]> {
-    const linked = refs.length > 0 ? await this.query(refs) : [];
-    if (linked.some(isActive)) return linked;
-    // The links may be old, or of other repositories: look at the folder's own commit too.
-    const own = await this.query([]);
-    return [...linked, ...own.filter((run) => !linked.some((l) => l.id === run.id))];
+  /** Updates what is known with a partial answer, in case the rest of it fails. */
+  private addKnown(fresh: CiRun[]): void {
+    this.runs = [...fresh, ...this.runs.filter((run) => !fresh.some((f) => f.id === run.id))];
   }
 }

@@ -4,6 +4,8 @@ import { ciRefKey, findCiRefs, TestCounter, type CiRef } from "./sessionProgress
 /** Links are followed for this long after they were last seen. */
 const REF_TTL_MS = 60 * 60_000;
 const MAX_REFS = 4;
+/** After a pause this long the strip may have stopped polling. */
+const WAKE_GAP_MS = 10_000;
 /** Enough to join a link split between two chunks. */
 export const LINK_TAIL = 200;
 
@@ -75,13 +77,16 @@ export function feedSessionOutput(sessionId: string, bytes: Uint8Array, isShell:
   feed.tail = joined.slice(-LINK_TAIL);
   if (!isShell) return;
   const before = feed.shell.read();
+  const mark = feed.shell.mark;
   feed.shell.pushShell(text);
   const tests = feed.shell.read();
-  if (JSON.stringify(tests) === JSON.stringify(before)) return;
+  if (feed.shell.mark === mark && JSON.stringify(tests) === JSON.stringify(before)) return;
+  const pause = Date.now() - feed.shellAt;
   feed.shellAt = Date.now();
   // The strip polls while there is something to show; wake it when a run starts or ends at once.
   const wasRunning = before !== null && !before.finished;
-  if (tests && !wasRunning) for (const cb of feed.listeners) cb();
+  if (tests && (!wasRunning || tests.finished || pause > WAKE_GAP_MS))
+    for (const cb of feed.listeners) cb();
 }
 
 export function shellTests(sessionId: string): { counter: TestCounter; ageMs: number } | null {

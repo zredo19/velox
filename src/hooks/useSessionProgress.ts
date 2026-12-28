@@ -97,12 +97,13 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
       sources.sort((a, b) => a.ageMs - b.ageMs);
       for (const { id, counter, ageMs } of sources) {
         const tests = counter.read();
+        // Each run gets its own time on screen, also when it repeats the last result.
+        const run = `${id}#${counter.mark}`;
         if (!tests || ageMs > SILENT_MS) continue;
         if (!tests.finished) {
-          finishedAt.delete(id);
           return tests;
         }
-        if (ageMs < RESULT_MS && recentlyFinished(id, now)) return tests;
+        if (ageMs < RESULT_MS && recentlyFinished(run, now)) return tests;
       }
       return null;
     };

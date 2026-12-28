@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { CiPoller } from "../src/lib/ciPoller.ts";
 import { ciProgress, findCiRefs, TestCounter, type CiRef, type CiRun } from "../src/lib/sessionProgress.ts";
 import { ciRefs, feedSessionOutput, onSessionFeed, shellTests } from "../src/lib/sessionProgressStore.ts";
@@ -222,4 +222,50 @@ test("CI: a failed request keeps the last state, but not forever", async () => {
   assert.equal((await poller.poll([], false, (now += 20_000))).length, 1);
   for (let i = 0; i < 5; i++) await poller.poll([], false, (now += 20_000));
   assert.deepEqual(await poller.poll([], false, now), []);
+});
+
+test("a shell keeps a vitest run whose lines look like a prompt", () => {
+  feedSessionOutput("vitest", encode(" ✓ a.test.ts (3 tests) 9ms\r\n ❯ b.test.ts (3 tests | 1 failed) 9ms\r\n"), true);
+  feedSessionOutput("vitest", encode(" ❯ src/x.ts:3:5\r\n      Tests  1 failed | 5 passed (6)\r\n"), true);
+  const tests = shellTests("vitest")?.counter.read();
+  assert.deepEqual(tests, { done: 6, failed: 1, total: 6, estimated: false, finished: true });
+});
+
+test("a shell strip wakes for a repeated result and after a long pause", () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  try {
+    let woken = 0;
+    onSessionFeed("again", () => (woken += 1));
+    const jest = encode("Tests:       5 passed, 5 total\r\n");
+    feedSessionOutput("again", jest, true);
+    const mark = shellTests("again")!.counter.mark;
+    mock.timers.tick(60_000);
+    feedSessionOutput("again", jest, true);
+    assert.equal(woken, 2);
+    assert.notEqual(shellTests("again")!.counter.mark, mark);
+    assert.equal(shellTests("again")!.ageMs, 0);
+
+    feedSessionOutput("again", encode("running 9 tests\r\ntest a ... ok\r\n"), true);
+    assert.equal(woken, 3);
+    mock.timers.tick(240_000);
+    feedSessionOutput("again", encode("test slow ... ok\r\n"), true);
+    assert.equal(woken, 4);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("CI: the linked result survives a failure of the second request", async () => {
+  let linked = ciRun(1, "in_progress");
+  const poller = new CiPoller(async (refs) => {
+    if (refs.length === 0) throw new Error("timeout");
+    return [linked];
+  });
+  let now = 1_000_000;
+  await poller.poll([pr], true, now);
+  linked = ciRun(1, "completed");
+  for (let i = 0; i < 7; i++) {
+    const runs = await poller.poll([pr], true, (now += 60_000));
+    assert.deepEqual(runs.map((r) => r.status), ["completed"]);
+  }
 });

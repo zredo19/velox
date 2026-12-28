@@ -140,7 +140,8 @@ impl Repo {
         repos
     }
 
-    /// GET `repos/<owner>/<name>/<path>`. `None` when it does not exist.
+    /// GET `repos/<owner>/<name>/<path>`. `None` when it does not exist or this
+    /// account may not see it: asking again gives the same answer.
     fn get(&self, path: &str) -> Result<Option<Value>, String> {
         let endpoint = format!("repos/{}/{path}", self.slug);
         let out = run_gh(
@@ -158,7 +159,7 @@ impl Repo {
         .map_err(|e| e.to_string())?;
         if !out.success {
             let message = out.error_text();
-            return if message.contains("HTTP 404") { Ok(None) } else { Err(message) };
+            return if is_unreadable(&message) { Ok(None) } else { Err(message) };
         }
         serde_json::from_slice(&out.stdout).map(Some).map_err(|e| e.to_string())
     }
@@ -201,6 +202,12 @@ impl Repo {
             .insert(key, (Instant::now(), typical));
         typical
     }
+}
+
+/// Whether a failed request says "not for you" rather than "not now".
+fn is_unreadable(message: &str) -> bool {
+    message.contains("HTTP 404")
+        || (message.contains("HTTP 403") && !message.to_ascii_lowercase().contains("rate limit"))
 }
 
 /// The refs of the repositories in `slugs`, each with its position there, without repeats and up
@@ -411,6 +418,15 @@ mod tests {
 
         refs.extend((100..120).map(|id| ci_ref(CiRefKind::Run, id, "zredo19/velox")));
         assert_eq!(select_refs(&refs, &["zredo19/velox"]).len(), MAX_REFS);
+    }
+
+    #[test]
+    fn a_remote_without_access_is_not_a_failed_request() {
+        assert!(is_unreadable("gh: Not Found (HTTP 404)"));
+        assert!(is_unreadable("gh: Resource protected by organization SAML enforcement. (HTTP 403)"));
+        assert!(!is_unreadable("gh: API rate limit exceeded for user ID 1. (HTTP 403)"));
+        assert!(!is_unreadable("gh: Bad Gateway (HTTP 502)"));
+        assert!(!is_unreadable("error connecting to api.github.com"));
     }
 
     #[test]
