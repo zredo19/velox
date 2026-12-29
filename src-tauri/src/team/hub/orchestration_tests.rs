@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "account_relay_tests.rs"]
+mod account_relay;
+
 const PROMPT_READY: &str = "────────────────────\r\n❯ \r\n────────────────────\r\n";
 
 struct FakeSessions {
@@ -10,6 +13,7 @@ struct FakeSessions {
     /// Pastes into the fresh session that its agent, still loading, will drop.
     dropped_pastes: Mutex<usize>,
     cfg: Mutex<OrchestrationConfig>,
+    presets: Mutex<Vec<AgentPreset>>,
     dir: PathBuf,
 }
 
@@ -60,9 +64,20 @@ impl LocalSessions for FakeSessions {
     fn orchestration(&self) -> OrchestrationConfig {
         self.cfg.lock().unwrap().clone()
     }
-    fn create_successor(&self, id: &str, title: String, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+    fn list_presets(&self) -> Vec<AgentPreset> {
+        self.presets.lock().unwrap().clone()
+    }
+    fn create_successor(
+        &self,
+        id: &str,
+        title: String,
+        preset_id: Option<&str>,
+        _: u16,
+        _: u16,
+    ) -> VeloxResult<SessionRecord> {
         let old = self.list_sessions().into_iter().find(|s| s.id == id).unwrap();
         let mut new = record("fresh-1", &title);
+        new.preset_id = preset_id.unwrap_or(&old.preset_id).to_string();
         new.spawned_by = old.spawned_by;
         new.launch_options = old.launch_options;
         self.sessions.lock().unwrap().push(new.clone());
@@ -107,6 +122,7 @@ fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
             relay_tokens: 1000,
             ..OrchestrationConfig::default()
         }),
+        presets: Mutex::new(Vec::new()),
         dir: std::env::temp_dir().join(format!("velox-relay-test-{}", Uuid::new_v4())),
     });
     let hub = TeamHub::new_with_backends(fake.clone(), None, TeamConfig::default());

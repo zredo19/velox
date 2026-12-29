@@ -264,6 +264,12 @@ impl UsageService {
             .is_some_and(|l| l.fetched_at.elapsed() < refresh_interval(cfg))
     }
 
+    /// Time since the last refresh ended. `None` before the first one.
+    pub fn age(&self) -> Option<Duration> {
+        let latest = self.latest.read().unwrap_or_else(|e| e.into_inner());
+        latest.as_ref().map(|l| l.fetched_at.elapsed())
+    }
+
     /// Last known accounts, without waiting for anything. Accounts whose numbers are stale or
     /// too old are marked `outdated`: only a full window that has not reset still says something.
     pub fn recent(&self) -> Vec<UsageAccount> {

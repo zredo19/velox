@@ -92,7 +92,7 @@ Manages agent and shell tab lifecycles, account detection, persistence, hibernat
 | `session-updated` | Event | Emitted with `{ session }` whenever a session record changes. |
 | `session-spawn-failed` | Event | Emitted with `{ sessionId, message, removed }` on spawn or AGY retry failure. |
 | `session-closed` | Event | Emitted with `{ sessionId }` when an agent closes a session headlessly. |
-| `session-relayed` | Event | Listened to in `App.tsx` with `{ oldSessionId, newSessionId }` on context relay. |
+| `session-relayed` | Event | Listened to in `App.tsx` with `{ oldSessionId, newSessionId, account }` on context or account relay. |
 | `telemetry-updated` | Event | Emitted every `6 s` (when rounded fingerprint changes) with `SystemTelemetry`. |
 | `agent-install-finished` | Event | Emitted with `{ sessionId, kind, installed }` when installer finishes or tab closes. |
 | `velox://notification-activated` | Event | Emitted with `{ sessionId }` when a Windows toast is clicked while on screen. |

@@ -554,14 +554,27 @@ export interface OrchestrationConfig {
   maxWorkersPerTask: number;
   /** Context tokens at which a session hands over to a fresh one; 0 disables it. */
   relayTokens: number;
+  /** Used % of an account at which its sessions move to another one; 0 disables it (default: 90). */
+  relayUsagePercent: number;
+  /** Preset IDs of the accounts that never receive a session from another account. */
+  relayExcludedPresets: string[];
   /** Spread workers across agents and every account of each (default: true). */
   balanceAccounts: boolean;
 }
 
-/** A fresh session took over the work of one whose context was full. */
+/** A fresh session took over the work of one whose context or account was full. */
 export interface SessionRelayedEvent {
   oldSessionId: string;
   newSessionId: string;
+  /** Name of the account it moved to, when that changed. */
+  account?: string | null;
+}
+
+/** A session is running out of usage and no account has room for it. */
+export interface AccountRelayBlockedEvent {
+  sessionId: string;
+  /** When the first account gets room again (RFC 3339), if known. */
+  resetsAt: string | null;
 }
 
 export type SpawnRequestState = "pending" | "approved" | "rejected" | "expired";

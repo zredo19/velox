@@ -752,6 +752,8 @@ fullControl = true
         assert!(!legacy.orchestration.auto_orchestrate);
         assert_eq!(legacy.orchestration.max_workers_per_task, 3);
         assert_eq!(legacy.orchestration.relay_tokens, 200_000);
+        assert_eq!(legacy.orchestration.relay_usage_percent, 90);
+        assert!(legacy.orchestration.relay_excluded_presets.is_empty());
         assert!(!reloaded.orchestration.balance_accounts);
         assert!(legacy.orchestration.balance_accounts);
         std::fs::write(&path, "[orchestration]\nmaxSpawned = 4\nautoApproveSpawn = true\n").unwrap();
@@ -818,6 +820,10 @@ pub fn default_relay_tokens() -> u64 {
     200_000
 }
 
+pub fn default_relay_usage_percent() -> u64 {
+    90
+}
+
 /// Agent orchestration settings (`[orchestration]` table in config.toml).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -843,6 +849,15 @@ pub struct OrchestrationConfig {
     #[serde(default = "default_relay_tokens")]
     pub relay_tokens: u64,
 
+    /// Used percentage of the account at which a session moves to another account. `0` disables it.
+    /// Works on its own, also with `auto_orchestrate` off.
+    #[serde(default = "default_relay_usage_percent")]
+    pub relay_usage_percent: u64,
+
+    /// Preset IDs of the accounts that never receive a session from another account.
+    #[serde(default)]
+    pub relay_excluded_presets: Vec<String>,
+
     /// Spread workers across agents and across every account of each. When off, a
     /// worker uses the caller's
     /// account, or the first one of the kind asked for.
@@ -858,6 +873,8 @@ impl Default for OrchestrationConfig {
             auto_orchestrate: false,
             max_workers_per_task: default_max_workers_per_task(),
             relay_tokens: default_relay_tokens(),
+            relay_usage_percent: default_relay_usage_percent(),
+            relay_excluded_presets: Vec::new(),
             balance_accounts: true,
         }
     }

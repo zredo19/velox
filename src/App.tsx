@@ -435,13 +435,49 @@ export function App() {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void veloxApi
-      .onSessionRelayed(({ oldSessionId, newSessionId }) => {
+      .onSessionRelayed(({ oldSessionId, newSessionId, account }) => {
         if (disposed) return;
         const current = relayStateRef.current;
         const title = current.sessions.find((s) => s.id === newSessionId)?.title ?? "";
         replaceInSplitRef.current(oldSessionId, newSessionId);
         if (current.activeSessionId === oldSessionId) void current.selectSession(newSessionId);
-        showToast(t("app.toast.relayed", { title }));
+        showToast(
+          account
+            ? t("app.toast.relayedAccount", { title, account })
+            : t("app.toast.relayed", { title }),
+        );
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Running outside Tauri
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [showToast, t]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void veloxApi
+      .onAccountRelayBlocked(({ sessionId, resetsAt }) => {
+        if (disposed) return;
+        const title = relayStateRef.current.sessions.find((s) => s.id === sessionId)?.title ?? "";
+        const at = resetsAt ? new Date(resetsAt) : null;
+        const time = at?.toLocaleString(undefined, {
+          weekday: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        showToast(
+          time
+            ? t("app.toast.accountRelayBlockedUntil", { title, time })
+            : t("app.toast.accountRelayBlocked", { title }),
+        );
       })
       .then((fn) => {
         if (disposed) fn();

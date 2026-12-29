@@ -62,6 +62,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+mod account_relay;
 mod accounts;
 mod cleanup;
 mod initial_prompt;
@@ -165,11 +166,13 @@ pub trait LocalSessions: Send + Sync {
         None
     }
 
-    /// Opens a fresh conversation with the same agent, folder, and options as `session_id`.
+    /// Opens a fresh conversation in the same folder as `session_id`, on `preset_id` or else on the
+    /// same account.
     fn create_successor(
         &self,
         _session_id: &str,
         _title: String,
+        _preset_id: Option<&str>,
         _cols: u16,
         _rows: u16,
     ) -> VeloxResult<SessionRecord> {
@@ -279,10 +282,11 @@ impl LocalSessions for SessionManager {
         &self,
         session_id: &str,
         title: String,
+        preset_id: Option<&str>,
         cols: u16,
         rows: u16,
     ) -> VeloxResult<SessionRecord> {
-        SessionManager::create_successor_headless(self, session_id, title, cols, rows)
+        SessionManager::create_successor_headless(self, session_id, title, preset_id, cols, rows)
     }
 
     fn sleep_session(&self, session_id: &str) -> VeloxResult<SessionRecord> {
@@ -579,6 +583,10 @@ pub struct TeamHub {
     hooked_sessions: Mutex<HashSet<String>>,
     /// Handoffs on their way to a fresh session: its ID, the file name, and whether it arrived.
     handoff_receipts: Mutex<HashMap<String, (String, bool)>>,
+    /// What each session was told about its account running out.
+    account_relays: Mutex<account_relay::AccountRelays>,
+    /// A usage refresh asked for by a session near its limit is running.
+    usage_refreshing: AtomicBool,
     /// Steps each agent reports as done.
     progress: TaskProgressStore,
     tick_notify: Notify,
@@ -684,6 +692,8 @@ impl TeamHub {
             agy_prompts: Mutex::new(HashMap::new()),
             hooked_sessions: Mutex::new(HashSet::new()),
             handoff_receipts: Mutex::new(HashMap::new()),
+            account_relays: Mutex::new(account_relay::AccountRelays::default()),
+            usage_refreshing: AtomicBool::new(false),
             progress: TaskProgressStore::default(),
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),

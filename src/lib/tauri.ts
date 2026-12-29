@@ -61,6 +61,7 @@ import type {
   GitRepoInfo,
   RemoveWorktreeMode,
   RemoveWorktreeResult,
+  AccountRelayBlockedEvent,
   SessionRelayedEvent,
   SpawnRequestTicket,
   WorktreeRemovalPreview,
@@ -249,6 +250,8 @@ function createDevMockApi() {
       autoOrchestrate: false,
       maxWorkersPerTask: 3,
       relayTokens: 200_000,
+      relayUsagePercent: 90,
+      relayExcludedPresets: [],
       balanceAccounts: true,
     },
   };
@@ -1139,6 +1142,7 @@ function createDevMockApi() {
       })),
     onSpawnRequestsUpdated: async (): Promise<UnlistenFn> => () => {},
     onSessionRelayed: async (): Promise<UnlistenFn> => () => {},
+    onAccountRelayBlocked: async (): Promise<UnlistenFn> => () => {},
     // == Lane K ==
     ...createConnectorsMock(),
   };
@@ -1399,6 +1403,8 @@ const tauriApi = {
     listen<SpawnRequestTicket[]>("orchestration-spawns-updated", (e) => cb(e.payload)),
   onSessionRelayed: (cb: (event: SessionRelayedEvent) => void): Promise<UnlistenFn> =>
     listen<SessionRelayedEvent>("session-relayed", (e) => cb(e.payload)),
+  onAccountRelayBlocked: (cb: (event: AccountRelayBlockedEvent) => void): Promise<UnlistenFn> =>
+    listen<AccountRelayBlockedEvent>("account-relay-blocked", (e) => cb(e.payload)),
   progressOutputs: (sessionId: string, cursors: Record<string, number>) =>
     invoke<OutputChunk[]>("progress_outputs", { sessionId, cursors }),
   progressCi: (sessionId: string, refs: CiRef[]) =>
