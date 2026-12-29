@@ -7,6 +7,7 @@ import {
   Cpu,
   FolderOpen,
   Gauge,
+  GitPullRequest,
   History,
   Info,
   Keyboard,
@@ -995,6 +996,23 @@ export function SettingsModal({
                     onChange={(orchestration) => updateImmediate({ orchestration })}
                   />
                 </div>
+                <SettingGroup>
+                  <SettingRow
+                    settingId="sessions-pr-watch"
+                    highlighted={highlightedId === "sessions-pr-watch"}
+                    icon={<GitPullRequest />}
+                    iconTone={(draft.prWatch?.enabled ?? true) ? "accent" : "muted"}
+                    title={t("settings.prWatch.title")}
+                    description={t("settings.prWatch.desc")}
+                    control={
+                      <ToggleSwitch
+                        checked={draft.prWatch?.enabled ?? true}
+                        ariaLabel={t("settings.prWatch.toggle")}
+                        onChange={(enabled) => updateImmediate({ prWatch: { enabled } })}
+                      />
+                    }
+                  />
+                </SettingGroup>
               </div>
             )}
 

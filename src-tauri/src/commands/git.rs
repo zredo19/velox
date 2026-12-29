@@ -244,6 +244,19 @@ pub fn git_pr_status(path: String) -> PrStatus {
     github::pr_status(Path::new(&path))
 }
 
+#[tauri::command]
+pub fn pr_watch_list(state: State<'_, AppState>) -> Vec<crate::pr_watch::PrWatchEntry> {
+    state.pr_watch.list()
+}
+
+#[tauri::command]
+pub async fn pr_watch_refresh(
+    state: State<'_, AppState>,
+    path: String,
+) -> Option<crate::pr_watch::PrWatchEntry> {
+    state.pr_watch.refresh_path(&path).await
+}
+
 #[tauri::command(async)]
 pub fn git_pr_failed_logs(path: String, checks: Vec<PrCheck>) -> Vec<FailedCheckLog> {
     github::failed_check_logs(Path::new(&path), &checks)

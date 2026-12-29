@@ -83,6 +83,8 @@ pub struct PrStatus {
     pub message: Option<String>,
     pub number: u64,
     pub url: String,
+    #[serde(default)]
+    pub head_sha: String,
     pub passed: usize,
     pub failed: usize,
     pub running: usize,
@@ -309,8 +311,15 @@ fn parse_check(v: &Value) -> PrCheck {
     }
 }
 
-/// Parses `gh pr view --json number,url,state,statusCheckRollup`. `None` when not open.
+/// Parses `gh pr view --json number,url,state,statusCheckRollup[,headRefOid]`. `None` when not open.
 pub fn parse_pr_view(json: &str) -> VeloxResult<Option<(u64, String, Vec<PrCheck>)>> {
+    Ok(parse_pr_view_with_sha(json)?.map(|(number, url, _sha, checks)| (number, url, checks)))
+}
+
+/// Parses `gh pr view --json number,url,state,headRefOid,statusCheckRollup`. `None` when not open.
+pub fn parse_pr_view_with_sha(
+    json: &str,
+) -> VeloxResult<Option<(u64, String, String, Vec<PrCheck>)>> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| VeloxError::Git(format!("Unexpected output from gh: {e}")))?;
     let number = v.get("number").and_then(Value::as_u64).unwrap_or(0);
@@ -322,7 +331,8 @@ pub fn parse_pr_view(json: &str) -> VeloxResult<Option<(u64, String, Vec<PrCheck
         .and_then(Value::as_array)
         .map(|a| a.iter().map(parse_check).collect())
         .unwrap_or_default();
-    Ok(Some((number, line_field(text(&v, "url")), checks)))
+    let head_sha = line_field(text(&v, "headRefOid"));
+    Ok(Some((number, line_field(text(&v, "url")), head_sha, checks)))
 }
 
 /// `https://github.com/{owner}/{repo}/pull/{n}` -> `(owner, repo)`.
@@ -503,6 +513,7 @@ fn empty_status(state: GhState, message: Option<String>) -> PrStatus {
         message,
         number: 0,
         url: String::new(),
+        head_sha: String::new(),
         passed: 0,
         failed: 0,
         running: 0,
@@ -518,16 +529,22 @@ pub fn pr_status(path: &Path) -> PrStatus {
     let Some(top) = github_root(path) else {
         return empty_status(GhState::NotGithub, None);
     };
+    crate::progress::ci::record_gh_request();
     let view = stdout_or_error(run_gh(
         &top,
-        ["pr", "view", "--json", "number,url,state,statusCheckRollup"],
+        [
+            "pr",
+            "view",
+            "--json",
+            "number,url,state,headRefOid,statusCheckRollup",
+        ],
         LONG_GIT_TIMEOUT,
     ));
     let parsed = match view {
-        Ok(json) => parse_pr_view(&json),
+        Ok(json) => parse_pr_view_with_sha(&json),
         Err((state, message)) => return empty_status(state, Some(message)),
     };
-    let (number, url, checks) = match parsed {
+    let (number, url, head_sha, checks) = match parsed {
         Ok(Some(pr)) => pr,
         Ok(None) => return empty_status(GhState::NoPr, None),
         Err(err) => return empty_status(GhState::Error, Some(err.to_string())),
@@ -546,6 +563,7 @@ pub fn pr_status(path: &Path) -> PrStatus {
     let count = |o: CheckOutcome| checks.iter().filter(|c| c.outcome == o).count();
     let mut status = empty_status(GhState::Ok, None);
     status.number = number;
+    status.head_sha = head_sha;
     status.passed = count(CheckOutcome::Passed);
     status.failed = count(CheckOutcome::Failed);
     status.running = count(CheckOutcome::Running);
@@ -577,6 +595,7 @@ fn has_repeated_failure(checks: &[PrCheck]) -> bool {
 /// Links of the runs that count. `gh pr checks` keeps the newest one per workflow, name and
 /// event; the event is not in the output of `gh pr view`, so this cannot be decided from there.
 fn checks_in_force(top: &Path, number: u64) -> Result<HashSet<String>, String> {
+    crate::progress::ci::record_gh_request();
     let json = stdout_or_error(run_gh(
         top,
         ["pr", "checks", &number.to_string(), "--json", "link"],
@@ -623,6 +642,7 @@ fn review_threads(
         "-F".to_string(),
         format!("number={number}"),
     ];
+    crate::progress::ci::record_gh_request();
     let json = stdout_or_error(run_gh(top, &args, LONG_GIT_TIMEOUT)).map_err(|(_, m)| m)?;
     parse_threads(&json).map_err(|e| e.to_string())
 }
@@ -656,6 +676,7 @@ pub fn failed_check_logs(path: &Path, checks: &[PrCheck]) -> Vec<FailedCheckLog>
 
 fn job_log(top: &Path, url: &str, job: u64) -> Result<String, String> {
     let job_arg = job.to_string();
+    crate::progress::ci::record_gh_request();
     let primary = stdout_or_error(run_gh_tail(
         top,
         ["run", "view", "--job", &job_arg, "--log-failed"],
@@ -675,6 +696,7 @@ fn job_log(top: &Path, url: &str, job: u64) -> Result<String, String> {
                 })
                 .ok_or_else(|| "No log available".to_string())?;
             let endpoint = format!("repos/{owner}/{repo}/actions/jobs/{job}/logs");
+            crate::progress::ci::record_gh_request();
             match stdout_or_error(run_gh_tail(
                 top,
                 ["api", &endpoint],

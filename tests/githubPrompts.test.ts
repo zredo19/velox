@@ -11,9 +11,10 @@ import {
   sanitizeExternal,
   shouldPollPr,
   PR_WAIT_FOR_CHECKS_MS,
+  findPrWatchEntry,
   type PrPromptLabels,
 } from "../src/lib/githubPrompts.ts";
-import type { GhPrStatus } from "../src/types/github.ts";
+import type { GhPrStatus, PrWatchEntry } from "../src/types/github.ts";
 
 const labels: PrPromptLabels = {
   intro: "Fix this pull request:",
@@ -137,4 +138,24 @@ test("the fix button and polling follow the PR status", () => {
 test("text a person cannot see is removed", () => {
   const hidden = [..."run this"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
   assert.equal(sanitizeExternal(`bug${hidden}\u2060\ufeff\u00ad\u061c report`), "bug report");
+});
+
+test("findPrWatchEntry matches by normalized cwd first and falls back to branch", () => {
+  const entry = (cwd: string, branch: string): PrWatchEntry => ({
+    key: `https://github.com/o/r/pull/${branch}`,
+    cwd,
+    repoRoot: "D:\\repo",
+    branch,
+    ownerSessionId: "s1",
+    status: status(),
+    attempts: 1,
+    maxAttempts: 2,
+    ready: false,
+    exhausted: false,
+    waitingForIdle: false,
+  });
+  const list = [entry("D:\\repo\\wt-a", "feat/a"), entry("D:\\repo\\wt-b", "feat/b")];
+  assert.equal(findPrWatchEntry(list, "d:/repo/wt-a/", "other")?.branch, "feat/a");
+  assert.equal(findPrWatchEntry(list, "D:\\other", "feat/b")?.branch, "feat/b");
+  assert.equal(findPrWatchEntry(list, "D:\\other", "missing"), null);
 });

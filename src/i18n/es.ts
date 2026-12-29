@@ -1862,6 +1862,13 @@ export const es: Record<MessageKey, string> = {
   "changes.prStatus.prompt.comments": "Comentarios de revisión sin resolver",
   "changes.prStatus.prompt.noLog": "Sin log disponible",
   "changes.prStatus.prompt.omitted": "Se omitieron {count} hilos más; míralos en el Pull Request.",
+  "changes.prStatus.attempts": "Auto {attempts}/{max}",
+  "changes.prStatus.exhausted": "El seguimiento automático se detuvo tras {max} intentos. Revisa y arregla manualmente.",
+  "changes.prStatus.ready": "Listo para mergear (checks en verde, sin hilos abiertos).",
+  "changes.prStatus.waiting": "Esperando a que la sesión esté libre.",
+  "settings.prWatch.title": "Seguir pull requests abiertos",
+  "settings.prWatch.desc": "Vigila los PR abiertos en segundo plano y envía los logs de CI fallidos (nunca comentarios de revisión) al agente dueño cuando esté libre. Máx. 2 intentos; nunca hace push ni merge.",
+  "settings.prWatch.toggle": "Seguimiento automático de PR",
 
   // == Browser pane keys go below ==
   "palette.action.browserOpen": "Abrir navegador",

@@ -46,14 +46,15 @@ Creates and safely cleans up isolated git worktree sessions, inspects working-tr
   - Failed checks are capped at `MAX_FAILED_CHECKS` `12`.
   - `GhState` values: `ok`, `ghMissing`, `notAuthenticated`, `notGithub`, `noPr`, `error`. Rows hide when state is `noPr`, `notGithub`, or `ghMissing`.
 - **Works like this (polling & when it stops):**
-  - `PrStatusRow` is mounted only while `ChangesPanel` is open and `session && snapshot?.isRepo`. Closing the panel unmounts it, clears the timeout, and increments `seqRef` so in-flight responses are discarded.
-  - On mount or when `refreshKey` (`${snapshot.branch}:${prRefresh}`) changes, `watchedSinceRef` resets to `Date.now()` and `load()` fetches immediately.
-  - After every fetch finishes (including thrown errors, tracked via `fetches` state), a `useEffect` calls `shouldPollPr(status, document.visibilityState === "visible", Date.now() - watchedSinceRef.current)`. If `true`, it schedules a single `setTimeout(load, PR_POLL_MS)` where `PR_POLL_MS` is `30000` ms (30 s).
-  - A `visibilitychange` listener re-runs scheduling immediately, so hiding the window cancels polling and showing it again resumes.
-  - **Polling stops** (`shouldPollPr` returns `false`) when any of: the panel closes/unmounts; the window is hidden; `status` is `null`; `status.state` is `noPr`, `notGithub`, `ghMissing`, or `notAuthenticated`; or `status.state === "ok"` with `running === 0` AND either at least one check exists (`passed + failed + running > 0`) or `watchedMs >= PR_WAIT_FOR_CHECKS_MS` (`300000` ms = 5 min).
-  - **Polling continues** when: `status.state === "error"`; `status.state === "ok"` with `running > 0`; or `status.state === "ok"` with zero checks (`passed + failed + running === 0`) and `watchedMs < 5 min`.
-  - Manual refresh calls `load()` directly without resetting `watchedSinceRef`.
-  - Separate from `PrStatusRow`, the progress strip uses `CiPoller` (`src/lib/ciPoller.ts`): `ACTIVE_POLL_MS` `20000`, `IDLE_POLL_MS` `60000` (only while `working`), `WAITING_POLL_MS` `300000`, `MIN_GAP_MS` `10000`, `NEW_LINK_RETRY_MS` `330000`, `KNOWN_LINK_MS` `3600000`, `MAX_FAILURES` `5`, `RESULT_MS` `20000`.
+  - Background watcher `PrWatchService` (`src-tauri/src/pr_watch/mod.rs`, pure logic in `src-tauri/src/pr_watch/logic.rs`) keeps **one entry per open PR** (not per session or panel), so tracking continues even when `ChangesPanel` is closed.
+  - All `gh` requests from `src-tauri/src/git/github.rs` and `src-tauri/src/progress/ci.rs` share one sliding hourly budget (`record_gh_request` / `gh_requests_last_hour`).
+  - Poll intervals (`poll_interval`): `30` s while checks run or during the first `5` min with no checks (`ACTIVE_POLL_SECS`), `180` s once checks settle (`SETTLED_POLL_SECS`, keeps noticing new review threads and commits), scaled `2x` at `>= 500` requests/hour and `4x` at `>= 1000`, with exponential error backoff up to `900` s (`MAX_ERROR_BACKOFF_SECS`). Stops tracking when `state` is `noPr` (merged/closed), `notGithub`, or `ghMissing` (`should_stop_watching`).
+  - When `prWatch.enabled` is `true` and checks fail, `decide_action` delivers sanitized, `>`-quoted failed check logs (never review comments) to the owning non-shell session only when `Idle` (waits if busy; wakes via `wake_session_headless` if sleeping/exited). Deduplicates by `(head_sha, check)`, caps automatic attempts at `2` (`MAX_AUTO_ATTEMPTS`), and persists counters in `pr-watch.json` across restarts. The automatic prompt explicitly instructs the agent to fix and commit, and NOT to push or merge.
+  - Notifies once per commit when all checks are green and no review thread is open (`is_pr_ready`), or when `2` automatic attempts are exhausted with failures remaining.
+  - `PrStatusRow` reads watcher state via `pr_watch_list` and subscribes to `pr-watch-updated` instead of polling on its own; its refresh button calls `pr_watch_refresh`. It keeps the manual **Fix** button (`handleFix`) for review comments.
+- **Settings:** `prWatch.enabled` (default `true`, `[prWatch]` table in `config.toml`; serde default so older configs still load).
+- **Code:** `src-tauri/src/pr_watch/mod.rs`, `src-tauri/src/pr_watch/logic.rs`, `src/components/changes/PrStatusRow.tsx`, `src/lib/githubPrompts.ts`, `src/lib/ciPoller.ts`, `src-tauri/src/git/github.rs`, `src-tauri/src/progress/ci.rs`, `src-tauri/src/commands/git.rs`.
+- **Tests:** `tests/githubPrompts.test.ts`; unit tests in `src-tauri/src/pr_watch/logic.rs` and `src-tauri/src/git/github/tests.rs`.
 - **Works like this (what the Fix button sends):**
   - Shown only when `prNeedsFix(status)` (`status.state === "ok" && (status.failed > 0 || status.unresolved > 0)`) and the session's active agent is not `"shell"`.
   - Clicking **Fix** (`handleFix`) re-fetches `git_pr_status` via `load()` and aborts if `!fresh || !prNeedsFix(fresh)`.
@@ -63,8 +64,6 @@ Creates and safely cleans up isolated git worktree sessions, inspects working-tr
     2. `checks:` section (if any logs): `- <name> (<url>)` followed by `>`-quoted log tail or `noLog` + note.
     3. `comments:` section (if any threads): `- <path[:line]> (<url>)` followed by `>`-quoted `<author>: <body>` lines up to `MAX_PROMPT_COMMENT_CHARS` `16000`, plus an omitted count line if `unresolved > included`.
   - Delivers via `send_external_prompt_to_session(session.id, prompt)` which refuses `shell` sessions, runs `github::sanitize_external`, and calls `send_review_to_session` (bracketed paste + `CHUNK_DELAY_MS`).
-- **Code:** `src/components/changes/PrStatusRow.tsx`, `src/lib/githubPrompts.ts`, `src/lib/ciPoller.ts`, `src-tauri/src/git/github.rs`, `src-tauri/src/commands/git.rs`.
-- **Tests:** `tests/githubPrompts.test.ts`; unit tests in `src-tauri/src/git/github/tests.rs`.
 
 ### GitHub Issues Picker and First Prompt Queue
 - **What it does:** Inside `WorktreeLauncherSection`, `IssuePicker` lists open GitHub issues (`limit 100`, optional "assigned to me" filter), filters locally by space-separated words matching `#number`, title, or labels, prefills branch `issue-<number>-<slug>` and session title (<= 60 chars), and queues the issue prompt for the newly created agent session.
@@ -93,6 +92,9 @@ Creates and safely cleans up isolated git worktree sessions, inspects working-tr
 | `git_pr_info` | Tauri command checking `gh` CLI availability and `github.com` remote. |
 | `git_create_pr` | Tauri command running `git push -u` and `gh pr create` after user confirmation. |
 | `git_pr_status` | Tauri command fetching open PR checks (deduplicating superseded runs) and unresolved GraphQL review threads. |
+| `pr_watch_list` | Tauri command returning the cached background PR watcher entries. |
+| `pr_watch_refresh` | Tauri command forcing one background watcher refresh for a repo/branch path. |
+| `pr-watch-updated` | Tauri event emitted when any watched PR's visible state changes. |
 | `git_pr_failed_logs` | Tauri command fetching and capping failed GitHub Actions job logs (6 KiB/check, 20 KiB total). |
 | `gh_issue_list` | Tauri command listing up to 100 open GitHub issues (optionally `--assignee @me`). |
 | `gh_issue_detail` | Tauri command fetching and sanitizing one issue's title, URL, and body (max 8 KiB). |
@@ -102,9 +104,11 @@ Creates and safely cleans up isolated git worktree sessions, inspects working-tr
 | `respond_spawn_request` | Tauri command accepting or rejecting one spawn approval ticket. |
 | `respond_spawn_requests_batch` | Tauri command accepting or rejecting multiple spawn approval tickets sequentially. |
 | `git.worktreeRoot` | Config key (`[git]` table, serde camelCase `worktreeRoot`) overriding `%USERPROFILE%\.velox\worktrees`. |
+| `prWatch.enabled` | Config key (`[prWatch]` table, default `true`) toggling automatic PR follow-up for failed checks. |
 
 ## Limits and gotchas
-- `PrStatusRow` only polls the open PR when `ChangesPanel` is open and the window is visible. It stops permanently for that mount once checks finish (`running === 0` with at least one check) or after 5 min with no checks. It never polls for new unresolved review threads once checks have settled; the user must click refresh.
+- `PrStatusRow` reads the backend `pr_watch` service instead of polling on its own. Automatic follow-up only sends failed CI check logs (never review comments) when `prWatch.enabled` is `true`, and stops after `2` attempts per PR (`pr-watch.json`).
+- `PrStatusRow` keeps the manual **Fix** button (`handleFix`) to send review comments only when the user clicks.
 - `PrStatusRow` uses `send_external_prompt_to_session`, which drops `control` and `invisible` bytes via `sanitize_external` before bracketed-paste delivery.
 - `git_pr_status` only inspects the first `100` review threads and first `20` comments per thread; `moreThreads` indicates unread pages.
 - `git_pr_failed_logs` only works for GitHub Actions job URLs (`.../actions/runs/{run}/job/{job}`). External CI checks return `"No log available: not a GitHub Actions job"`.

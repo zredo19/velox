@@ -2,7 +2,13 @@
  * Pure helpers for the GitHub features: prompts built from text other people wrote (quoted and
  * stripped of control bytes), issue branch names and filtering, and PR polling rules.
  */
-import type { GhFailedCheckLog, GhIssueDetail, GhIssueSummary, GhPrStatus } from "../types/github.ts";
+import type {
+  GhFailedCheckLog,
+  GhIssueDetail,
+  GhIssueSummary,
+  GhPrStatus,
+  PrWatchEntry,
+} from "../types/github.ts";
 import { slugifyBranchSegment } from "./gitReview.ts";
 import { INVISIBLE } from "./untrustedText.ts";
 
@@ -133,4 +139,25 @@ export function shouldPollPr(
   if (status.state !== "ok") return false;
   const noChecks = status.passed + status.failed + status.running === 0;
   return status.running > 0 || (noChecks && watchedMs < PR_WAIT_FOR_CHECKS_MS);
+}
+
+/** Matches a backend PR watcher entry to the session shown in `PrStatusRow`. */
+export function findPrWatchEntry(
+  entries: readonly PrWatchEntry[],
+  cwd: string,
+  branch?: string | null,
+): PrWatchEntry | null {
+  const normPath = (p: string) =>
+    p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const targetCwd = normPath(cwd);
+  if (targetCwd) {
+    const byCwd = entries.find((e) => normPath(e.cwd) === targetCwd);
+    if (byCwd) return byCwd;
+  }
+  const targetBranch = branch?.trim();
+  if (targetBranch) {
+    const byBranch = entries.find((e) => e.branch === targetBranch);
+    if (byBranch) return byBranch;
+  }
+  return null;
 }

@@ -116,6 +116,13 @@ export const SETTINGS_INDEX: readonly SettingIndexEntry[] = [
     descKey: "settings.orchestration.autoApproveHint",
     keywords: "orchestration spawn workers worktree auto approve max orquestacion trabajadores automatica subagentes relevo contexto tokens relay accounts balance cuentas repartir",
   },
+  {
+    id: "sessions-pr-watch",
+    section: "sessions",
+    titleKey: "settings.prWatch.title",
+    descKey: "settings.prWatch.desc",
+    keywords: "pr pull request github ci checks follow watch watcher auto seguimiento revision",
+  },
 
   // MCP
   {

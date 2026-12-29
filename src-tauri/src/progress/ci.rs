@@ -87,6 +87,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Record a `gh` request in the shared hourly budget window.
+pub(crate) fn record_gh_request() {
+    let mut sent = lock(&SENT);
+    while sent.front().is_some_and(|at| at.elapsed() > HOUR) {
+        sent.pop_front();
+    }
+    sent.push_back(Instant::now());
+}
+
+/// Requests sent in the last hour across CI polling and PR watching.
+pub(crate) fn gh_requests_last_hour() -> usize {
+    sent_last_hour()
+}
+
 /// Requests sent in the last hour.
 fn sent_last_hour() -> usize {
     let mut sent = lock(&SENT);

@@ -1864,6 +1864,13 @@ export const en = {
   "changes.prStatus.prompt.comments": "Unresolved review comments",
   "changes.prStatus.prompt.noLog": "No log available",
   "changes.prStatus.prompt.omitted": "{count} more threads omitted; see the pull request.",
+  "changes.prStatus.attempts": "Auto {attempts}/{max}",
+  "changes.prStatus.exhausted": "Auto-fix stopped after {max} attempts. Review and fix manually.",
+  "changes.prStatus.ready": "Ready to merge (checks green, no open threads).",
+  "changes.prStatus.waiting": "Waiting for session to be idle.",
+  "settings.prWatch.title": "Follow open pull requests",
+  "settings.prWatch.desc": "Watch open PRs in the background and send failed CI logs (never review comments) to the owning agent when idle. Max 2 attempts; never pushes or merges.",
+  "settings.prWatch.toggle": "Automatic PR follow-up",
 
   // == Browser pane keys go below ==
   "palette.action.browserOpen": "Open browser",

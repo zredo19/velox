@@ -178,6 +178,8 @@ export interface VeloxConfig {
   // == Lane I ==
   git?: GitConfig;
   orchestration?: OrchestrationConfig;
+  /** Background pull request watcher (`[prWatch]` table in config.toml). */
+  prWatch?: PrWatchConfig;
 }
 
 // == Lane L: mobile server. Mirrors MobileConfig in config.rs and mobile/service.rs. ==
@@ -534,6 +536,11 @@ export interface SessionGraphSnapshot {
 export interface GitConfig {
   /** Root folder for Velox-created worktrees. Empty = `%USERPROFILE%\.velox\worktrees`. */
   worktreeRoot: string;
+}
+
+export interface PrWatchConfig {
+  /** Automatically send failed CI logs to the owning agent session (default: true). */
+  enabled: boolean;
 }
 
 export interface OrchestrationConfig {

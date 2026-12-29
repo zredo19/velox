@@ -20,6 +20,8 @@ pub mod skills;
 pub mod browser;
 // == Progress strip ==
 pub mod progress;
+// == PR follow-up watcher ==
+pub mod pr_watch;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -42,6 +44,7 @@ pub struct AppState {
     // == Lane L ==
     pub mobile: Arc<crate::mobile::service::MobileService>,
     pub spotify: Arc<crate::spotify::SpotifyService>,
+    pub pr_watch: Arc<crate::pr_watch::PrWatchService>,
 }
 
 impl AppState {
@@ -64,6 +67,7 @@ impl AppState {
             mobile_config,
             crate::mobile::devices::DeviceStore::open_default(),
         );
+        let pr_watch = crate::pr_watch::PrWatchService::new(Arc::clone(&sessions));
         Self {
             sessions,
             mcp,
@@ -72,6 +76,7 @@ impl AppState {
             usage,
             mobile,
             spotify: crate::spotify::SpotifyService::new(),
+            pr_watch,
         }
     }
 }
@@ -197,6 +202,8 @@ pub fn run() {
             commands::git::git_pr_info,
             commands::git::git_create_pr,
             commands::git::git_pr_status,
+            commands::git::pr_watch_list,
+            commands::git::pr_watch_refresh,
             commands::git::git_pr_failed_logs,
             commands::git::gh_issue_list,
             commands::git::gh_issue_detail,
@@ -303,6 +310,7 @@ pub fn run() {
                 sessions_to_restore.wake_restored_sessions();
             });
             setup_state.team.start(handle.clone());
+            setup_state.pr_watch.start(handle.clone());
             // == Lane L ==
             {
                 let emit_handle = handle.clone();
@@ -431,6 +439,7 @@ pub fn run() {
         let exiting = matches!(event, RunEvent::Exit);
         if exiting || matches!(event, RunEvent::ExitRequested { .. }) {
             state_for_exit.sessions.shutdown();
+            state_for_exit.pr_watch.shutdown();
             tauri::async_runtime::block_on(async {
                 state_for_exit.team.shutdown().await;
                 state_for_exit.mobile.shutdown().await; // Lane L

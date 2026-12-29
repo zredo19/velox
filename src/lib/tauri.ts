@@ -4,6 +4,7 @@ import type {
   GhIssueList,
   GhPrCheck,
   GhPrStatus,
+  PrWatchEntry,
 } from "../types/github";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -1029,6 +1030,7 @@ function createDevMockApi() {
       message: null,
       number: 42,
       url: "https://github.com/velox/demo/pull/42",
+      headSha: "deadbeef",
       passed: 3,
       failed: 1,
       running: 0,
@@ -1040,6 +1042,11 @@ function createDevMockApi() {
       moreThreads: false,
       threadsError: null,
     }),
+    prWatchList: async (): Promise<PrWatchEntry[]> => [],
+    prWatchRefresh: async (): Promise<PrWatchEntry | null> => null,
+    subscribePrWatchUpdated: async (
+      _cb: (entries: PrWatchEntry[]) => void,
+    ): Promise<UnlistenFn> => () => {},
     gitPrFailedLogs: async (): Promise<GhFailedCheckLog[]> => [
       { name: "CI / test", url: "https://github.com/velox/demo/actions/runs/1/job/2", log: "1 test failed", note: null },
     ],
@@ -1351,6 +1358,11 @@ const tauriApi = {
   gitPrInfo: (path: string) =>
     invoke<GitPrInfo>("git_pr_info", { path }),
   gitPrStatus: (path: string) => invoke<GhPrStatus>("git_pr_status", { path }),
+  prWatchList: () => invoke<PrWatchEntry[]>("pr_watch_list"),
+  prWatchRefresh: (path: string) =>
+    invoke<PrWatchEntry | null>("pr_watch_refresh", { path }),
+  subscribePrWatchUpdated: (cb: (entries: PrWatchEntry[]) => void) =>
+    listen<PrWatchEntry[]>("pr-watch-updated", (e) => cb(e.payload)),
   gitPrFailedLogs: (path: string, checks: GhPrCheck[]) =>
     invoke<GhFailedCheckLog[]>("git_pr_failed_logs", { path, checks }),
   ghIssueList: (path: string, assignedToMe: boolean) =>

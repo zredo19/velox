@@ -92,6 +92,10 @@ pub struct VeloxConfig {
     /// Agent orchestration settings (`[orchestration]` table in config.toml).
     #[serde(default)]
     pub orchestration: OrchestrationConfig,
+
+    /// Background pull request watcher settings (`[prWatch]` table in config.toml).
+    #[serde(default)]
+    pub pr_watch: PrWatchConfig,
 }
 
 /// One pinned project folder ("Workspace") in the sidebar.
@@ -331,6 +335,7 @@ impl Default for VeloxConfig {
             // == Lane I ==
             git: GitConfig::default(),
             orchestration: OrchestrationConfig::default(),
+            pr_watch: PrWatchConfig::default(),
         }
     }
 }
@@ -753,6 +758,25 @@ fullControl = true
         let older = VeloxConfig::load_or_default_from(&path);
         assert_eq!(older.orchestration.max_spawned, 4);
         assert!(older.orchestration.balance_accounts);
+        assert!(older.pr_watch.enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pr_watch_config_defaults_on_and_round_trips_off() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-prwatch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert!(legacy.pr_watch.enabled);
+
+        let mut cfg = VeloxConfig::default();
+        cfg.pr_watch.enabled = false;
+        cfg.save_to(&path).unwrap();
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert!(!reloaded.pr_watch.enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -765,6 +789,21 @@ pub struct GitConfig {
     /// Root folder for Velox-created git worktrees. Empty = `%USERPROFILE%\.velox\worktrees`.
     #[serde(default)]
     pub worktree_root: String,
+}
+
+/// Background pull request watcher settings (`[prWatch]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrWatchConfig {
+    /// Automatically send failed CI logs to the owning agent session (default: true).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for PrWatchConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 pub fn default_max_spawned() -> usize {
