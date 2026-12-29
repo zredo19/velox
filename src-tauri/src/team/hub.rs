@@ -579,6 +579,8 @@ pub struct TeamHub {
     relays: Mutex<HashMap<String, RelayPhase>>,
     /// Last prompt each AGY session was given the orchestration policy for.
     agy_prompts: Mutex<HashMap<String, String>>,
+    /// Conversations that already hold the whole orchestration policy, keyed by Velox session.
+    policy_given: Mutex<HashMap<String, orchestration::PolicyGiven>>,
     /// Sessions whose agent hooks reach Velox, so a prompt they receive can be confirmed.
     hooked_sessions: Mutex<HashSet<String>>,
     /// Handoffs on their way to a fresh session: its ID, the file name, and whether it arrived.
@@ -690,6 +692,7 @@ impl TeamHub {
             usage: OnceLock::new(),
             relays: Mutex::new(HashMap::new()),
             agy_prompts: Mutex::new(HashMap::new()),
+            policy_given: Mutex::new(HashMap::new()),
             hooked_sessions: Mutex::new(HashSet::new()),
             handoff_receipts: Mutex::new(HashMap::new()),
             account_relays: Mutex::new(account_relay::AccountRelays::default()),

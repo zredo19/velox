@@ -211,6 +211,46 @@ async fn policy_reaches_leaders_only_for_real_requests_and_only_while_on() {
 }
 
 #[tokio::test]
+async fn claude_gets_the_whole_policy_once_per_conversation_and_again_after_a_compaction() {
+    let (fake, hub) = setup();
+    std::fs::create_dir_all(&fake.dir).unwrap();
+    let path = fake.dir.join("policy.jsonl");
+    let ask = |conversation: &str| {
+        let event = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "sigue",
+            "session_id": conversation,
+            "transcript_path": path,
+        });
+        let reply = hub.handle_hook_event("boss", "claude", &event).expect("a note");
+        reply["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+    };
+    let is_whole = |text: &str| text.contains("You are the leader of every worker you spawn");
+
+    // Claude creates the transcript after its first prompt.
+    assert!(is_whole(&ask("c1")));
+    std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+    let short = ask("c1");
+    assert!(!is_whole(&short));
+    assert!(short.contains("At most 3 live workers (1 now)"));
+    assert!(short.contains("Never push"));
+
+    let mut log = std::fs::read_to_string(&path).unwrap();
+    log.push_str("{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n");
+    std::fs::write(&path, &log).unwrap();
+    assert!(is_whole(&ask("c1")));
+    log.push_str(&"{\"type\":\"assistant\"}\n".repeat(4));
+    std::fs::write(&path, &log).unwrap();
+    assert!(!is_whole(&ask("c1")));
+
+    assert!(is_whole(&ask("c2")), "another conversation after /clear");
+    assert!(!is_whole(&ask("c2")));
+    std::fs::remove_file(&path).unwrap();
+    assert!(is_whole(&ask("c2")), "unreadable transcript");
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
 async fn agy_gets_the_policy_once_per_prompt() {
     let (_, hub) = setup();
     let event = |p: &str| json!({ "hookEventName": "PreInvocation", "lastUserInput": p });
@@ -710,8 +750,10 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     ] {
         assert!(text.contains(part), "missing {part:?}");
     }
-    // Paid on every prompt: keep it short.
+    // AGY pays it on every prompt: keep it short.
     assert!(text.len() < 3_600, "{} bytes", text.len());
+    let short = policy_reminder(cfg.max_workers_per_task, 1, agents);
+    assert!(short.contains(agents) && short.len() < 600, "{} bytes", short.len());
 
     cfg.balance_accounts = false;
     let off = policy_text(&cfg, 0, agents, &["claude", "agy"], Some("claude-personal"));

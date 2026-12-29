@@ -5,7 +5,7 @@ use super::account_relay::AccountMove;
 use super::*;
 use crate::domain::config::OrchestrationConfig;
 use serde_json::json;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 
 /// Emitted once a fresh session has taken over: `{ oldSessionId, newSessionId }`.
 pub const EVT_SESSION_RELAYED: &str = "session-relayed";
@@ -166,6 +166,44 @@ fn transcript_context_tokens(path: &Path) -> Option<u64> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     context_tokens(&String::from_utf8_lossy(&bytes))
+}
+
+/// Where a Claude session was given the whole policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PolicyGiven {
+    /// Claude's own ID for the conversation: `/clear` starts another one.
+    conversation: String,
+    /// The policy text depends on it.
+    balance_accounts: bool,
+    /// How much of the transcript was already searched for a compaction.
+    searched: u64,
+}
+
+/// Looks for a compaction after byte `from` of a transcript. Returns whether there is one and the
+/// length of the file, or `None` when it cannot be read or is shorter than before.
+fn compacted_since(path: &Path, from: u64) -> Option<(bool, u64)> {
+    const MARK: &[u8] = b"\"subtype\":\"compact_boundary\"";
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < from {
+        return None;
+    }
+    // A little earlier, in case the mark was half written the last time.
+    let start = from.saturating_sub(MARK.len() as u64);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    for line in std::io::BufReader::new(file.take(len - start)).split(b'\n') {
+        if line.ok()?.windows(MARK.len()).any(|w| w == MARK) {
+            return Some((true, len));
+        }
+    }
+    Some((false, len))
+}
+
+/// What replaces [`policy_text`] while the conversation still holds it.
+fn policy_reminder(max: usize, live_workers: usize, agents: &str) -> String {
+    format!(
+        "[Velox auto-orchestration] Still on: the rules Velox gave you earlier in this conversation apply to this request too. Split it only if it has independent parts that each need several minutes; what the user says always wins. At most {max} live workers ({live_workers} now). Agents available: {agents}. Never push, open, or merge a PR without the user's yes. Do not mention this note."
+    )
 }
 
 /// `agents` is a summary of what is installed; `shared` the kinds workers are spread over;
@@ -379,7 +417,39 @@ impl TeamHub {
         })
     }
 
-    fn orchestration_policy(&self, session_id: &str, sessions: &[SessionRecord]) -> String {
+    /// `true` when this prompt needs the whole policy: the first one of a conversation, or the
+    /// first one after it was compacted. AGY always does: how it shortens a conversation is unknown.
+    fn needs_whole_policy(&self, session_id: &str, agent: &str, payload: &Value) -> bool {
+        let conversation = str_field(payload, &["session_id"]);
+        if agent != "claude" || conversation.is_empty() {
+            return true;
+        }
+        let path = Path::new(str_field(payload, &["transcript_path"]));
+        let balance_accounts = self.sessions.orchestration().balance_accounts;
+        let mut given = self.policy_given.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = given
+            .get_mut(session_id)
+            .filter(|g| g.conversation == conversation && g.balance_accounts == balance_accounts)
+        {
+            if let Some((compacted, searched)) = compacted_since(path, last.searched) {
+                last.searched = searched;
+                return compacted;
+            }
+        }
+        let searched = std::fs::metadata(path).map_or(0, |m| m.len());
+        given.insert(
+            session_id.to_string(),
+            PolicyGiven { conversation: conversation.to_string(), balance_accounts, searched },
+        );
+        true
+    }
+
+    fn orchestration_policy(
+        &self,
+        session_id: &str,
+        sessions: &[SessionRecord],
+        whole: bool,
+    ) -> String {
         let live = self
             .workers_of(session_id, sessions)
             .iter()
@@ -388,6 +458,10 @@ impl TeamHub {
         let presets = self.sessions.list_presets();
         let usage = self.recent_usage();
         let agents = accounts::agents_summary(&presets, &usage);
+        if !whole {
+            let max = self.sessions.orchestration().max_workers_per_task;
+            return policy_reminder(max, live, &agents);
+        }
         let shared = sessions
             .iter()
             .find(|s| s.id == session_id)
@@ -470,8 +544,10 @@ impl TeamHub {
             if !cfg.auto_orchestrate || self.is_spawned_worker(session) {
                 return None;
             }
-            return is_user_request(prompt)
-                .then(|| prompt_reply(agent, self.orchestration_policy(session_id, &sessions)));
+            return is_user_request(prompt).then(|| {
+                let whole = self.needs_whole_policy(session_id, agent, payload);
+                prompt_reply(agent, self.orchestration_policy(session_id, &sessions, whole))
+            });
         }
 
         if self.note_stop_during_relay(session_id) {
@@ -1091,7 +1167,7 @@ impl TeamHub {
             let sessions = self.sessions.list_sessions();
             text.push_str("\n\n");
             // Still under the old ID here: its workers are the ones the fresh session gets.
-            text.push_str(&self.orchestration_policy(&old.id, &sessions));
+            text.push_str(&self.orchestration_policy(&old.id, &sessions, true));
         }
         text
     }
