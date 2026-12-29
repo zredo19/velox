@@ -30,10 +30,10 @@ describe("light chrome parity", () => {
       Number(ruleBody(selector).match(/var\(--velox-surface\)\s+(\d+)%, transparent/)?.[1] ?? 100);
     const dark = veil("\n[data-velox-scene] .velox-sidebar");
     const light = veil('[data-color-mode="light"] [data-velox-scene] .velox-sidebar');
-    assert.ok(dark >= 30 && dark <= 55, `dark veil: clear like glass, but still a panel: ${dark}`);
-    assert.ok(light >= 30 && light <= 55, `light veil: clear like glass, but still a panel: ${light}`);
-    assert.match(panel, /background-image:/, "the sheen");
-    assert.match(ruleBody("\n.velox-sidebar::before"), /pointer-events: none/, "the rim never takes a click");
+    assert.ok(dark >= 15 && dark <= 40, `dark veil: clear like glass, but still a panel: ${dark}`);
+    assert.ok(light >= 15 && light <= 40, `light veil: clear like glass, but still a panel: ${light}`);
+    assert.match(ruleBody("\n.velox-sidebar,\n.velox-glass"), /background-image:/, "the sheen");
+    assert.match(ruleBody("\n.velox-sidebar::before,\n.velox-glass::before"), /pointer-events: none/, "the rim never takes a click");
   });
 
   it("keeps the dark empty-state veil unchanged", () => {

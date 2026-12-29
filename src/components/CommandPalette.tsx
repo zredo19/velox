@@ -35,6 +35,7 @@ import { openConnectorsPanel } from "../lib/connectors";
 import type { AgentPreset, SessionRecord } from "../types/ipc";
 import { THEME_OPTIONS } from "../themes/registry";
 import type { ColorMode, ThemePreference } from "../themes/types";
+import { useScrim } from "../lib/scrim";
 import { useBackdropClose } from "../lib/useBackdropClose";
 import {
   getLocale,
@@ -208,6 +209,7 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const backdropClose = useBackdropClose(onClose);
+  useScrim(open);
 
   const items = useMemo<PaletteItem[]>(() => {
     const out: PaletteItem[] = [];
@@ -771,13 +773,13 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--velox-z-modal)] flex items-start justify-center pt-[11vh] bg-[var(--velox-backdrop)] backdrop-blur-[5px] p-4 animate-velox-fade-in"
+      className="fixed inset-0 z-[var(--velox-z-modal)] flex items-start justify-center pt-[11vh] bg-[var(--velox-scrim)] backdrop-blur-[18px] backdrop-saturate-[1.35] p-4 animate-velox-fade-in"
       {...backdropClose}
       role="dialog"
       aria-modal="true"
       aria-label={t("empty.palette")}
     >
-      <div className="w-full max-w-[560px] rounded-[var(--velox-radius-lg)] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
+      <div className="velox-glass relative w-full max-w-[560px] rounded-[20px] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] overflow-hidden animate-velox-pop-in">
         {/* Search input */}
         <div className="flex items-center gap-2.5 px-4 h-12 border-b border-[var(--velox-border)]">
           <Search className="w-4 h-4 text-[var(--velox-ink-muted)] shrink-0" />

@@ -28,6 +28,12 @@
   --velox-pill-shadow: none;
   --velox-backdrop: rgba(0, 0, 0, 0.60);
   --velox-backdrop-soft: rgba(0, 0, 0, 0.45);
+  --velox-scrim: rgba(0, 0, 0, 0.16);
+  /* Glass: the light that falls on it from the top left, and the accent that pools at the bottom. */
+  --glass-light: color-mix(in srgb, var(--velox-ink) 68%, var(--velox-accent));
+  --glass-sheen: 17%;
+  --glass-rim: 62%;
+  --glass-tint: 20%;
   --velox-shadow-modal: 0 28px 70px -20px rgba(0, 0, 0, 0.85);
   --velox-shadow-popover: 0 18px 40px -12px rgba(0, 0, 0, 0.80);
   --velox-shadow-toast: 0 14px 34px -10px rgba(0, 0, 0, 0.85);
@@ -333,6 +339,11 @@
   --velox-pill-shadow: 0 1px 2px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --velox-backdrop: color-mix(in srgb, var(--velox-surface) 74%, rgba(15, 23, 42, 0.28));
   --velox-backdrop-soft: color-mix(in srgb, var(--velox-surface) 58%, rgba(15, 23, 42, 0.22));
+  --velox-scrim: color-mix(in srgb, var(--velox-surface) 22%, transparent);
+  --glass-light: #FFFFFF;
+  --glass-sheen: 70%;
+  --glass-rim: 100%;
+  --glass-tint: 11%;
   --velox-shadow-modal:
     0 28px 72px -18px color-mix(in srgb, var(--velox-accent) 20%, rgba(15, 23, 42, 0.24)),
     0 8px 24px -8px rgba(15, 23, 42, 0.14),
@@ -864,35 +875,36 @@ main[data-velox-scene-main] {
   transform: translate3d(-40px, 0, 0) scale(0.98);
 }
 
-/* The sidebar is a pane of glass floating over the sky, with air on every side: a thin veil of
- * the theme's surface, a sheen from the top left and a rim that catches the light. Nothing here
- * blurs what is behind: over an animated sky that would redraw the panel on every frame. */
-.velox-sidebar {
-  --glass-light: var(--velox-ink);
-  --glass-sheen: 9%;
-  --glass-rim: 34%;
-  --glass-tint: 12%;
-  position: relative;
-  z-index: 20;
-  height: calc(100% - 8px);
-  margin-left: 8px;
-  border-radius: 20px;
-  background-color: var(--velox-surface);
+/* ---- Glass ----------------------------------------------------------------------------
+ * One recipe for the sidebar and every dialog: a thin veil of the theme's surface, a sheen from
+ * the top left with one crisp glint across it, the accent pooling at the bottom and a rim that
+ * catches the light. The panes never blur what is behind them: over an animated sky that would
+ * redraw them on every frame. Dialogs sit on a blurred scrim, which holds the sky still. */
+.velox-sidebar,
+.velox-glass {
   background-image:
     linear-gradient(
-      158deg,
-      color-mix(in srgb, var(--glass-light) var(--glass-sheen), transparent) 0%,
-      transparent 34%
+      112deg,
+      transparent 18%,
+      color-mix(in srgb, var(--glass-light) calc(var(--glass-sheen) * 0.3), transparent) 18.2%,
+      color-mix(in srgb, var(--glass-light) calc(var(--glass-sheen) * 0.1), transparent) 37%,
+      transparent 37.2%
     ),
-    linear-gradient(
-      338deg,
+    radial-gradient(
+      120% 46% at 0% 0%,
+      color-mix(in srgb, var(--glass-light) var(--glass-sheen), transparent) 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      130% 42% at 100% 100%,
       color-mix(in srgb, var(--velox-accent) var(--glass-tint), transparent) 0%,
-      transparent 38%
+      transparent 100%
     );
 }
 
-/* The rim: bright at the top left, almost gone in the middle, the accent's color at the bottom. */
-.velox-sidebar::before {
+/* The rim: bright at the top left, faint in the middle, the accent's color at the bottom right. */
+.velox-sidebar::before,
+.velox-glass::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -901,30 +913,62 @@ main[data-velox-scene-main] {
   border-radius: inherit;
   pointer-events: none;
   background-image: linear-gradient(
-    158deg,
+    150deg,
     color-mix(in srgb, var(--glass-light) var(--glass-rim), transparent) 0%,
-    color-mix(in srgb, var(--velox-ink) 9%, transparent) 32%,
-    color-mix(in srgb, var(--velox-ink) 7%, transparent) 68%,
-    color-mix(in srgb, var(--velox-accent) 40%, transparent) 100%
+    color-mix(in srgb, var(--velox-ink) 14%, transparent) 30%,
+    color-mix(in srgb, var(--velox-ink) 10%, transparent) 64%,
+    color-mix(in srgb, var(--velox-accent) 72%, transparent) 100%
   );
   mask:
     linear-gradient(#000 0 0) content-box exclude,
     linear-gradient(#000 0 0);
 }
 
-[data-velox-scene] .velox-sidebar {
-  background-color: color-mix(in srgb, var(--velox-surface) 40%, transparent);
+.velox-sidebar {
+  position: relative;
+  z-index: 20;
+  height: calc(100% - 8px);
+  margin-left: 8px;
+  border-radius: 20px;
+  background-color: var(--velox-surface);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--glass-light) 16%, transparent),
+    inset 0 0 36px color-mix(in srgb, var(--velox-accent) 9%, transparent);
 }
 
-[data-color-mode="light"] .velox-sidebar {
-  --glass-light: #fff;
-  --glass-sheen: 48%;
-  --glass-rim: 95%;
-  --glass-tint: 7%;
+[data-velox-scene] .velox-sidebar {
+  background-color: color-mix(in srgb, var(--velox-surface) 24%, transparent);
 }
 
 [data-color-mode="light"] [data-velox-scene] .velox-sidebar {
-  background-color: color-mix(in srgb, var(--velox-surface) 38%, transparent);
+  background-color: color-mix(in srgb, var(--velox-surface) 26%, transparent);
+}
+
+.velox-glass {
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 58%, transparent);
+  border-color: transparent;
+}
+
+[data-color-mode="light"] .velox-glass {
+  background-color: color-mix(in srgb, var(--velox-modal-bg) 64%, transparent);
+}
+
+/* A drawer is lit along the edge that faces the app; the others touch the window. */
+.velox-glass-drawer::before {
+  padding: 0 0 0 1px;
+}
+
+/* Content fades out where there is more to scroll. */
+.velox-scroll-fade:is([data-more-above], [data-more-below]) {
+  mask-image: linear-gradient(180deg, transparent, #000 var(--above, 0px) calc(100% - var(--below, 0px)), transparent);
+}
+
+.velox-scroll-fade[data-more-above] {
+  --above: 20px;
+}
+
+.velox-scroll-fade[data-more-below] {
+  --below: 24px;
 }
 
 /* ---- The tinted pill: whatever is chosen or primary, in the sidebar and the title bar ---- */
@@ -1007,10 +1051,20 @@ main[data-velox-scene-main] {
   color: var(--velox-ink);
 }
 
-/* Holds related controls together, as one lozenge apart from the rest. */
-.velox-capsule {
+/* The title bar has no surface: its controls float over the canvas in small lozenges of glass. */
+.velox-capsule,
+.velox-titlebar-crumb {
   background-color: color-mix(in srgb, var(--velox-ink) 5%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 7%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--glass-light) calc(var(--glass-sheen) * 0.7), transparent) 0%,
+    color-mix(in srgb, var(--glass-light) calc(var(--glass-sheen) * 0.12), transparent) 48%,
+    color-mix(in srgb, var(--velox-accent) calc(var(--glass-tint) * 0.7), transparent) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 10%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--glass-light) calc(var(--glass-rim) * 0.55), transparent),
+    0 4px 14px -8px rgba(0, 0, 0, 0.5);
 }
 
 [data-color-mode="light"] .velox-capsule {
@@ -1060,21 +1114,6 @@ main[data-velox-scene-main] {
   color: var(--velox-ink);
 }
 
-/* One light in the top-left corner washes over header, nav and content alike. */
-.velox-settings {
-  background-image:
-    radial-gradient(
-      90% 70% at 0% 0%,
-      color-mix(in srgb, var(--velox-accent) 15%, transparent) 0%,
-      transparent 70%
-    ),
-    radial-gradient(
-      70% 60% at 100% 100%,
-      color-mix(in srgb, var(--velox-accent) 5%, transparent) 0%,
-      transparent 70%
-    );
-}
-
 .velox-settings > header {
   align-items: center;
   border-bottom-color: transparent;
@@ -1096,10 +1135,15 @@ main[data-velox-scene-main] {
 
 /* A plate is lifted by light, never by a darker hole or a hard border. */
 .velox-settings-plate {
-  background-color: color-mix(in srgb, var(--velox-ink) 4%, transparent);
+  background-color: color-mix(in srgb, var(--glass-light) calc(var(--glass-sheen) * 0.28), transparent);
+  background-image: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--glass-light) calc(var(--glass-sheen) * 0.45), transparent) 0%,
+    transparent 42%
+  );
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 5%, transparent),
-    inset 0 1px 0 color-mix(in srgb, var(--velox-ink) 6%, transparent);
+    inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 8%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--glass-light) calc(var(--glass-rim) * 0.36), transparent);
 }
 
 .velox-settings-group {
@@ -1174,12 +1218,6 @@ main[data-velox-scene-main] {
     color-mix(in srgb, var(--comet) 55%, #fff) 356deg,
     transparent 360deg
   );
-}
-
-/* The title bar has no surface: its controls float over the canvas in capsules. */
-.velox-titlebar-crumb {
-  background-color: color-mix(in srgb, var(--velox-ink) 5%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 7%, transparent);
 }
 
 .velox-accent-btn {

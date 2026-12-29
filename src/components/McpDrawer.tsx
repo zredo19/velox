@@ -8,6 +8,7 @@ import {
 } from "../hooks/useSystemTelemetry";
 import { t, useT } from "../i18n";
 import type { McpGatewaySnapshot } from "../types/ipc";
+import { useScrim } from "../lib/scrim";
 import { useBackdropClose } from "../lib/useBackdropClose";
 import { SharedStdioSection } from "./mcp/SharedStdioSection";
 import { Badge, IconButton, type BadgeTone } from "./ui";
@@ -56,6 +57,7 @@ export function McpDrawer({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const backdropClose = useBackdropClose(onClose);
+  useScrim();
 
   useEffect(() => {
     if (!open) return;
@@ -109,7 +111,7 @@ export function McpDrawer({
     <div className="fixed inset-0 z-[var(--velox-z-modal)] flex justify-end">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-[var(--velox-backdrop-soft)] backdrop-blur-[4px] animate-velox-fade-in"
+        className="fixed inset-0 bg-[var(--velox-scrim)] backdrop-blur-[18px] backdrop-saturate-[1.35] animate-velox-fade-in"
         {...backdropClose}
       />
 
@@ -120,7 +122,7 @@ export function McpDrawer({
         role="dialog"
         aria-modal="true"
         aria-label={t("mcp.title")}
-        className="relative z-[var(--velox-z-raised)] w-[378px] max-w-[92vw] h-full bg-[var(--velox-modal-bg)] border-l border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] flex flex-col outline-none animate-velox-slide-in"
+        className="velox-glass velox-glass-drawer relative z-[var(--velox-z-raised)] w-[378px] max-w-[92vw] h-full bg-[var(--velox-modal-bg)] border-l border-[var(--velox-border-strong)] shadow-[var(--velox-shadow-modal)] flex flex-col outline-none animate-velox-slide-in"
       >
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-[var(--velox-border-subtle)] flex items-start justify-between gap-3">

@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { getAmbient, subscribeAmbient } from "../lib/ambient";
+import { isScrimOpen, subscribeScrim } from "../lib/scrim";
 import type { AgentTheme, Rect, SceneAmbientSignals, SceneMode } from "./types";
 import { createThrottledAmbientSender } from "./ambientBridge";
 import { runScene, type SceneLoop } from "./shared/sceneLoop";
@@ -26,9 +27,9 @@ const CAN_USE_WORKER =
   typeof HTMLCanvasElement !== "undefined" &&
   "transferControlToOffscreen" in HTMLCanvasElement.prototype;
 
-/** Focused: adaptive up to 144 fps for lightweight emblem/mascot layers, 30 fps sky. Unfocused: 2 fps for 15s then paused. Hidden / minimised: paused. */
+/** Focused: adaptive up to 144 fps for lightweight emblem/mascot layers, 30 fps sky. Unfocused: 2 fps for 15s then paused. Hidden, minimised or behind a blurred dialog: paused. */
 function currentMode(): SceneMode {
-  if (document.hidden) return "paused";
+  if (document.hidden || isScrimOpen()) return "paused";
   return document.hasFocus() ? "live" : "slow";
 }
 
@@ -239,10 +240,11 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
 
     const updateMode = () => applyMode(currentMode());
     const wakeOnHover = () => {
-      if (!document.hidden && !document.hasFocus() && mode === "paused") {
+      if (!document.hidden && !document.hasFocus() && !isScrimOpen() && mode === "paused") {
         applyMode("slow");
       }
     };
+    const unsubscribeScrim = subscribeScrim(updateMode);
     window.addEventListener("focus", updateMode);
     window.addEventListener("blur", updateMode);
     document.addEventListener("visibilitychange", updateMode);
@@ -250,6 +252,7 @@ function SceneLayers({ theme }: { theme: AgentTheme }) {
 
     return () => {
       unsubscribeAmbient();
+      unsubscribeScrim();
       ambientSender.dispose();
       window.clearTimeout(resizeTimer);
       window.clearTimeout(pauseTimer);
