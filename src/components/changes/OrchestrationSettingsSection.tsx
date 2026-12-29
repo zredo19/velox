@@ -1,6 +1,11 @@
+import { useEffect, useState } from "react";
 import { GitBranch } from "lucide-react";
 import { useT } from "../../i18n";
-import type { OrchestrationConfig } from "../../types/ipc";
+import { veloxApi } from "../../lib/tauri";
+import type { AgentPreset, OrchestrationConfig } from "../../types/ipc";
+
+/** Agents whose usage Velox can read: only their accounts can receive a session. */
+const RELAY_KINDS = new Set(["claude", "agy", "codex"]);
 
 export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
   maxSpawned: 6,
@@ -8,6 +13,8 @@ export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
   autoOrchestrate: false,
   maxWorkersPerTask: 3,
   relayTokens: 200_000,
+  relayUsagePercent: 90,
+  relayExcludedPresets: [],
   balanceAccounts: true,
 };
 
@@ -89,6 +96,30 @@ export function OrchestrationSettingsSection({
     ...DEFAULT_ORCHESTRATION_CONFIG,
     ...value,
   };
+  const [accounts, setAccounts] = useState<AgentPreset[]>([]);
+  useEffect(() => {
+    let disposed = false;
+    veloxApi
+      .listAgentPresets()
+      .then((presets) => {
+        if (!disposed) setAccounts(presets.filter((p) => p.installed && RELAY_KINDS.has(p.kind)));
+      })
+      .catch(() => {
+        // Without the list there is nothing to exclude.
+      });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  const toggleAccount = (id: string) => {
+    const excluded = current.relayExcludedPresets;
+    onChange({
+      ...current,
+      relayExcludedPresets: excluded.includes(id)
+        ? excluded.filter((other) => other !== id)
+        : [...excluded, id],
+    });
+  };
 
   return (
     <section className="space-y-2.5 pt-2">
@@ -132,6 +163,38 @@ export function OrchestrationSettingsSection({
           fallback={0}
           onChange={(thousands) => onChange({ ...current, relayTokens: thousands * 1000 })}
         />
+
+        <div className="space-y-2 pt-3 border-t border-[var(--velox-border-subtle)]">
+          <div className="text-[12.5px] font-medium text-[var(--velox-ink)]">
+            {t("settings.orchestration.accountRelay")}
+          </div>
+          <p className="text-[11.5px] text-[var(--velox-ink-muted)] leading-snug">
+            {t("settings.orchestration.accountRelayHint")}
+          </p>
+          <NumberRow
+            id="velox-relay-usage-percent"
+            label={t("settings.orchestration.relayUsagePercent")}
+            value={current.relayUsagePercent}
+            min={0}
+            max={100}
+            step={5}
+            fallback={0}
+            onChange={(relayUsagePercent) => onChange({ ...current, relayUsagePercent })}
+          />
+          {current.relayUsagePercent > 0 &&
+            accounts.map((account) => (
+              <div key={account.id} className="flex items-center justify-between gap-3">
+                <span className="text-[12px] text-[var(--velox-ink-secondary)]">
+                  {t("settings.orchestration.relayReceives", { account: account.label })}
+                </span>
+                <Toggle
+                  checked={!current.relayExcludedPresets.includes(account.id)}
+                  label={t("settings.orchestration.relayReceives", { account: account.label })}
+                  onClick={() => toggleAccount(account.id)}
+                />
+              </div>
+            ))}
+        </div>
 
         <div className="flex items-start justify-between gap-3 pt-3 border-t border-[var(--velox-border-subtle)]">
           <div className="min-w-0">

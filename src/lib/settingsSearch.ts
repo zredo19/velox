@@ -346,6 +346,8 @@ export interface PortableVeloxSettings {
     autoOrchestrate?: boolean;
     maxWorkersPerTask?: number;
     relayTokens?: number;
+    relayUsagePercent?: number;
+    relayExcludedPresets?: string[];
     balanceAccounts?: boolean;
   };
 }
@@ -404,6 +406,8 @@ export function buildSettingsExport(
       autoOrchestrate: config.orchestration.autoOrchestrate,
       maxWorkersPerTask: config.orchestration.maxWorkersPerTask,
       relayTokens: config.orchestration.relayTokens,
+      relayUsagePercent: config.orchestration.relayUsagePercent,
+      relayExcludedPresets: config.orchestration.relayExcludedPresets,
       balanceAccounts: config.orchestration.balanceAccounts,
     };
   }
@@ -581,6 +585,10 @@ export function parseSettingsImport(rawJson: string): SettingsImportResult {
         autoOrchestrate: o.autoOrchestrate === true,
         maxWorkersPerTask: intIn(o.maxWorkersPerTask, 1, 20, 3),
         relayTokens: intIn(o.relayTokens, 0, 2_000_000, 200_000),
+        relayUsagePercent: intIn(o.relayUsagePercent, 0, 100, 90),
+        relayExcludedPresets: Array.isArray(o.relayExcludedPresets)
+          ? o.relayExcludedPresets.filter((id): id is string => typeof id === "string")
+          : [],
         balanceAccounts: o.balanceAccounts !== false,
       };
       appliedCount++;

@@ -1,6 +1,7 @@
 //! Auto-orchestration: what agents are told on each prompt, and the handover of a session whose
 //! context is full to a fresh one.
 
+use super::account_relay::AccountMove;
 use super::*;
 use crate::domain::config::OrchestrationConfig;
 use serde_json::json;
@@ -41,7 +42,7 @@ pub(super) enum RelayPhase {
     Failed,
 }
 
-fn str_field<'a>(payload: &'a Value, names: &[&str]) -> &'a str {
+pub(super) fn str_field<'a>(payload: &'a Value, names: &[&str]) -> &'a str {
     names
         .iter()
         .find_map(|n| payload.get(n).and_then(Value::as_str))
@@ -70,7 +71,7 @@ fn is_user_request(prompt: &str) -> bool {
 /// The only text typed into a fresh session. The path goes last: what gets lost is the beginning.
 fn relay_prompt(title: &str, handoff: &Path) -> String {
     format!(
-        "[Velox · relevo de contexto] You are taking over the session \"{}\", whose context was full. Before anything else, read this whole file and follow it: {}",
+        "[Velox · relevo de contexto] You are taking over the session \"{}\". Before anything else, read this whole file and follow it: {}",
         title.replace(['\r', '\n'], " "),
         handoff.display()
     )
@@ -214,20 +215,27 @@ You are the leader of every worker you spawn. Do not poll them: do your own part
 }
 
 fn relay_request_text(tokens: u64, limit: u64, is_worker: bool) -> String {
+    format!(
+        "[Velox context relay] This conversation holds about {}k tokens; the user set the limit at {}k. Hand it over to a fresh session now:\n{}",
+        tokens / 1000,
+        limit / 1000,
+        handoff_steps(is_worker)
+    )
+}
+
+/// How an agent hands its session over, and when it should not.
+pub(super) fn handoff_steps(is_worker: bool) -> String {
     let skip = if is_worker {
         "you still have background processes or subagents running (wait for them first), or your task is finished and already reported to your leader"
     } else {
         "you still have background processes or subagents running (wait for them first)"
     };
     format!(
-        "[Velox context relay] This conversation holds about {}k tokens; the user set the limit at {}k. Hand it over to a fresh session now:\n\
-1. Write a Markdown handoff to a temporary file outside the repository: the user's original request and later corrections quoted verbatim, decisions and their reasons, current state (branch, commits, uncommitted changes, key files), check results, the exact next step, and any question still waiting for the user's answer. No secrets.\n\
+        "1. Write a Markdown handoff to a temporary file outside the repository: the user's original request and later corrections quoted verbatim, decisions and their reasons, current state (branch, commits, uncommitted changes, key files), check results, the exact next step, and any question still waiting for the user's answer. No secrets.\n\
    Make it enough to do the next step without opening anything else: copy in the few facts, values, commands, and code lines that step needs, and give any other source as a path with its line range and when it is needed. Never tell the fresh session to read a whole project document, log, or script. Aim for under 1,500 words; leave out finished work that no longer matters.\n\
 2. Run `velox relay --file \"<path>\"`.\n\
 3. When it succeeds, end your turn with one short line. Do no more work here: Velox moves your role, workers, and leader to the fresh session and closes this one.\n\
-Skip the relay only if {skip}.",
-        tokens / 1000,
-        limit / 1000
+Skip the relay only if {skip}."
     )
 }
 
@@ -253,7 +261,7 @@ impl TeamHub {
             .copied()
     }
 
-    fn set_relay_phase(&self, session_id: &str, phase: Option<RelayPhase>) {
+    pub(super) fn set_relay_phase(&self, session_id: &str, phase: Option<RelayPhase>) {
         let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
         match phase {
             Some(p) => relays.insert(session_id.to_string(), p),
@@ -387,8 +395,26 @@ impl TeamHub {
         )
     }
 
-    /// Answers an agent hook (`UserPromptSubmit`/`PreInvocation`/`Stop`) with the JSON it should
-    /// print, or `None` to stay out of the way.
+    /// The session ended a turn. `true` when it is being replaced, so nothing else is asked of it.
+    fn note_stop_during_relay(&self, session_id: &str) -> bool {
+        let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
+        match relays.get_mut(session_id) {
+            Some(RelayPhase::Starting { stopped, .. }) => {
+                *stopped = true;
+                true
+            }
+            Some(phase @ RelayPhase::CloseOnStop) => {
+                *phase = RelayPhase::Closing;
+                drop(relays);
+                self.close_soon(session_id);
+                true
+            }
+            Some(RelayPhase::Closing | RelayPhase::KeptOpen | RelayPhase::Failed) => true,
+            None => false,
+        }
+    }
+
+    /// Answers an agent hook with the JSON it should print, or `None` to stay out of the way.
     pub(super) fn handle_hook_event(
         &self,
         session_id: &str,
@@ -404,6 +430,20 @@ impl TeamHub {
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_string());
 
+        if event == "PostToolUse" {
+            // Subagents share the session but cannot hand it over.
+            if !str_field(payload, &["agent_id"]).is_empty() {
+                return None;
+            }
+            return self.account_relay_request(session, payload, true).map(|text| {
+                json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": text } })
+            });
+        }
+        if event == "StopFailure" {
+            self.note_stop_during_relay(session_id);
+            self.relay_after_limit(session, payload);
+            return None;
+        }
         if event != "Stop" {
             let prompt = str_field(payload, &["prompt", "lastUserInput"]);
             self.note_handoff_receipt(session_id, prompt);
@@ -414,29 +454,20 @@ impl TeamHub {
                 last.as_deref() != Some(prompt)
             };
             self.note_turn_during_relay(session_id, is_new && is_user_request(prompt));
-            if !is_new || !cfg.auto_orchestrate || self.is_spawned_worker(session) {
+            if !is_new {
+                return self
+                    .account_relay_request(session, payload, true)
+                    .map(|text| prompt_reply(agent, text));
+            }
+            if !cfg.auto_orchestrate || self.is_spawned_worker(session) {
                 return None;
             }
             return is_user_request(prompt)
                 .then(|| prompt_reply(agent, self.orchestration_policy(session_id, &sessions)));
         }
 
-        {
-            let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
-            match relays.get_mut(session_id) {
-                Some(RelayPhase::Starting { stopped, .. }) => {
-                    *stopped = true;
-                    return None;
-                }
-                Some(phase @ RelayPhase::CloseOnStop) => {
-                    *phase = RelayPhase::Closing;
-                    drop(relays);
-                    self.close_soon(session_id);
-                    return None;
-                }
-                Some(RelayPhase::Closing | RelayPhase::KeptOpen | RelayPhase::Failed) => return None,
-                None => {}
-            }
+        if self.note_stop_during_relay(session_id) {
+            return None;
         }
         let reason = str_field(payload, &["terminationReason"]);
         let has_background = payload
@@ -444,12 +475,16 @@ impl TeamHub {
             .and_then(Value::as_array)
             .is_some_and(|t| !t.is_empty())
             || bool_field(payload, &["fullyIdle"]) == Some(false);
-        if !cfg.auto_orchestrate
-            || cfg.relay_tokens == 0
-            || bool_field(payload, &["stop_hook_active", "continuationActive"]) == Some(true)
+        if bool_field(payload, &["stop_hook_active", "continuationActive"]) == Some(true)
             || has_background
             || !(reason.is_empty() || reason == "NO_TOOL_CALL")
         {
+            return None;
+        }
+        if let Some(text) = self.account_relay_request(session, payload, false) {
+            return Some(stop_reply(agent, text));
+        }
+        if !cfg.auto_orchestrate || cfg.relay_tokens == 0 {
             return None;
         }
         let transcript = str_field(payload, &["transcript_path", "transcriptPath"]);
@@ -487,10 +522,12 @@ impl TeamHub {
     }
 
     fn close_relayed(&self, session_id: &str) {
-        let result = if successor_of(&self.sessions.list_sessions(), session_id).is_some() {
+        let has_successor = successor_of(&self.sessions.list_sessions(), session_id).is_some();
+        let result = if has_successor && !self.was_cut_by_limit(session_id) {
             self.sessions.close_session(session_id)
         } else {
-            // The user closed the fresh session meanwhile: this conversation is all that is left.
+            // The user closed the fresh session meanwhile, so this conversation is all that is left;
+            // or the agent could not write its own handoff, and something may be missing there.
             self.sessions.sleep_session(session_id).map(|_| ())
         };
         if let Err(err) = result {
@@ -604,11 +641,6 @@ impl TeamHub {
     /// Starts handing `caller_id` over to a fresh session that reads `handoff`. Returns as soon as
     /// the new session is opening; roles move once it received the handoff.
     pub(super) fn start_relay(&self, caller_id: &str, handoff: &str) -> VeloxResult<String> {
-        if !self.sessions.orchestration().auto_orchestrate {
-            return Err(VeloxError::InvalidInput(
-                "Auto-orchestration is off in Velox, so sessions are not relayed".to_string(),
-            ));
-        }
         let handoff = handoff.trim();
         if handoff.is_empty() || handoff.len() > MAX_HANDOFF_BYTES {
             return Err(VeloxError::InvalidInput(format!(
@@ -621,7 +653,7 @@ impl TeamHub {
             .into_iter()
             .find(|s| s.id == caller_id)
             .ok_or_else(|| VeloxError::SessionNotFound(caller_id.to_string()))?;
-        {
+        let previous = {
             let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(
                 relays.get(caller_id),
@@ -632,27 +664,56 @@ impl TeamHub {
                 ));
             }
             let starting = RelayPhase::Starting { stopped: false, kept: false };
-            relays.insert(caller_id.to_string(), starting);
+            relays.insert(caller_id.to_string(), starting)
+        };
+        match self.account_move(&old) {
+            Ok(account) => self.launch_relay(old, handoff, account),
+            Err(err) => {
+                self.set_relay_phase(caller_id, previous);
+                Err(err)
+            }
         }
+    }
 
+    /// Opens the fresh session, on the account of `account` when given, and hands over in the
+    /// background. The phase of `old` is already [`RelayPhase::Starting`].
+    pub(super) fn launch_relay(
+        &self,
+        old: SessionRecord,
+        handoff: &str,
+        account: Option<AccountMove>,
+    ) -> VeloxResult<String> {
+        let preset_id = account.as_ref().map(|a| a.target.id.as_str());
         let started = self.write_handoff(&old.id, handoff).and_then(|path| {
             self.sessions
-                .create_successor(&old.id, old.title.clone(), DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS)
+                .create_successor(
+                    &old.id,
+                    old.title.clone(),
+                    preset_id,
+                    DEFAULT_PTY_COLS,
+                    DEFAULT_PTY_ROWS,
+                )
                 .map(|new| (path, new))
         });
         let (path, new) = match started {
             Ok(v) => v,
             Err(err) => {
-                self.set_relay_phase(caller_id, Some(RelayPhase::Failed));
+                self.set_relay_phase(&old.id, Some(RelayPhase::Failed));
+                self.release_relay_account(&old.id);
                 return Err(err);
             }
         };
         if let Some(hub) = self.self_weak.upgrade() {
             hub.sync_local_sessions_now();
             let title = old.title.clone();
-            spawn_on_runtime(async move { hub.finish_relay(old, new, path).await });
+            spawn_on_runtime(async move {
+                let old_id = old.id.clone();
+                Arc::clone(&hub).finish_relay(old, new, path, account).await;
+                hub.release_relay_account(&old_id);
+            });
             return Ok(title);
         }
+        self.release_relay_account(&old.id);
         Err(VeloxError::InvalidInput("TeamHub is no longer active".to_string()))
     }
 
@@ -669,7 +730,13 @@ impl TeamHub {
         Ok(path)
     }
 
-    async fn finish_relay(self: Arc<Self>, old: SessionRecord, new: SessionRecord, handoff: PathBuf) {
+    async fn finish_relay(
+        self: Arc<Self>,
+        old: SessionRecord,
+        new: SessionRecord,
+        handoff: PathBuf,
+        account: Option<AccountMove>,
+    ) {
         let deadline = Instant::now() + RELAY_READY_TIMEOUT;
         let kind = loop {
             let current = self
@@ -689,7 +756,7 @@ impl TeamHub {
                     TargetReadiness::Wait(reason) => reason,
                 },
             };
-            self.fail_relay(&old, &handoff, &reason).await;
+            self.fail_relay(&old, &handoff, &reason, account.as_ref()).await;
             return;
         };
 
@@ -697,7 +764,9 @@ impl TeamHub {
         // here changes nothing.
         let leader_id = self.leader_of(&old.id);
         let workers = self.workers_of(&old.id, &self.sessions.list_sessions());
-        let instructions = self.successor_instructions(&old, &new, leader_id.as_deref(), &workers);
+        let why = account.as_ref().map_or("its context was full", AccountMove::why);
+        let instructions =
+            self.successor_instructions(&old, &new, why, leader_id.as_deref(), &workers);
         let delivered = match prepend_to_file(&handoff, &instructions) {
             Ok(()) => self.deliver_handoff(&old, &new, kind, &handoff).await,
             Err(err) => Err(err),
@@ -707,7 +776,7 @@ impl TeamHub {
             Err(err) => Err(err),
         };
         if let Err(err) = handed_over {
-            self.fail_relay(&old, &handoff, &err.to_string()).await;
+            self.fail_relay(&old, &handoff, &err.to_string(), account.as_ref()).await;
             return;
         }
 
@@ -717,7 +786,11 @@ impl TeamHub {
         self.sync_local_sessions_now();
         self.emit_event(
             EVT_SESSION_RELAYED,
-            &json!({ "oldSessionId": old.id, "newSessionId": new.id }),
+            &json!({
+                "oldSessionId": old.id,
+                "newSessionId": new.id,
+                "account": account.as_ref().map(|a| accounts::display_name(&a.target)),
+            }),
         );
 
         // The leader may have been relayed too since then.
@@ -732,10 +805,14 @@ impl TeamHub {
                 .any(|s| &s.id == id && is_live_status(s.status))
         });
         if let Some(leader) = leader_id.filter(|_| leader_is_live) {
+            let reason = account.as_ref().map_or_else(
+                || "llenó su contexto".to_string(),
+                |a| format!("cambió a la cuenta {} por el límite de uso", accounts::display_name(&a.target)),
+            );
             let notice = SendLocalMessageRequest {
                 to: leader,
                 text: format!(
-                    "Aviso de relevo: \"{}\" llenó su contexto y ahora sigue en una sesión nueva (id {}), con la misma tarea y rama. No tienes que hacer nada; escríbele con el mismo nombre.",
+                    "Aviso de relevo: \"{}\" {reason} y ahora sigue en una sesión nueva (id {}), con la misma tarea y rama. No tienes que hacer nada; escríbele con el mismo nombre.",
                     old.title, new.id
                 ),
                 from_session_id: Some(new.id.clone()),
@@ -859,9 +936,20 @@ impl TeamHub {
             .and_then(|n| n.leader_id)
     }
 
-    async fn fail_relay(&self, old: &SessionRecord, handoff: &Path, reason: &str) {
+    async fn fail_relay(
+        &self,
+        old: &SessionRecord,
+        handoff: &Path,
+        reason: &str,
+        account: Option<&AccountMove>,
+    ) {
         tracing::warn!(session_id = %old.id, reason, "Context relay failed");
         self.set_relay_phase(&old.id, Some(RelayPhase::Failed));
+        if account.is_some_and(|a| a.after_limit) {
+            // Out of usage: a message there would only fail again.
+            self.report_blocked_move(old, None);
+            return;
+        }
         let notice = SendLocalMessageRequest {
             to: old.id.clone(),
             text: format!(
@@ -969,14 +1057,16 @@ impl TeamHub {
         &self,
         old: &SessionRecord,
         new: &SessionRecord,
+        why: &str,
         leader_id: Option<&str>,
         workers: &[SessionRecord],
     ) -> String {
-        let mut text = "# Relay instructions from Velox\n\n\
-             You are taking over a session in this same folder, because its context was full. The handoff it left for you is below, after the line.\n\
+        let mut text = format!(
+            "# Relay instructions from Velox\n\n\
+             You are taking over a session in this same folder, because {why}. The handoff it left for you is below, after the line.\n\
              The handoff is your starting point: trust it, and do not rebuild the old context. Do not read whole project documents, logs, scripts, or past handoffs to catch up. Open a file only when the step in hand needs it, and then only the lines you need (search first, then a line range).\n\
              Then continue from its next step without redoing finished work. If the handoff says a question is waiting for the user's answer, ask it again and wait. If nothing is pending, say in one line that you are ready. Write to the user in the language they used."
-            .to_string();
+        );
         if let Some(leader) = leader_id {
             text.push_str(&format!(
                 "\n\nYour leader is the session {leader}. When you finish, report with: velox msg \"{leader}\" \"<summary>\""

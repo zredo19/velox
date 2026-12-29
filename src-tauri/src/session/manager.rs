@@ -316,12 +316,14 @@ impl SessionManager {
             })
     }
 
-    /// Opens a fresh conversation with the same agent, folder, and options as `session_id`. The
-    /// worktree metadata stays with the original until the handover is confirmed.
+    /// Opens a fresh conversation in the same folder as `session_id`, on `preset_id` or else on the
+    /// same account. Model and effort only carry over to the same kind of agent. The worktree
+    /// metadata stays with the original until the handover is confirmed.
     pub fn create_successor_headless(
         &self,
         session_id: &str,
         title: String,
+        preset_id: Option<&str>,
         cols: u16,
         rows: u16,
     ) -> VeloxResult<SessionRecord> {
@@ -329,17 +331,23 @@ impl SessionManager {
         let old = self
             .get_session(session_id)
             .ok_or_else(|| VeloxError::SessionNotFound(session_id.to_string()))?;
+        let preset_id = preset_id.unwrap_or(&old.preset_id);
+        let same_agent = preset_id == old.preset_id
+            || self
+                .list_presets()
+                .iter()
+                .any(|p| p.id == preset_id && p.kind == old.agent_kind);
         let record = self.create_session_with_worktree(
             &app,
-            &old.preset_id,
-            Some(old.cwd),
+            preset_id,
+            Some(old.cwd.clone()),
             Some(title),
             cols,
             rows,
             None,
             NewSessionExtras {
-                spawned_by: old.spawned_by,
-                launch_options: old.launch_options,
+                spawned_by: old.spawned_by.clone(),
+                launch_options: old.launch_options.clone().filter(|_| same_agent),
                 ..Default::default()
             },
         )?;

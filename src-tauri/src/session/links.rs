@@ -107,7 +107,9 @@ pub fn build_claude_settings_json(
         );
     }
     if let Some(url) = gateway_url {
-        for event in ["UserPromptSubmit", "Stop"] {
+        // `PostToolUse` lets a long turn hear that its account is running out; `StopFailure` is how a
+        // turn ends when it did run out.
+        for event in ["UserPromptSubmit", "PostToolUse", "Stop", "StopFailure"] {
             events.insert(
                 event.to_string(),
                 json!([{ "hooks": [{
@@ -452,7 +454,7 @@ mod tests {
         };
         let all = events(true, Some("http://127.0.0.1:43111/"));
         assert_eq!(all["SessionStart"][0]["hooks"][0]["type"], "command");
-        for event in ["UserPromptSubmit", "Stop"] {
+        for event in ["UserPromptSubmit", "PostToolUse", "Stop", "StopFailure"] {
             let hook = &all[event][0]["hooks"][0];
             assert_eq!(hook["url"], "http://127.0.0.1:43111/hooks/claude");
             assert_eq!(hook["allowedEnvVars"][0], "VELOX_SESSION_ID");
