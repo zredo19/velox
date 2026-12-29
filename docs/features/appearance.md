@@ -27,7 +27,7 @@ Visual themes, animated canvas backgrounds, light/dark color mode, decorative fr
     - `slow` (window unfocused): `2 fps` (`SLOW_TICK_MS = 500 ms`). Drops to `paused` after `15_000 ms` without focus; hovering the window wakes it back to `slow`.
     - `paused` (hidden/minimized): stops loop completely (0% CPU/GPU).
   - Ignores `prefers-reduced-motion` intentionally; the `animatedBackgrounds` config flag is the single switch.
-  - Shared decorative beat clock (`DECOR_FPS = 72`) synchronizes CSS animations, emblems, and working icons via `decorBeat`, `onDecorBeat`, `decorPhase`, and `stepOnDecorBeat`.
+  - Shared decorative beat clock (`DECOR_FPS = 72`) synchronizes working icons and wallpaper via `decorBeat`, `onDecorBeat`, `decorPhase`, and `sceneBeat`. The browser redraws the whole window for every frame of any animation, so each one asks for as few as it can show: working icons `72` fps, emblem `36`, calm sky and mascot `18` (a crossing meteor gets all `72`), pulsing dots `12` (`--animate-pulse`), music bars about `22` (`velox-eq-bar`).
   - Scene intensity (`subtle`, `balanced`, `vivid`, default `"balanced"`, stored in `velox.sceneIntensity`) sets CSS opacity variables `--velox-scene-opacity` and `--velox-emblem-opacity` (`subtle`: `0.7`/`0.3`, `balanced`: `1`/`0.55`, `vivid`: `1`/`1`).
   - Receives throttled ambient signals (`working`, `blocked`, `idle`, `musicPlaying`, `palette`) via `src/themes/ambientBridge.ts`.
   - Registered scenes in `src/themes/sceneFactories.ts`: `agy`, `claude`, `codex`, `opencode`, `aurora`, `tokyo-night`, `catppuccin`, `synthwave`, `nord`, `dracula`, `gruvbox`, `matrix`, `obsidian`.

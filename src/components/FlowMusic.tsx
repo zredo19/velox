@@ -76,13 +76,12 @@ function Equalizer({ active, color }: { active: boolean; color?: string }) {
       {[0, 1, 2].map((i) => (
         <span
           key={i}
-          className="w-[3px] h-full rounded-sm bg-[var(--velox-accent-soft)] will-change-transform"
+          className={`w-[3px] h-full rounded-sm bg-[var(--velox-accent-soft)] origin-bottom will-change-transform ${
+            active ? "velox-eq-bar" : ""
+          }`}
           style={{
-            transformOrigin: "bottom",
             ...(color ? { background: color } : {}),
-            ...(active
-              ? { animation: `velox-eq 0.9s ${i * 0.18}s ease-in-out infinite alternate` }
-              : { transform: "scaleY(0.35)" }),
+            ...(active ? { animationDelay: `${i * 180}ms` } : { transform: "scaleY(0.35)" }),
           }}
         />
       ))}

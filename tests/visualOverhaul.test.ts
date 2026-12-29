@@ -166,7 +166,7 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
       loop.resize(1920, 1080, 1, 256);
       loop.dispose();
 
-      // The full-window sky layer: ~20 redraws a second, all 60 while a meteor crosses.
+      // The full-window sky layer: ~18 redraws a second, all 60 while a meteor crosses.
       const redraws: number[] = [];
       let streak = 0;
       let longestStreak = 0;
@@ -186,7 +186,7 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
         }
         redraws.push(drawn);
       }
-      assert.ok(Math.min(...redraws) >= 18 && Math.min(...redraws) <= 22, `calm sky at ~20 fps, got ${Math.min(...redraws)}`);
+      assert.ok(Math.min(...redraws) >= 15 && Math.min(...redraws) <= 20, `calm sky at ~18 fps, got ${Math.min(...redraws)}`);
       assert.ok(longestStreak >= 30, `a meteor is drawn on every frame, longest run ${longestStreak}`);
       const calm = redraws.filter((n) => n <= 22).length;
       assert.ok(calm >= 25, `the sky should be calm most of the time, got ${calm}/40 s`);

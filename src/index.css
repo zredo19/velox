@@ -1,6 +1,13 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 
+/* The browser redraws the whole window for every frame of an animation, however small: one dot
+ * pulsing smoothly on a 144 Hz display costs 144 redraws a second, also behind another program.
+ * Steps this small look the same on a dot and need only 12. */
+@theme {
+  --animate-pulse: pulse 2s steps(12, end) infinite;
+}
+
 :root {
   color-scheme: dark;
   --velox-canvas: #0B0D12;
@@ -1310,12 +1317,28 @@ main[data-velox-scene-main] {
 
 /* Flow / Spotify equalizer bars in the title bar & panel: GPU scaleY avoids layout thrash. */
 @keyframes velox-eq {
-  from {
+  0% {
     transform: scaleY(0.28);
   }
-  to {
+  25% {
+    transform: scaleY(0.37);
+  }
+  50% {
+    transform: scaleY(0.64);
+  }
+  75% {
+    transform: scaleY(0.91);
+  }
+  100% {
     transform: scaleY(1);
   }
+}
+
+/* The easing is in the keyframes; each of the four parts takes 5 steps, 45 ms apart. Bars delayed
+ * by a multiple of that change on the same frames (see --animate-pulse for why it matters). */
+.velox-eq-bar {
+  transform-origin: bottom;
+  animation: velox-eq 900ms steps(5, end) infinite alternate;
 }
 
 @keyframes velox-fade-in {
