@@ -261,6 +261,14 @@ impl TeamHub {
             .copied()
     }
 
+    /// The session is handing over, or already did: nothing new should be typed there.
+    pub(crate) fn is_relaying(&self, session_id: &str) -> bool {
+        matches!(
+            self.relay_phase(session_id),
+            Some(RelayPhase::Starting { .. } | RelayPhase::CloseOnStop | RelayPhase::Closing)
+        )
+    }
+
     pub(super) fn set_relay_phase(&self, session_id: &str, phase: Option<RelayPhase>) {
         let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
         match phase {

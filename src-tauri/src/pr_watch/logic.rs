@@ -3,7 +3,7 @@
 
 use crate::domain::agent::AgentKind;
 use crate::domain::session::{SessionRecord, SessionStatus};
-use crate::git::github::{sanitize_external, FailedCheckLog, GhState, PrCheck, PrStatus};
+use crate::git::github::{parse_job_id, sanitize_external, FailedCheckLog, GhState, PrCheck, PrStatus};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -149,13 +149,16 @@ pub fn decide_action(
         return AutoAction::None;
     }
 
-    if !auto_follow_enabled || status.failed == 0 || status.failed_checks.is_empty() {
+    // Checks fail one by one: waiting for the rest makes one attempt cover the whole commit.
+    if !auto_follow_enabled || status.failed == 0 || status.running > 0 {
         return AutoAction::None;
     }
 
     let unsent: Vec<PrCheck> = status
         .failed_checks
         .iter()
+        // Only GitHub Actions has a log to work from. Other services stay with the user.
+        .filter(|check| parse_job_id(&check.url).is_some())
         .filter(|check| {
             let key = check_dedupe_key(sha, check);
             !persisted.sent_keys.iter().any(|existing| existing == &key)
@@ -282,6 +285,18 @@ fn owner_rank(status: SessionStatus) -> u8 {
     }
 }
 
+/// Whether `session` runs an agent on this branch, and still has the work: not one that handed it
+/// over to a fresh session.
+pub fn owns_branch(session: &SessionRecord, repo_root: &str, branch: &str, cwd: &str) -> bool {
+    let in_worktree = !branch.is_empty()
+        && session.worktree.as_ref().is_some_and(|w| {
+            w.branch == branch && (repo_root.is_empty() || paths_eq(&w.repo_root, repo_root))
+        });
+    session.active_agent.unwrap_or(session.agent_kind) != AgentKind::Shell
+        && session.relayed_to.is_none()
+        && (in_worktree || paths_eq(&session.cwd, cwd))
+}
+
 /// Selects the non-shell session that owns a PR branch/worktree (preferring an idle session).
 pub fn pick_owner_session<'a>(
     sessions: &'a [SessionRecord],
@@ -291,14 +306,7 @@ pub fn pick_owner_session<'a>(
 ) -> Option<&'a SessionRecord> {
     sessions
         .iter()
-        .filter(|s| s.active_agent.unwrap_or(s.agent_kind) != AgentKind::Shell)
-        .filter(|s| {
-            let matches_worktree = !branch.is_empty()
-                && s.worktree.as_ref().is_some_and(|w| {
-                    w.branch == branch && (repo_root.is_empty() || paths_eq(&w.repo_root, repo_root))
-                });
-            matches_worktree || paths_eq(&s.cwd, cwd)
-        })
+        .filter(|s| owns_branch(s, repo_root, branch, cwd))
         .min_by_key(|s| owner_rank(s.status))
 }
 
@@ -313,6 +321,10 @@ mod tests {
             url: url.into(),
             outcome: CheckOutcome::Failed,
         }
+    }
+
+    fn job_url(job: usize) -> String {
+        format!("https://github.com/o/r/actions/runs/1/job/{}", job + 1)
     }
 
     fn status_with(
@@ -332,7 +344,7 @@ mod tests {
             failed,
             running,
             failed_checks: (0..failed)
-                .map(|i| check(&format!("CI / job-{i}"), &format!("https://run/{i}")))
+                .map(|i| check(&format!("CI / job-{i}"), &job_url(i)))
                 .collect(),
             threads: Vec::new(),
             unresolved: 0,
@@ -485,6 +497,22 @@ mod tests {
     }
 
     #[test]
+    fn waits_for_every_check_and_leaves_other_services_to_the_user() {
+        let state = PersistedPrWatch::default();
+        let decide = |s: &PrStatus| decide_action(true, s, 10, Some(SessionStatus::Idle), false, &state);
+        let half_done = status_with(GhState::Ok, 0, 1, 1, "sha1");
+        assert_eq!(decide(&half_done), AutoAction::None);
+
+        let mut mixed = status_with(GhState::Ok, 0, 1, 0, "sha1");
+        let external = check("Workers Builds", "https://dash.cloudflare.com/x");
+        mixed.failed = 2;
+        mixed.failed_checks.push(external.clone());
+        assert!(matches!(decide(&mixed), AutoAction::SendFailedChecks(c) if c.len() == 1));
+        mixed.failed_checks = vec![external];
+        assert_eq!(decide(&mixed), AutoAction::None);
+    }
+
+    #[test]
     fn notifies_once_when_all_checks_green_and_no_threads_open() {
         let mut ready = status_with(GhState::Ok, 3, 0, 0, "sha1");
         let mut state = PersistedPrWatch::default();
@@ -552,6 +580,11 @@ mod tests {
         ];
         let picked = pick_owner_session(&sessions, r"D:\repo", "feat/x", r"D:\repo").unwrap();
         assert_eq!(picked.id, "idle");
+        let mut handed_over = sessions[2].clone();
+        handed_over.relayed_to = Some("new".into());
+        let left = [handed_over, sessions[1].clone()];
+        let picked = pick_owner_session(&left, r"D:\repo", "feat/x", r"D:\repo").unwrap();
+        assert_eq!(picked.id, "busy");
     }
 
     #[test]

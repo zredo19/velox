@@ -67,7 +67,7 @@ impl AppState {
             mobile_config,
             crate::mobile::devices::DeviceStore::open_default(),
         );
-        let pr_watch = crate::pr_watch::PrWatchService::new(Arc::clone(&sessions));
+        let pr_watch = crate::pr_watch::PrWatchService::new(Arc::clone(&sessions), Arc::clone(&team));
         Self {
             sessions,
             mcp,

@@ -10,14 +10,15 @@ pub mod logic;
 use crate::commands::notify::notify_attention;
 use crate::domain::agent::AgentKind;
 use crate::domain::config::velox_config_dir;
-use crate::domain::session::SessionStatus;
+use crate::domain::session::{SessionRecord, SessionStatus};
 use crate::git::github::{self, GhState, PrStatus};
 use crate::git::ops;
 use crate::progress::ci;
+use crate::session::detector::{detect_screen_activity, AgentActivity};
 use crate::session::manager::SessionManager;
-use crate::team::delivery::{build_task_input, CHUNK_DELAY_MS};
+use crate::team::hub::TeamHub;
 use logic::{
-    decide_action, format_auto_fix_prompt, is_pr_ready, pick_owner_session, poll_interval,
+    decide_action, format_auto_fix_prompt, is_pr_ready, owns_branch, pick_owner_session, poll_interval,
     pr_watch_key, record_sent, should_stop_watching, AutoAction, PersistedPrWatch,
     MAX_AUTO_ATTEMPTS,
 };
@@ -38,6 +39,7 @@ const STATE_FILE: &str = "pr-watch.json";
 const LOOP_TICK_SECS: u64 = 15;
 /// Wait before probing a repo/branch that previously had no open PR.
 const DISCOVERY_INTERVAL_SECS: u64 = 180;
+const SCREEN_BYTES: usize = 256 * 1024;
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -124,20 +126,25 @@ fn save_persisted(path: &Path, data: &HashMap<String, PersistedPrWatch>) {
 /// Manages one background watcher entry per open PR.
 pub struct PrWatchService {
     sessions: Arc<SessionManager>,
+    team: Arc<TeamHub>,
     state: Mutex<WatchState>,
+    /// One status at a time: the panel and the loop could otherwise both send the same failure.
+    applying: tokio::sync::Mutex<()>,
     stop: AtomicBool,
     app_handle: Mutex<Option<AppHandle>>,
 }
 
 impl PrWatchService {
-    pub fn new(sessions: Arc<SessionManager>) -> Arc<Self> {
+    pub fn new(sessions: Arc<SessionManager>, team: Arc<TeamHub>) -> Arc<Self> {
         let persisted = load_persisted(&state_path());
         Arc::new(Self {
             sessions,
+            team,
             state: Mutex::new(WatchState {
                 persisted,
                 ..WatchState::default()
             }),
+            applying: tokio::sync::Mutex::new(()),
             stop: AtomicBool::new(false),
             app_handle: Mutex::new(None),
         })
@@ -198,18 +205,39 @@ impl PrWatchService {
         entry
     }
 
+    /// What the agent is doing according to its screen. The stored status is guessed from pieces of
+    /// output, and says `Idle` or `Running` at the wrong times.
+    fn live_status(&self, session: &SessionRecord) -> SessionStatus {
+        if !matches!(
+            session.status,
+            SessionStatus::Running | SessionStatus::Idle | SessionStatus::Blocked
+        ) {
+            return session.status;
+        }
+        if self.team.is_relaying(&session.id) {
+            return SessionStatus::Running;
+        }
+        let kind = session.active_agent.unwrap_or(session.agent_kind);
+        let (raw, _) = self.sessions.get_scrollback_tail_with_pos(&session.id, SCREEN_BYTES);
+        let (cols, rows) = self.sessions.pty_size(&session.id).unwrap_or((120, 30));
+        match detect_screen_activity(kind, &raw, cols, rows) {
+            Some(AgentActivity::Idle) => SessionStatus::Idle,
+            Some(AgentActivity::Blocked) => SessionStatus::Blocked,
+            _ => SessionStatus::Running,
+        }
+    }
+
     async fn tick(self: &Arc<Self>) {
         let now = Instant::now();
         let sessions = self.sessions.list_sessions();
 
         // Collect unique repo/branch targets to poll or discover.
-        let mut to_poll: Vec<(String, String, String, String)> = Vec::new();
+        let mut to_poll: Vec<(String, String, String)> = Vec::new();
         {
             let guard = lock(&self.state);
-            for (key, target) in &guard.targets {
+            for target in guard.targets.values() {
                 if now >= target.next_poll_at {
                     to_poll.push((
-                        key.clone(),
                         target.cwd.clone(),
                         target.repo_root.clone(),
                         target.branch.clone(),
@@ -267,10 +295,14 @@ impl PrWatchService {
                 })
             };
             let already_polling = already_tracked_branch
-                || to_poll.iter().any(|(_, _, r, b)| {
+                || to_poll.iter().any(|(_, r, b)| {
                     r.eq_ignore_ascii_case(&info.repo_root) && b == &info.current_branch
                 });
             if already_polling {
+                lock(&self.state).no_pr_cooldown.insert(
+                    cwd.to_ascii_lowercase(),
+                    Instant::now() + Duration::from_secs(DISCOVERY_INTERVAL_SECS),
+                );
                 continue;
             }
             let status = tokio::task::spawn_blocking({
@@ -285,18 +317,20 @@ impl PrWatchService {
             }
         }
 
-        for (_key, cwd, repo_root, branch) in to_poll {
+        for (cwd, _, _) in to_poll {
             if self.stop.load(Ordering::Relaxed) {
                 return;
             }
-            let status = tokio::task::spawn_blocking({
+            // The folder may be on another branch by now.
+            let read = tokio::task::spawn_blocking({
                 let p = cwd.clone();
-                move || github::pr_status(Path::new(&p))
+                move || (ops::repo_info(Path::new(&p)), github::pr_status(Path::new(&p)))
             })
             .await
             .ok();
-            if let Some(status) = status {
-                self.apply_status(&cwd, &repo_root, &branch, status).await;
+            if let Some((info, status)) = read {
+                self.apply_status(&cwd, &info.repo_root, &info.current_branch, status)
+                    .await;
             }
         }
 
@@ -310,6 +344,7 @@ impl PrWatchService {
         branch: &str,
         status: PrStatus,
     ) -> Option<PrWatchEntry> {
+        let _one_at_a_time = self.applying.lock().await;
         let now = Instant::now();
         let cwd_lower = cwd.to_ascii_lowercase();
 
@@ -325,8 +360,20 @@ impl PrWatchService {
             return None;
         }
 
-        let key = pr_watch_key(&status, cwd);
-        let sessions = self.sessions.list_sessions();
+        // A failed read has no PR in it: it counts for the one this folder had, so that one waits.
+        let known = lock(&self.state)
+            .targets
+            .iter()
+            .find(|(_, t)| t.cwd.eq_ignore_ascii_case(cwd))
+            .map(|(key, _)| key.clone())
+            .filter(|_| status.state != GhState::Ok);
+        let key = known.unwrap_or_else(|| pr_watch_key(&status, cwd));
+        let mut sessions = self.sessions.list_sessions();
+        if status.failed > 0 {
+            for s in sessions.iter_mut().filter(|s| owns_branch(s, repo_root, branch, cwd)) {
+                s.status = self.live_status(s);
+            }
+        }
         let owner = pick_owner_session(&sessions, repo_root, branch, cwd).cloned();
         let owner_status = owner.as_ref().map(|s| s.status);
         let owner_is_shell = owner
@@ -342,6 +389,10 @@ impl PrWatchService {
         let (action, watched_secs) = {
             let mut guard = lock(&self.state);
             guard.no_pr_cooldown.remove(&cwd_lower);
+            // One PR per folder: the one of the branch it had before is no longer polled from here.
+            guard
+                .targets
+                .retain(|k, t| *k == key || !t.cwd.eq_ignore_ascii_case(cwd));
 
             let prev_errors = guard
                 .targets
@@ -404,9 +455,7 @@ impl PrWatchService {
             }
             AutoAction::SendFailedChecks(checks) => {
                 if let Some(owner_rec) = owner.as_ref() {
-                    if self.sessions.is_pty_alive(&owner_rec.id)
-                        && owner_rec.status == SessionStatus::Idle
-                    {
+                    if self.sessions.is_pty_alive(&owner_rec.id) {
                         let checks_for_record = checks.clone();
                         let cwd_for_logs = cwd.to_string();
                         let logs = tokio::task::spawn_blocking(move || {
@@ -417,22 +466,20 @@ impl PrWatchService {
                         let prompt =
                             github::sanitize_external(&format_auto_fix_prompt(&status, &logs));
                         let kind = owner_rec.active_agent.unwrap_or(owner_rec.agent_kind);
-                        let chunks = build_task_input(kind, &prompt);
-                        let mut delivered = !chunks.is_empty();
-                        for (idx, chunk) in chunks.iter().enumerate() {
-                            if idx > 0 {
-                                tokio::time::sleep(Duration::from_millis(CHUNK_DELAY_MS)).await;
-                            }
-                            if self
-                                .sessions
-                                .write_pty_bytes(&owner_rec.id, chunk)
-                                .is_err()
-                            {
-                                delivered = false;
-                                break;
-                            }
-                        }
-                        if delivered {
+                        // The logs took a while: the user may have asked for something meanwhile.
+                        let still_idle = self
+                            .sessions
+                            .list_sessions()
+                            .iter()
+                            .find(|s| s.id == owner_rec.id)
+                            .is_some_and(|s| self.live_status(s) == SessionStatus::Idle);
+                        if still_idle
+                            && self
+                                .team
+                                .write_prompt_to_pty(&owner_rec.id, kind, &prompt)
+                                .await
+                                .is_ok()
+                        {
                             let to_save = {
                                 let mut guard = lock(&self.state);
                                 let entry = guard.persisted.entry(key.clone()).or_default();

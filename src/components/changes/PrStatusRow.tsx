@@ -30,16 +30,19 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const hadEntryRef = useRef(false);
   const cwd = session.cwd;
-  const branch = session.worktree?.branch ?? refreshKey.split(":")[0] ?? null;
 
   const applyMatch = useCallback(
     (entries: PrWatchEntry[]) => {
-      const match = findPrWatchEntry(entries, cwd, branch);
-      setEntry(match);
+      const match = findPrWatchEntry(entries, cwd);
       if (match) setStatus(match.status);
+      // It was merged or closed, or the folder is on another branch.
+      else if (hadEntryRef.current) setStatus(null);
+      hadEntryRef.current = match !== null;
+      setEntry(match);
     },
-    [cwd, branch],
+    [cwd],
   );
 
   const refresh = useCallback(async () => {
@@ -48,6 +51,7 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
     try {
       const next = await veloxApi.prWatchRefresh(cwd);
       if (seqRef.current !== seq) return null;
+      hadEntryRef.current = next !== null;
       if (next) {
         setEntry(next);
         setStatus(next.status);
