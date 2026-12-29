@@ -1153,7 +1153,8 @@ impl TeamHub {
         );
         if let Some(leader) = leader_id {
             text.push_str(&format!(
-                "\n\nYour leader is the session {leader}. When you finish, report with: velox msg \"{leader}\" \"<summary>\""
+                "\n\nYour leader is the session {leader}. When you finish, report with: velox msg \"{leader}\" \"<summary>\"\n\
+                 Keep the summary short: what you did, what you checked and its result, and what failed or is missing. Then end with one line, such as \"Done, leader notified\": the user reads the leader, not this session. If velox msg fails, leave the full summary here. If the user writes to you directly, answer normally."
             ));
         }
         if !workers.is_empty() {

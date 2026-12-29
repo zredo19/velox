@@ -314,7 +314,7 @@ function Show-Usage {
 velox - direct messaging between Velox sessions
 
 Usage:
-  velox list [--json]                                  List live sessions (marks yours)
+  velox list [--all] [--json]                          List live sessions (marks yours); --all adds the sleeping ones
   velox msg [--from <session>] <to> <text>             Send a direct message to another session
   velox read <session> [lines]                         Read recent terminal output (default 60 lines)
   velox graph [--json]                                 Show session leader/vassal graph and traffic
@@ -451,12 +451,15 @@ switch ($cmd.ToLowerInvariant()) {
     }
     { $_ -in @("list", "ls") } {
         $jsonOut = $false
+        $all = $false
         foreach ($a in $rest) {
             if ($a -eq "--json") { $jsonOut = $true }
+            elseif ($a -in @("-a", "--all")) { $all = $true }
             elseif ($a -in @("-h", "--help")) { Show-Usage; exit 0 }
             else { Fail "Unknown argument for 'velox list': $a" 2 }
         }
-        $res = Invoke-VeloxMcp -ToolName "session_list" -Arguments @{}
+        # Scripts read --json, so it keeps every session.
+        $res = Invoke-VeloxMcp -ToolName "session_list" -Arguments @{ all = ($all -or $jsonOut) }
         Write-ToolResult -Result $res -JsonOutput $jsonOut
         exit 0
     }
@@ -915,6 +918,7 @@ mod tests {
         let ps1 = std::fs::read_to_string(dir.join("velox.ps1")).unwrap();
         assert!(ps1.contains("X-Velox-Session"));
         assert!(ps1.contains("session_list"));
+        assert!(ps1.contains("--all"));
         assert!(ps1.contains("session_send"));
         assert!(ps1.contains("session_graph"));
         assert!(ps1.contains("session_set_leader"));

@@ -79,7 +79,7 @@ Coordinate local Velox agent sessions: spawn isolated worker sessions in git wor
 | `team-local-message` | Event: emits `LocalMessageEvent` on queued/delivered/failed direct messages. |
 | `session-relayed` | Event: emits `{ oldSessionId, newSessionId, account }` when a relay finishes transfer. `account` is the new account, or `null` when it did not change. |
 | `account-relay-blocked` | Event: emits `{ sessionId, resetsAt }` when a session is running out of usage and no account has room. |
-| `velox list` | CLI (`ls` alias): lists live sessions (calls `session_list`). |
+| `velox list` | CLI (`ls` alias): lists live sessions and counts the sleeping ones (`--all` lists them, `--json` always has every session; calls `session_list`). |
 | `velox msg` | CLI (`send` alias): sends a direct message (`--from`, `--json`, calls `session_send`). |
 | `velox read` | CLI: reads recent terminal output (`lines`, default 60, calls `team_read_session`). |
 | `velox graph` | CLI: shows session leader/vassal graph (calls `session_graph`). |
@@ -90,7 +90,7 @@ Coordinate local Velox agent sessions: spawn isolated worker sessions in git wor
 | `velox remove` | CLI (`rm` alias): deletes caller's workers (`--discard`, calls `session_remove`). |
 | `velox relay` | CLI: starts context relay from `--file <handoff.md>` (calls `session_relay`). |
 | `velox progress` | CLI: reports `<done>/<total> ["<label>"]` or `--clear` (calls `session_progress`). |
-| `session_list` | MCP tool: lists non-exited local sessions with branch and leader metadata. |
+| `session_list` | MCP tool: lists live local sessions with branch and leader metadata. Sleeping ones are only counted, except the caller's leader and workers; `all: true` lists them. |
 | `session_send` | MCP tool: sends a direct message to a local session. |
 | `session_graph` | MCP tool: returns the session hierarchy graph snapshot. |
 | `session_set_leader` | MCP tool: pins a leader, `none`, or `auto` for a session. |

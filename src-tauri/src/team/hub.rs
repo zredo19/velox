@@ -4213,7 +4213,9 @@ fn format_spawned_task_prompt(task: &str, leader_id: &str) -> String {
     let trimmed = task.trim();
     let clean_leader = leader_id.replace(['\r', '\n', '"'], "");
     format!(
-        "{trimmed}\n\nCuando termines, avisa a tu líder con: velox msg \"{clean_leader}\" \"<resumen>\""
+        "{trimmed}\n\nCuando termines, avisa a tu líder con: velox msg \"{clean_leader}\" \"<resumen>\"\n\
+         El resumen va corto: qué hiciste, qué comprobaste y con qué resultado, y qué falló o falta. Los detalles largos van en el commit o en un archivo.\n\
+         Después cierra con una sola línea, como \"Listo, ya avisé al líder\": el usuario lee al líder, no esta sesión. Si velox msg falla, deja aquí el resumen completo. Si el usuario te escribe directamente, respóndele normal."
     )
 }
 
@@ -6186,6 +6188,7 @@ mod render_tests {
         assert!(inner.contains(
             "Cuando termines, avisa a tu líder con: velox msg \"leader-1111\" \"<resumen>\""
         ));
+        assert!(inner.contains("Si velox msg falla, deja aquí el resumen completo"));
 
         // 3. Worker requesting a sub-worker sets `requester_leader_title = Some("Lead")` and
         //    counts toward the SAME max_spawned=2 limit when approved.
