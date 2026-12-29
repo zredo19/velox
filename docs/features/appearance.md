@@ -17,7 +17,7 @@ Visual themes, animated canvas backgrounds, light/dark color mode, decorative fr
 - **Tests:** `tests/themes.test.ts`, `tests/themeContrast.test.ts`, `tests/themePickerState.test.ts`, `tests/lightChrome.test.ts`.
 
 ### Animated backgrounds and frame budget
-- **What it does:** Renders a 4-layer animated canvas scene behind both the terminal and the translucent sidebar for themes with `hasScene: true`. Static themes (`default` and `alabaster`) render no canvas.
+- **What it does:** Renders a 4-layer animated canvas scene behind both the terminal and the glass sidebar (a thin veil with a sheen and a lit rim, never `backdrop-filter`) for themes with `hasScene: true`. Static themes (`default` and `alabaster`) render no canvas.
 - **Works like this:**
   - Uses a Web Worker with `OffscreenCanvas` (`transferControlToOffscreen`) when available so frame rendering never blocks xterm on the main thread; falls back to the main thread if worker creation fails.
   - Theme switches hot-swap inside the existing worker rather than respawning it.

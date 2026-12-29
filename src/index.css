@@ -864,32 +864,67 @@ main[data-velox-scene-main] {
   transform: translate3d(-40px, 0, 0) scale(0.98);
 }
 
-/* The sidebar is a panel of its own, floating over the sky with air on every side. One even
- * veil, no blur, so the stars stay sharp and free behind it. */
+/* The sidebar is a pane of glass floating over the sky, with air on every side: a thin veil of
+ * the theme's surface, a sheen from the top left and a rim that catches the light. Nothing here
+ * blurs what is behind: over an animated sky that would redraw the panel on every frame. */
 .velox-sidebar {
+  --glass-light: var(--velox-ink);
+  --glass-sheen: 9%;
+  --glass-rim: 34%;
+  --glass-tint: 12%;
   position: relative;
   z-index: 20;
   height: calc(100% - 8px);
   margin-left: 8px;
   border-radius: 20px;
   background-color: var(--velox-surface);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 7%, transparent),
-    inset 0 1px 0 color-mix(in srgb, var(--velox-ink) 6%, transparent);
+  background-image:
+    linear-gradient(
+      158deg,
+      color-mix(in srgb, var(--glass-light) var(--glass-sheen), transparent) 0%,
+      transparent 34%
+    ),
+    linear-gradient(
+      338deg,
+      color-mix(in srgb, var(--velox-accent) var(--glass-tint), transparent) 0%,
+      transparent 38%
+    );
+}
+
+/* The rim: bright at the top left, almost gone in the middle, the accent's color at the bottom. */
+.velox-sidebar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background-image: linear-gradient(
+    158deg,
+    color-mix(in srgb, var(--glass-light) var(--glass-rim), transparent) 0%,
+    color-mix(in srgb, var(--velox-ink) 9%, transparent) 32%,
+    color-mix(in srgb, var(--velox-ink) 7%, transparent) 68%,
+    color-mix(in srgb, var(--velox-accent) 40%, transparent) 100%
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
 }
 
 [data-velox-scene] .velox-sidebar {
-  background-color: color-mix(in srgb, var(--velox-surface) 78%, transparent);
+  background-color: color-mix(in srgb, var(--velox-surface) 40%, transparent);
 }
 
 [data-color-mode="light"] .velox-sidebar {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--velox-ink) 9%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  --glass-light: #fff;
+  --glass-sheen: 48%;
+  --glass-rim: 95%;
+  --glass-tint: 7%;
 }
 
 [data-color-mode="light"] [data-velox-scene] .velox-sidebar {
-  background-color: color-mix(in srgb, var(--velox-surface) 66%, transparent);
+  background-color: color-mix(in srgb, var(--velox-surface) 38%, transparent);
 }
 
 /* ---- The tinted pill: whatever is chosen or primary, in the sidebar and the title bar ---- */
