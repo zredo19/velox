@@ -253,8 +253,8 @@ pub fn pr_watch_list(state: State<'_, AppState>) -> Vec<crate::pr_watch::PrWatch
 pub async fn pr_watch_refresh(
     state: State<'_, AppState>,
     path: String,
-) -> Option<crate::pr_watch::PrWatchEntry> {
-    state.pr_watch.refresh_path(&path).await
+) -> VeloxResult<Option<crate::pr_watch::PrWatchEntry>> {
+    Ok(state.pr_watch.refresh_path(&path).await)
 }
 
 #[tauri::command(async)]
