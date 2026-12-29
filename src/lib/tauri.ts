@@ -498,7 +498,11 @@ function createDevMockApi() {
       `╰${"─".repeat(boxWidth)}╯\x1b[0m\r\n\r\n` +
       `\x1b[90m  cwd:\x1b[0m ${s.cwd}\r\n` +
       `\x1b[90m  tip:\x1b[0m Press \x1b[1mCtrl+K\x1b[0m for Command Palette · \x1b[1mCtrl+/\x1b[0m for Shortcuts\r\n\r\n` +
-      `${color}❯\x1b[0m `
+      (s.agentKind === "claude"
+        ? // Its input box and status line, which the progress is written after.
+          `\x1b[90m${"─".repeat(boxWidth)}\x1b[0m\r\n❯ \r\n\x1b[90m${"─".repeat(boxWidth)}\x1b[0m\r\n` +
+          `  \x1b[38;2;255;107;128m⏵⏵ bypass permissions on\x1b[0m · \x1b[36m1 shell\x1b[0m\x1b[2A\r\x1b[2C`
+        : `${color}❯\x1b[0m `)
     );
   };
 

@@ -59,6 +59,8 @@ pub struct CiJob {
 #[serde(rename_all = "camelCase")]
 pub struct CiRun {
     pub id: u64,
+    /// `owner/name`, so the UI can keep asking about this run alone.
+    pub repo: String,
     pub name: String,
     pub status: String,
     pub conclusion: Option<String>,
@@ -179,6 +181,7 @@ pub fn session_ci(cwd: &Path, refs: &[CiRef]) -> Result<Vec<CiRun>, String> {
     let runs = found
         .into_iter()
         .map(|(repo, mut run, workflow_id)| {
+            run.repo = repo.slug.clone();
             if run.status != "completed" {
                 run.jobs = repo
                     .get(&format!("actions/runs/{}/jobs?per_page=100", run.id))
@@ -391,6 +394,7 @@ fn parse_run(v: &Value) -> Option<(CiRun, u64)> {
     let id = v.get("id")?.as_u64()?;
     let run = CiRun {
         id,
+        repo: String::new(),
         name: optional_text(v, "name").unwrap_or_else(|| text(v, "display_title")),
         status: text(v, "status"),
         conclusion: optional_text(v, "conclusion"),

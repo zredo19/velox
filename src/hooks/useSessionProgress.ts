@@ -5,6 +5,7 @@ import {
   ciProgress,
   TestCounter,
   type CiProgress,
+  type CiRun,
   type TaskProgress,
   type TestProgress,
 } from "../lib/sessionProgress";
@@ -84,6 +85,17 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
       return now - finishedAt.get(key)! < RESULT_MS;
     };
 
+    const showCi = (runs: CiRun[]) => {
+      const now = Date.now();
+      ci = ciPoller
+        .visible(runs, now)
+        .slice(0, MAX_CI_ITEMS)
+        .map((r) => ciProgress(r, now));
+      publish();
+    };
+    // GitHub takes seconds to answer: a pane that comes back starts with what was known.
+    showCi(ciPoller.known);
+
     const readTests = async (now: number): Promise<TestProgress | null> => {
       const cursors = Object.fromEntries([...files].map(([id, f]) => [id, f.end]));
       const chunks = await veloxApi.progressOutputs(sessionId, cursors).catch(() => []);
@@ -147,12 +159,7 @@ export function useSessionProgress(sessionId: string, enabled: boolean): Session
       );
       ciBusy = false;
       if (disposed) return;
-      const now = Date.now();
-      ci = ciPoller
-        .visible(runs, now)
-        .slice(0, MAX_CI_ITEMS)
-        .map((r) => ciProgress(r, now));
-      publish();
+      showCi(runs);
       if (ciAgain) {
         // A link may have appeared meanwhile.
         ciAgain = false;

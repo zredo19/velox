@@ -319,8 +319,9 @@ test("CI: a re-run of the same run shows its own result", () => {
   const old = ciRun(2, "completed");
   assert.deepEqual(poller.visible([first, old], 0), [first]);
   assert.equal(poller.visible([{ ...first, status: "completed" }], 10_000).length, 1);
-  assert.equal(poller.visible([{ ...first, status: "completed" }], 40_000).length, 0);
-  assert.equal(poller.visible([second], 50_000).length, 1);
+  assert.equal(poller.visible([{ ...first, status: "completed" }], 60_000).length, 1);
+  assert.equal(poller.visible([{ ...first, status: "completed" }], 75_000).length, 0);
+  assert.equal(poller.visible([second], 80_000).length, 1);
   assert.equal(poller.visible([{ ...second, status: "completed" }], 300_000).length, 1);
 });
 
@@ -339,4 +340,41 @@ test("a redrawn list of many links wakes the strip only once per link", () => {
   for (let i = 0; i < 5; i++) for (const line of list) feedSessionOutput("many", encode(line), false);
   assert.equal(woken, 6);
   assert.equal(ciRefs("many").length, 4);
+});
+
+test("CI: a run still going is followed after its link is pushed out by newer ones", async () => {
+  const other: CiRef = { ...pr, id: 12 };
+  const asked: string[] = [];
+  let status = "in_progress";
+  const poller = new CiPoller(async (refs) => {
+    asked.push(refs.map((r) => `${r.kind}${r.id}`).join());
+    if (refs.some((r) => r.id === pr.id || r.kind === "run"))
+      return [{ ...ciRun(7, status), repo: pr.repo }];
+    return [];
+  });
+  await poller.poll([pr], true, 1_000_000);
+  const runs = await poller.poll([other], true, 1_020_000);
+  assert.deepEqual(runs.map((r) => r.id), [7]);
+  assert.ok(asked.includes("run7"));
+  poller.visible(runs, 1_020_000);
+
+  status = "completed";
+  const done = await poller.poll([other], true, 1_040_000);
+  assert.equal(poller.visible(done, 1_040_000)[0]?.status, "completed");
+  const later = await poller.poll([other], true, 1_060_000);
+  assert.equal(poller.visible(later, 1_060_000).length, 1, "its result stays for a moment");
+});
+
+test("CI: the last answer is there at once when the strip comes back", async () => {
+  const poller = new CiPoller(async () => [ciRun(1, "in_progress")]);
+  assert.deepEqual(poller.known, []);
+  await poller.poll([], true, 1_000_000);
+  assert.deepEqual(poller.known.map((r) => r.id), [1]);
+});
+
+test("CI: running runs come before finished ones", () => {
+  const poller = new CiPoller(async () => []);
+  poller.visible([ciRun(1, "in_progress"), ciRun(2, "in_progress")], 0);
+  const shown = poller.visible([ciRun(1, "completed"), ciRun(2, "in_progress")], 1_000);
+  assert.deepEqual(shown.map((r) => r.id), [2, 1]);
 });
