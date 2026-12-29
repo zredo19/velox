@@ -7,7 +7,6 @@
 
 pub mod logic;
 
-use crate::commands::notify::notify_attention;
 use crate::domain::agent::AgentKind;
 use crate::domain::config::velox_config_dir;
 use crate::domain::session::{SessionRecord, SessionStatus};
@@ -33,6 +32,8 @@ use tauri::{AppHandle, Emitter};
 
 /// Event emitted to the frontend whenever a watched PR's visible state changes.
 pub const EVT_PR_WATCH_UPDATED: &str = "pr-watch-updated";
+/// Event asking the frontend to show a notification: the interface language is only known there.
+pub const EVT_PR_WATCH_NOTICE: &str = "pr-watch-notice";
 /// File inside `%APPDATA%/velox/` persisting attempt counters across restarts.
 const STATE_FILE: &str = "pr-watch.json";
 /// How often the scheduler checks for due PRs or newly opened sessions.
@@ -40,6 +41,23 @@ const LOOP_TICK_SECS: u64 = 15;
 /// Wait before probing a repo/branch that previously had no open PR.
 const DISCOVERY_INTERVAL_SECS: u64 = 180;
 const SCREEN_BYTES: usize = 256 * 1024;
+
+/// Payload of [`EVT_PR_WATCH_NOTICE`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PrWatchNotice {
+    kind: PrWatchNoticeKind,
+    number: u64,
+    attempts: u32,
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PrWatchNoticeKind {
+    Ready,
+    Exhausted,
+}
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -154,7 +172,9 @@ impl PrWatchService {
         *lock(&self.app_handle) = Some(app);
         let svc = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(LOOP_TICK_SECS));
+            // First check after one full tick: a notice sent before the window loads would be lost.
+            let tick = Duration::from_secs(LOOP_TICK_SECS);
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
             loop {
                 ticker.tick().await;
                 if svc.stop.load(Ordering::Relaxed) {
@@ -502,13 +522,7 @@ impl PrWatchService {
                 let path = state_path();
                 let _ = tokio::task::spawn_blocking(move || save_persisted(&path, &to_save)).await;
                 if notifications_enabled {
-                    if let Some(app) = lock(&self.app_handle).clone() {
-                        let title = format!("PR #{} still failing", status.number);
-                        let body = format!(
-                            "Reached {MAX_AUTO_ATTEMPTS} automatic attempts. Open Velox to review."
-                        );
-                        let _ = notify_attention(app, title, body, owner_id.clone());
-                    }
+                    self.emit_notice(PrWatchNoticeKind::Exhausted, status.number, owner_id.clone());
                 }
             }
             AutoAction::NotifyReady => {
@@ -521,12 +535,7 @@ impl PrWatchService {
                 let path = state_path();
                 let _ = tokio::task::spawn_blocking(move || save_persisted(&path, &to_save)).await;
                 if notifications_enabled {
-                    if let Some(app) = lock(&self.app_handle).clone() {
-                        let title = format!("PR #{} is ready", status.number);
-                        let body =
-                            "All checks are green and no review threads are open.".to_string();
-                        let _ = notify_attention(app, title, body, owner_id.clone());
-                    }
+                    self.emit_notice(PrWatchNoticeKind::Ready, status.number, owner_id.clone());
                 }
             }
         }
@@ -548,6 +557,18 @@ impl PrWatchService {
             waiting_for_idle: target.waiting_for_idle,
             status: target.status.clone(),
         })
+    }
+
+    fn emit_notice(&self, kind: PrWatchNoticeKind, number: u64, session_id: Option<String>) {
+        if let Some(app) = lock(&self.app_handle).clone() {
+            let notice = PrWatchNotice {
+                kind,
+                number,
+                attempts: MAX_AUTO_ATTEMPTS,
+                session_id,
+            };
+            let _ = app.emit(EVT_PR_WATCH_NOTICE, &notice);
+        }
     }
 
     fn emit_if_changed(&self) {

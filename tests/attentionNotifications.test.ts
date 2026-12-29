@@ -5,6 +5,7 @@ import { en } from "../src/i18n/en.ts";
 import { es } from "../src/i18n/es.ts";
 import {
   buildAttentionNotification,
+  buildPrWatchNotification,
   classifyAttention,
   createAttentionBatcher,
   isSessionInView,
@@ -196,4 +197,19 @@ test("forget drops a queued session; dispose cancels the pending flush", () => {
   batcher.dispose();
   clock.advance(5000);
   assert.equal(flushed.length, 1);
+});
+
+test("buildPrWatchNotification: follows the interface language", () => {
+  const ready = { kind: "ready", number: 21, attempts: 2, sessionId: "a" } as const;
+  const exhausted = { ...ready, kind: "exhausted" } as const;
+  assert.deepEqual(buildPrWatchNotification(ready, tEs), {
+    title: "El PR #21 está listo",
+    body: "Todos los checks pasaron y no quedan comentarios de revisión abiertos.",
+  });
+  assert.deepEqual(buildPrWatchNotification(exhausted, tEs), {
+    title: "El PR #21 sigue fallando",
+    body: "Velox ya usó sus 2 intentos automáticos. Ábrelo para revisarlo.",
+  });
+  assert.equal(buildPrWatchNotification(ready).title, "PR #21 is ready");
+  assert.equal(buildPrWatchNotification(exhausted).title, "PR #21 is still failing");
 });

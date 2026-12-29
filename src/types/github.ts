@@ -64,6 +64,14 @@ export interface GhIssueDetail {
   bodyTruncated: boolean;
 }
 
+/** Payload of `pr-watch-notice`; mirrors `PrWatchNotice` in `src-tauri/src/pr_watch/mod.rs`. */
+export interface PrWatchNotice {
+  kind: "ready" | "exhausted";
+  number: number;
+  attempts: number;
+  sessionId: string | null;
+}
+
 /** Mirrors `src-tauri/src/pr_watch/mod.rs`. */
 export interface PrWatchEntry {
   key: string;
