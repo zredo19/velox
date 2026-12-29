@@ -1,9 +1,17 @@
 name: CI
 
 # Runs every test on each pull request and leaves its velox.exe ready to download, so nobody has
-# to build on their own PC.
+# to build on their own PC. On main it only refreshes the compiled dependencies: a pull request can
+# read the cache of main, but not the one of another pull request.
 on:
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "landing/**"
+      - "deploy/**"
+  push:
+    branches: [main]
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -21,6 +29,8 @@ permissions:
 jobs:
   frontend:
     name: Frontend build and tests
+    # The release workflow already runs these on main.
+    if: github.event_name != 'push'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -56,6 +66,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+          # About 1.4 GB per pull request, which only that one could use, would push out main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       # Tauri embeds dist/ when it compiles.
       - run: pnpm build
@@ -86,6 +98,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+          # About 1.4 GB per pull request, which only that one could use, would push out main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # Same version rule as scripts/build-release.ps1: the newest release this branch contains.
@@ -101,6 +115,7 @@ jobs:
         working-directory: src-tauri
         run: cargo build --release --features custom-protocol
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
         with:
           name: velox-exe
           path: src-tauri/target/release/velox.exe
