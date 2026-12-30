@@ -60,8 +60,8 @@ describe("light chrome parity", () => {
     assert.match(css, /@keyframes velox-row-actions-in \{\s*from \{[^}]*visibility: hidden/);
   });
 
-  it("keeps the light title bar crumb translucent and the lit row of Settings", () => {
-    assert.match(ruleBody('[data-color-mode="light"] .velox-titlebar-crumb'), /var\(--velox-modal-bg\)/);
+  it("keeps the light title bar capsules translucent and the lit row of Settings", () => {
+    assert.match(ruleBody('[data-color-mode="light"] .velox-capsule'), /var\(--velox-modal-bg\)/);
     const activeRow = ruleBody(
       '[data-color-mode="light"] .velox-row-active,\n[data-color-mode="light"] .velox-row-active:hover',
     );

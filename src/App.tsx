@@ -66,7 +66,7 @@ import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
 import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
-import { openConnectorsPanel } from "./lib/connectors"; // == Lane K ==
+import { useAgentsInUse } from "./hooks/useAgentsInUse";
 import type { SettingsSectionId } from "./components/SettingsModal"; // == Lane J ==
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
@@ -1361,6 +1361,7 @@ export function App() {
   ]);
 
   const bannerError = error ?? teamError;
+  const usedAgents = useAgentsInUse(sessions);
 
   return (
     <div
@@ -1380,13 +1381,9 @@ export function App() {
         autoOrchestrate={config?.orchestration?.autoOrchestrate ?? false}
         onToggleAutoOrchestrate={handleToggleAutoOrchestrate}
         onOpenShortcuts={handleOpenShortcuts}
-        onCopyPath={handleCopyPath}
-        activeSession={selectedRemote ? null : activeSession}
         blockedCount={blockedCount}
         workingCount={workingCount}
         completedCount={completedCount}
-        mcpDrawerOpen={mcpDrawerOpen}
-        onToggleMcpDrawer={handleToggleMcpDrawer}
         graphOpen={graphOpen}
         onToggleGraph={handleToggleGraph}
         hudOn={hudState === "on"}
@@ -1395,7 +1392,6 @@ export function App() {
         onToggleChanges={handleToggleChanges}
         browserOpen={browserShown}
         onToggleBrowser={activeSessionId ? handleToggleBrowser : undefined}
-        onOpenConnectors={openConnectorsPanel}
         onOpenMobileSettings={handleOpenMobileSettings}
         onOpenSettings={handleOpenSettings}
         team={team}
@@ -1403,6 +1399,7 @@ export function App() {
         pendingIncomingCount={pendingIncoming.length}
         usageConfig={usageConfig}
         usageSnapshot={usageSnapshot}
+        usedAgents={usedAgents}
         onOpenUsage={handleOpenUsage}
       />
 

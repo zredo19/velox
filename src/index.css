@@ -31,9 +31,10 @@
   --velox-scrim: rgba(0, 0, 0, 0.16);
   /* Glass: the light that falls on it from the top left, and the accent that pools at the bottom. */
   --glass-light: color-mix(in srgb, var(--velox-ink) 68%, var(--velox-accent));
-  --glass-sheen: 17%;
-  --glass-rim: 62%;
-  --glass-tint: 20%;
+  --glass-sheen: 8%;
+  --glass-rim: 26%;
+  --glass-rim-end: 30%;
+  --glass-tint: 11%;
   --velox-shadow-modal: 0 28px 70px -20px rgba(0, 0, 0, 0.85);
   --velox-shadow-popover: 0 18px 40px -12px rgba(0, 0, 0, 0.80);
   --velox-shadow-toast: 0 14px 34px -10px rgba(0, 0, 0, 0.85);
@@ -343,6 +344,7 @@
   --glass-light: #FFFFFF;
   --glass-sheen: 70%;
   --glass-rim: 100%;
+  --glass-rim-end: 72%;
   --glass-tint: 11%;
   --velox-shadow-modal:
     0 28px 72px -18px color-mix(in srgb, var(--velox-accent) 20%, rgba(15, 23, 42, 0.24)),
@@ -917,7 +919,7 @@ main[data-velox-scene-main] {
     color-mix(in srgb, var(--glass-light) var(--glass-rim), transparent) 0%,
     color-mix(in srgb, var(--velox-ink) 14%, transparent) 30%,
     color-mix(in srgb, var(--velox-ink) 10%, transparent) 64%,
-    color-mix(in srgb, var(--velox-accent) 72%, transparent) 100%
+    color-mix(in srgb, var(--velox-accent) var(--glass-rim-end), transparent) 100%
   );
   mask:
     linear-gradient(#000 0 0) content-box exclude,
@@ -937,7 +939,7 @@ main[data-velox-scene-main] {
 }
 
 [data-velox-scene] .velox-sidebar {
-  background-color: color-mix(in srgb, var(--velox-surface) 24%, transparent);
+  background-color: color-mix(in srgb, var(--velox-surface) 32%, transparent);
 }
 
 [data-color-mode="light"] [data-velox-scene] .velox-sidebar {
@@ -1052,8 +1054,7 @@ main[data-velox-scene-main] {
 }
 
 /* The title bar has no surface: its controls float over the canvas in small lozenges of glass. */
-.velox-capsule,
-.velox-titlebar-crumb {
+.velox-capsule {
   background-color: color-mix(in srgb, var(--velox-ink) 5%, transparent);
   background-image: linear-gradient(
     180deg,
@@ -1243,10 +1244,6 @@ main[data-velox-scene-main] {
 }
 
 /* Calm Pastel Light Chrome: translucent theme-tinted veil, hairline rings */
-[data-color-mode="light"] .velox-titlebar-crumb {
-  background-color: color-mix(in srgb, var(--velox-modal-bg) 62%, transparent);
-}
-
 [data-color-mode="light"] .velox-row-active,
 [data-color-mode="light"] .velox-row-active:hover {
   background-color: color-mix(in srgb, var(--velox-modal-bg) 68%, transparent);

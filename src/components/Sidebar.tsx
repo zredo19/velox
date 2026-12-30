@@ -33,6 +33,7 @@ import {
 } from "../lib/sessionHierarchy";
 import { getSessionDropTarget } from "../lib/sessionDrop";
 import { useShowAgentCrew } from "../lib/agentCrewPref";
+import { useAgentsInUse } from "../hooks/useAgentsInUse";
 import {
   TeamSidebarSection,
   type SelectedRemoteTarget,
@@ -159,6 +160,7 @@ export const Sidebar = memo(function Sidebar({
 }: SidebarProps) {
   const t = useT();
   const showAgentCrew = useShowAgentCrew();
+  const usedAgents = useAgentsInUse(sessions);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
@@ -1399,6 +1401,7 @@ export const Sidebar = memo(function Sidebar({
         localMessages={localMessages}
         totalAwakeCount={totalAwakeCount}
         showAgentCrew={showAgentCrew}
+        usedAgents={usedAgents}
         onSelectSession={onSelectSession}
         onDismissLocalMessage={onDismissLocalMessage}
         onSleepIdleSessions={onSleepIdleSessions}

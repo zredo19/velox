@@ -126,6 +126,13 @@ export const SETTINGS_INDEX: readonly SettingIndexEntry[] = [
 
   // MCP
   {
+    id: "mcp-connectors",
+    section: "mcp",
+    titleKey: "connectors.title",
+    descKey: "settings.connectors.desc",
+    keywords: "connectors plug integrations github notion conectores integraciones",
+  },
+  {
     id: "mcp-gateway",
     section: "mcp",
     titleKey: "settings.mcp.enable",

@@ -10,7 +10,8 @@ import {
   usageLevel,
   visibleAccounts,
 } from "../lib/usage";
-import type { UsageAccount, UsageConfig, UsageSnapshot } from "../types/ipc";
+import { usageWorthShowing } from "../lib/agentsInUse";
+import type { AgentKind, UsageAccount, UsageConfig, UsageSnapshot } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
 import { ProfileMark } from "./sidebar/RowMarks";
 import { t, useT } from "../i18n";
@@ -76,10 +77,12 @@ const MEDIUM_WIDTH_METERS = 4;
 export const UsageMeters = memo(function UsageMeters({
   snapshot,
   config,
+  usedAgents,
   onOpen,
 }: {
   snapshot: UsageSnapshot | null;
   config: UsageConfig;
+  usedAgents: readonly AgentKind[];
   onOpen: () => void;
 }) {
   useT();
@@ -89,8 +92,9 @@ export const UsageMeters = memo(function UsageMeters({
   const hoverTimerRef = useRef<number | undefined>(undefined);
   const closeTimerRef = useRef<number | undefined>(undefined);
 
-  const accounts = snapshot ? visibleAccounts(snapshot.accounts, config) : [];
-  const highest = snapshot ? pickHighestUsageAccount(snapshot.accounts, config) : null;
+  const relevant = snapshot ? usageWorthShowing(snapshot.accounts, usedAgents) : [];
+  const accounts = visibleAccounts(relevant, config);
+  const highest = pickHighestUsageAccount(relevant, config);
 
   const mediumWidthIds = new Set(
     accounts

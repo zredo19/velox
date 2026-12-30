@@ -10,6 +10,7 @@ export interface SidebarFooterProps {
   localMessages: LocalMessageEvent[];
   totalAwakeCount: number;
   showAgentCrew: boolean;
+  usedAgents: readonly AgentKind[];
   onSelectSession: (id: string) => void;
   onDismissLocalMessage?: (id: string) => void;
   onSleepIdleSessions: () => void;
@@ -25,6 +26,7 @@ export const SidebarFooter = memo(function SidebarFooter({
   localMessages,
   totalAwakeCount,
   showAgentCrew,
+  usedAgents,
   onSelectSession,
   onDismissLocalMessage,
   onSleepIdleSessions,
@@ -175,6 +177,7 @@ export const SidebarFooter = memo(function SidebarFooter({
           }
         >
           <AgentCrew
+            usedAgents={usedAgents}
             onLaunch={onLaunchAgentKind}
             className={showHibernate ? "flex-1 min-w-0" : undefined}
           />
