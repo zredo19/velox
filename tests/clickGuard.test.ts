@@ -10,46 +10,36 @@ function pageWith(selector: string) {
   return page;
 }
 
-function click(page: EventTarget, detail = 1, whileHeld = () => {}): boolean {
+function click(page: EventTarget, { at = 0, detail = 1 } = {}): boolean {
   let reached = false;
   const onClick = () => (reached = true);
   page.addEventListener("click", onClick);
-  if (detail > 0) page.dispatchEvent(new Event("pointerdown"));
-  whileHeld();
+  if (detail > 0) {
+    page.dispatchEvent(Object.defineProperty(new Event("pointerdown"), "timeStamp", { value: at }));
+  }
   page.dispatchEvent(Object.defineProperty(new Event("click"), "detail", { value: detail }));
   page.removeEventListener("click", onClick);
   return reached;
 }
 
-test("clicks on what has just appeared are ignored for a moment", () => {
+test("clicks on what has just appeared are ignored, by the time of the press", () => {
   const page = pageWith(".request");
-  let time = 0;
-  ignoreClicksOn(".request", page, () => time);
+  ignoreClicksOn(".request", page, 0);
   assert.equal(click(page), false);
-  assert.equal(click(page), false, "the second half of a double click too");
-  time = CLICK_GUARD_MS;
-  assert.equal(click(page), true);
-});
-
-test("a button pressed in time but released late is ignored too", () => {
-  const page = pageWith(".request");
-  let time = 0;
-  ignoreClicksOn(".request", page, () => time);
-  time = CLICK_GUARD_MS - 100;
-  assert.equal(click(page, 1, () => (time = CLICK_GUARD_MS + 10)), false);
-  assert.equal(click(page), true);
+  assert.equal(click(page, { at: CLICK_GUARD_MS - 1 }), false);
+  assert.equal(click(page, { at: CLICK_GUARD_MS }), true);
 });
 
 test("the rest of the window keeps answering meanwhile", () => {
   const page = pageWith(".dialog");
-  ignoreClicksOn(".request", page, () => 0);
+  ignoreClicksOn(".request", page, 0);
   assert.equal(click(page), true);
 });
 
 test("a button pressed with the keyboard is never ignored", () => {
   const page = pageWith(".request");
-  ignoreClicksOn(".request", page, () => 0);
-  assert.equal(click(page, 0), true);
+  ignoreClicksOn(".request", page, 0);
+  assert.equal(click(page, { detail: 0 }), true);
 });
 
 test("a press on the card right after one on what covered it does not count", () => {

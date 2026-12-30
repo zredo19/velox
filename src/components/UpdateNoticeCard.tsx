@@ -44,7 +44,7 @@ function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => vo
       presses.press({
         overCard: x >= left && x <= right && y >= top && y <= bottom,
         onCard: card.contains(event.target as Node),
-        at: performance.now(),
+        at: event.timeStamp,
       });
     };
     window.addEventListener("pointerdown", onPress, true);
@@ -56,8 +56,8 @@ function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => vo
   }, [presses]);
 
   // Restart can show up where Update was, or the whole card under a click already on its way.
-  const canRestart = notice.kind === "ready" || (notice.kind === "available" && !!notice.staged);
-  useLayoutEffect(() => presses.hold(performance.now()), [presses, canRestart]);
+  const buttons = notice.kind === "available" ? `available ${!!notice.staged}` : notice.kind;
+  useLayoutEffect(() => presses.hold(performance.now()), [presses, buttons]);
 
   const { version } = notice;
   const percent =

@@ -11,13 +11,14 @@ export const CLICK_GUARD_MS = 1000;
 export function ignoreClicksOn(
   selector: string,
   page: EventTarget = window,
-  now: () => number = () => performance.now(),
+  from = performance.now(),
 ): void {
-  const until = now() + CLICK_GUARD_MS;
+  const until = from + CLICK_GUARD_MS;
   // Spelled out: Node only matches the listener to remove this way.
   const capture = { capture: true };
-  const onPress = () => {
-    if (now() < until) return;
+  const onPress = (event: Event) => {
+    // The time of the press itself: a busy window can handle it much later.
+    if (event.timeStamp < until) return;
     page.removeEventListener("pointerdown", onPress, capture);
     page.removeEventListener("click", onClick, capture);
   };
