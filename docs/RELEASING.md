@@ -19,7 +19,7 @@ Los cambios que solo tocan documentación, `landing/` o `deploy/` no publican ve
 
 ## Qué hace la app
 
-- Busca versiones nuevas 20 segundos después de abrir y luego cada 30 minutos. No descarga nada por su cuenta.
+- Busca versiones nuevas 20 segundos después de abrir y luego cada minuto (si falla, espera cada vez más, hasta 10 minutos). No descarga nada por su cuenta.
 - Si hay una, muestra arriba el botón **Actualizar Velox**. Al pulsarlo se descarga, con el avance en el mismo botón, y al terminar queda como **Reiniciar Velox**.
 - **Nunca se cierra sola:** instala al pulsar **Reiniciar Velox** o, si ya se descargó, al cerrar Velox.
 - Las compilaciones locales no llevan la clave pública, así que no se actualizan solas. En ellas el botón **Actualizar Velox** abre la página de descarga. `scripts/build-release.ps1` les pone como versión el último tag que contiene la rama (o `VELOX_BUILD_VERSION`).
