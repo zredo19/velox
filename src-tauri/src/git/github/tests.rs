@@ -112,6 +112,23 @@ fn merged_or_closed_pr_is_ignored() {
 }
 
 #[test]
+fn pr_view_with_sha_extracts_head_ref_oid() {
+    let json = json!({
+        "number": 12,
+        "state": "OPEN",
+        "url": "https://github.com/o/r/pull/12",
+        "headRefOid": "abc123def456",
+        "statusCheckRollup": []
+    })
+    .to_string();
+    let (number, url, sha, checks) = parse_pr_view_with_sha(&json).unwrap().unwrap();
+    assert_eq!(number, 12);
+    assert_eq!(url, "https://github.com/o/r/pull/12");
+    assert_eq!(sha, "abc123def456");
+    assert!(checks.is_empty());
+}
+
+#[test]
 fn pr_url_and_job_url_are_parsed() {
     assert_eq!(
         parse_pr_repo("https://github.com/o/r/pull/7"),

@@ -13,7 +13,11 @@ use crate::usage::{
 use chrono::DateTime;
 
 /// A window this full counts as used up: the worker would hit the limit almost at once.
-const EXHAUSTED_PERCENT: f64 = 95.0;
+pub(super) const EXHAUSTED_PERCENT: f64 = 95.0;
+/// A session only moves to an account with less than this used, so it does not move again soon.
+const RELAY_TARGET_PERCENT: f64 = 70.0;
+/// Agents whose usage Velox can read, so a session can move to them.
+const RELAY_KINDS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Agy, AgentKind::Codex];
 /// What a live worker counts for, in points of usage: its spending shows up in the numbers late,
 /// so without this a burst of spawns would all land on one account.
 const WORKER_PERCENT: f64 = 15.0;
@@ -406,6 +410,88 @@ impl Drop for AccountReservation<'_> {
     }
 }
 
+/// The fullest window of an account, as measured lately.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct AccountUse {
+    pub used: f64,
+    pub window: &'static str,
+    pub resets_at: Option<DateTime<Utc>>,
+}
+
+/// Name for people, e.g. "claude trabajo".
+pub(super) fn display_name(preset: &AgentPreset) -> String {
+    match &preset.profile {
+        Some(profile) => format!("{} {profile}", kind_name(preset.kind)),
+        None => kind_name(preset.kind).to_string(),
+    }
+}
+
+/// How full the account of `preset` is. `None` when that is not known well enough to act on.
+pub(super) fn account_use(
+    preset: &AgentPreset,
+    model: Option<&str>,
+    usage: &[UsageAccount],
+) -> Option<AccountUse> {
+    let account = usage_of(preset, usage);
+    [(WindowScope::Short, "5h"), (WindowScope::Long, "weekly")]
+        .into_iter()
+        .filter_map(|(scope, window)| {
+            let g = account_gauge(account, scope, model)?;
+            Some(AccountUse { used: g.used, window, resets_at: g.resets_at })
+        })
+        .max_by(|a, b| a.used.total_cmp(&b.used))
+}
+
+/// Accounts a session on `own` may move to: signed in, not excluded, and not the same account under
+/// another name.
+fn relay_presets(
+    own: &AgentPreset,
+    excluded: &[String],
+    presets: &[AgentPreset],
+    usage: &[UsageAccount],
+) -> Vec<AgentPreset> {
+    let mut closed: HashSet<String> = presets
+        .iter()
+        .filter(|p| excluded.contains(&p.id))
+        .map(|p| account_key(p, usage))
+        .collect();
+    closed.insert(account_key(own, usage));
+    presets
+        .iter()
+        .filter(|p| {
+            p.installed
+                && RELAY_KINDS.contains(&p.kind)
+                && !closed.contains(&account_key(p, usage))
+                && !is_signed_out(p)
+        })
+        .cloned()
+        .collect()
+}
+
+/// When the first account, `own` included, will have room for a session again.
+pub(super) fn next_room_at(
+    own: &AgentPreset,
+    excluded: &[String],
+    presets: &[AgentPreset],
+    usage: &[UsageAccount],
+) -> Option<DateTime<Utc>> {
+    let mut accounts = relay_presets(own, excluded, presets, usage);
+    accounts.push(own.clone());
+    accounts
+        .iter()
+        .filter_map(|p| {
+            let account = usage_of(p, usage);
+            let resets: Vec<Option<DateTime<Utc>>> = [WindowScope::Short, WindowScope::Long]
+                .into_iter()
+                .filter_map(|scope| account_gauge(account, scope, None))
+                .filter(|g| g.used >= RELAY_TARGET_PERCENT)
+                .map(|g| g.resets_at)
+                .collect();
+            resets.into_iter().collect::<Option<Vec<_>>>()?.into_iter().max()
+        })
+        .min()
+}
+
 /// Installed agents grouped by kind, e.g. `claude (2 accounts: personal 12% weekly, trabajo 96% 5h)`.
 /// Each account shows its fullest window, when known.
 pub(super) fn agents_summary(presets: &[AgentPreset], usage: &[UsageAccount]) -> String {
@@ -616,6 +702,47 @@ impl TeamHub {
                     .map(|d| d.to_rfc3339()),
             }),
         })
+    }
+
+    /// The account a session on `own` should move to: one of the same agent if any has room, else one
+    /// of another agent. With `reserve`, takes a place on it under the same lock, so sessions moving
+    /// together see each other; [`TeamHub::release_accounts`] frees it.
+    pub(super) fn relay_target(
+        &self,
+        own: &AgentPreset,
+        excluded: &[String],
+        model: Option<&str>,
+        reserve: Option<&str>,
+    ) -> Option<AgentPreset> {
+        let presets = self.sessions.list_presets();
+        let usage = self.recent_usage();
+        let open = relay_presets(own, excluded, &presets, &usage);
+        let mut tracker = self.spawn_tracker.lock().unwrap_or_else(|e| e.into_inner());
+        let load = self.account_load(&tracker, &presets, &usage);
+        let with_room = |kind: AgentKind| {
+            // Model names belong to one agent.
+            let model = model.filter(|_| kind == own.kind);
+            Self::account_candidates(kind, &load, &open, model, &usage)
+                .into_iter()
+                // Numbers that are missing or old do not prove there is room.
+                .filter(|c| c.short.is_some() || c.weekly.is_some())
+                .filter(|c| c.used() < RELAY_TARGET_PERCENT)
+                .collect::<Vec<_>>()
+        };
+        let mut accounts = with_room(own.kind);
+        if accounts.is_empty() {
+            accounts = RELAY_KINDS
+                .into_iter()
+                .filter(|k| *k != own.kind)
+                .flat_map(with_room)
+                .collect();
+        }
+        let (best, _) = choose_account(&accounts)?;
+        let target = open.iter().find(|p| p.id == best.preset_id)?.clone();
+        if let Some(request_id) = reserve {
+            tracker.reserved.insert(request_id.to_string(), target.id.clone());
+        }
+        Some(target)
     }
 
     /// Frees the places of requests that will not become workers.

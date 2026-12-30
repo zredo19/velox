@@ -17,6 +17,14 @@ export function decorBeat(timeMs: number): number {
   return Math.floor((performance.timeOrigin + timeMs) / BEAT_MS);
 }
 
+/**
+ * The wallpaper changes on every second beat. Its emblem and mascot glide a few pixels a second,
+ * and all its layers changing together is one frame for the browser instead of one per layer.
+ */
+export function sceneBeat(timeMs: number): number {
+  return Math.floor(decorBeat(timeMs) / 2);
+}
+
 /** Timing for a looping animation of about `durationMs` that only changes on a beat. */
 export function onDecorBeat(durationMs: number): { duration: number; easing: string } {
   const beats = Math.max(1, Math.round(durationMs / BEAT_MS));
@@ -26,15 +34,4 @@ export function onDecorBeat(durationMs: number): { duration: number; easing: str
 /** Where a loop of `durationMs` is at `timeMs`, so every loop changes on the same beats. */
 export function decorPhase(timeMs: number, durationMs: number): number {
   return (performance.timeOrigin + timeMs) % durationMs;
-}
-
-/** Puts an element's CSS animations on the beat, keeping their keyframes and easing curves. */
-export function stepOnDecorBeat(el: Element | null): void {
-  for (const animation of el?.getAnimations?.() ?? []) {
-    const { duration } = animation.effect?.getTiming() ?? {};
-    if (typeof duration !== "number" || duration <= 0) continue;
-    const timing = onDecorBeat(duration);
-    animation.effect?.updateTiming(timing);
-    animation.currentTime = decorPhase(Number(document.timeline.currentTime ?? 0), timing.duration);
-  }
 }

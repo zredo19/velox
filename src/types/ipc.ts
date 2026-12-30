@@ -49,6 +49,8 @@ export interface SessionRecord {
   spawnedBy?: string | null;
   /** Fresh session that took over this one's work. */
   relayedTo?: string | null;
+  /** Sessions whose work ended up in this one; messages to their IDs come here. */
+  relayedFrom?: string[];
 }
 
 // == Lane I ==
@@ -176,6 +178,8 @@ export interface VeloxConfig {
   // == Lane I ==
   git?: GitConfig;
   orchestration?: OrchestrationConfig;
+  /** Background pull request watcher (`[prWatch]` table in config.toml). */
+  prWatch?: PrWatchConfig;
 }
 
 // == Lane L: mobile server. Mirrors MobileConfig in config.rs and mobile/service.rs. ==
@@ -534,6 +538,11 @@ export interface GitConfig {
   worktreeRoot: string;
 }
 
+export interface PrWatchConfig {
+  /** Automatically send failed CI logs to the owning agent session (default: true). */
+  enabled: boolean;
+}
+
 export interface OrchestrationConfig {
   /** Maximum live agent-spawned worker sessions allowed at once (default: 6). */
   maxSpawned: number;
@@ -545,14 +554,27 @@ export interface OrchestrationConfig {
   maxWorkersPerTask: number;
   /** Context tokens at which a session hands over to a fresh one; 0 disables it. */
   relayTokens: number;
+  /** Used % of an account at which its sessions move to another one; 0 disables it (default: 90). */
+  relayUsagePercent: number;
+  /** Preset IDs of the accounts that never receive a session from another account. */
+  relayExcludedPresets: string[];
   /** Spread workers across agents and every account of each (default: true). */
   balanceAccounts: boolean;
 }
 
-/** A fresh session took over the work of one whose context was full. */
+/** A fresh session took over the work of one whose context or account was full. */
 export interface SessionRelayedEvent {
   oldSessionId: string;
   newSessionId: string;
+  /** Name of the account it moved to, when that changed. */
+  account?: string | null;
+}
+
+/** A session is running out of usage and no account has room for it. */
+export interface AccountRelayBlockedEvent {
+  sessionId: string;
+  /** When the first account gets room again (RFC 3339), if known. */
+  resetsAt: string | null;
 }
 
 export type SpawnRequestState = "pending" | "approved" | "rejected" | "expired";

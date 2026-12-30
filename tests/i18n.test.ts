@@ -40,5 +40,5 @@ test("detectLocale maps any Spanish variant to es and defaults to en", () => {
 test("translate uses the requested locale", () => {
   assert.equal(translate("es", "titlebar.search"), "Buscar…");
   assert.equal(translate("en", "titlebar.search"), "Search…");
-  assert.equal(translate("es", "titlebar.copyPath", { path: "C:\\p" }), "Copiar ruta: C:\\p");
+  assert.equal(translate("es", "titlebar.fullControl.one", { peer: "Ana" }), "Ana tiene control total");
 });

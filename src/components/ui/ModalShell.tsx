@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useT } from "../../i18n";
+import { useScrim } from "../../lib/scrim";
 import { useBackdropClose } from "../../lib/useBackdropClose";
 import { IconButton } from "./IconButton";
 
@@ -67,6 +68,7 @@ export function ModalShell({
   const autoId = useId();
   const labelId = titleId ?? `velox-modal-${autoId}`;
   const backdrop = useBackdropClose(onClose);
+  useScrim(open);
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ top: false, bottom: false });
@@ -95,7 +97,7 @@ export function ModalShell({
     };
   }, [open]);
 
-  // Scroll-edge shadows: recomputed only on scroll/resize of the body (no timers).
+  // Scroll-edge fades: recomputed only on scroll/resize of the body (no timers).
   useEffect(() => {
     if (!open) return;
     const body = bodyRef.current;
@@ -120,7 +122,7 @@ export function ModalShell({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--velox-z-modal)] flex items-center justify-center bg-[var(--velox-backdrop)] backdrop-blur-[5px] p-4 animate-velox-fade-in"
+      className="fixed inset-0 z-[var(--velox-z-modal)] flex items-center justify-center bg-[var(--velox-scrim)] backdrop-blur-[18px] backdrop-saturate-[1.35] p-4 animate-velox-fade-in"
       {...(closeOnBackdrop ? backdrop : {})}
       role="dialog"
       aria-modal="true"
@@ -129,7 +131,7 @@ export function ModalShell({
       <div
         ref={cardRef}
         tabIndex={-1}
-        className={`relative flex flex-col w-full ${WIDTH[width]} max-h-[min(86vh,calc(100vh-32px))] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] rounded-[var(--velox-radius-lg)] shadow-[var(--velox-shadow-modal)] overflow-hidden outline-none animate-velox-pop-in ${className}`}
+        className={`velox-glass relative flex flex-col w-full ${WIDTH[width]} max-h-[min(86vh,calc(100vh-32px))] bg-[var(--velox-modal-bg)] border border-[var(--velox-border-strong)] rounded-[20px] shadow-[var(--velox-shadow-modal)] overflow-hidden outline-none animate-velox-pop-in ${className}`}
       >
         <header className="shrink-0 flex items-start gap-3 px-5 py-3.5 border-b border-[var(--velox-border-subtle)]">
           {icon && (
@@ -161,20 +163,13 @@ export function ModalShell({
 
         <div className="relative flex-1 min-h-0 flex flex-col">
           <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-x-0 top-0 h-5 z-[var(--velox-z-raised)] bg-gradient-to-b from-[var(--velox-modal-bg)] via-[var(--velox-modal-bg)]/55 to-transparent transition-opacity duration-[var(--velox-dur-base)] ${
-              edges.top ? "opacity-100" : "opacity-0"
-            }`}
-          />
-          <div ref={bodyRef} className={`flex-1 min-h-0 overflow-y-auto ${padded ? "p-5" : ""} ${bodyClassName}`}>
+            ref={bodyRef}
+            data-more-above={edges.top || undefined}
+            data-more-below={edges.bottom || undefined}
+            className={`velox-scroll-fade flex-1 min-h-0 overflow-y-auto ${padded ? "p-5" : ""} ${bodyClassName}`}
+          >
             {children}
           </div>
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-x-0 bottom-0 h-6 z-[var(--velox-z-raised)] bg-gradient-to-t from-[var(--velox-modal-bg)] via-[var(--velox-modal-bg)]/70 to-transparent transition-opacity duration-[var(--velox-dur-base)] ${
-              edges.bottom ? "opacity-100" : "opacity-0"
-            }`}
-          />
         </div>
 
         {footer && (

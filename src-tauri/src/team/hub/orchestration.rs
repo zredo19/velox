@@ -1,10 +1,11 @@
 //! Auto-orchestration: what agents are told on each prompt, and the handover of a session whose
 //! context is full to a fresh one.
 
+use super::account_relay::AccountMove;
 use super::*;
 use crate::domain::config::OrchestrationConfig;
 use serde_json::json;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 
 /// Emitted once a fresh session has taken over: `{ oldSessionId, newSessionId }`.
 pub const EVT_SESSION_RELAYED: &str = "session-relayed";
@@ -13,21 +14,35 @@ const MAX_HANDOFF_BYTES: usize = 64 * 1024;
 const TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const RELAY_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const RELAY_HOLD_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a fresh session has to show it received the handoff before it is typed again.
+const HANDOFF_RECEIPT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(30)
+};
+const HANDOFF_ATTEMPTS: usize = 3;
+/// Length of the IDs shown to agents (`short_session_id`).
+const SHORT_ID_LEN: usize = 8;
 /// Lets the agent's stop hook return before its terminal goes away.
-const SLEEP_AFTER_STOP: Duration = Duration::from_secs(2);
+const CLOSE_AFTER_STOP: Duration = Duration::from_secs(2);
 
 /// Handover state of the session being replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RelayPhase {
-    /// The fresh session is starting. `stopped`: the old one already ended its turn.
-    Starting { stopped: bool },
-    /// Handed over; goes to sleep when its current turn ends.
-    SleepOnStop,
+    /// The fresh session is starting. `stopped`: the old one already ended its turn. `kept`: the
+    /// user wrote to it meanwhile, which the handoff does not have.
+    Starting { stopped: bool, kept: bool },
+    /// Handed over; closes when its current turn ends.
+    CloseOnStop,
+    /// Its last turn ended: closes in a moment.
+    Closing,
+    /// Handed over, but the user went on writing in it: it stays open until Velox restarts.
+    KeptOpen,
     /// Did not work: do not ask again on every turn.
     Failed,
 }
 
-fn str_field<'a>(payload: &'a Value, names: &[&str]) -> &'a str {
+pub(super) fn str_field<'a>(payload: &'a Value, names: &[&str]) -> &'a str {
     names
         .iter()
         .find_map(|n| payload.get(n).and_then(Value::as_str))
@@ -53,10 +68,53 @@ fn is_user_request(prompt: &str) -> bool {
         && !["/", "[Velox ·", "<task-notification"].iter().any(|x| p.starts_with(x))
 }
 
+/// The only text typed into a fresh session. The path goes last: what gets lost is the beginning.
+fn relay_prompt(title: &str, handoff: &Path) -> String {
+    format!(
+        "[Velox · relevo de contexto] You are taking over the session \"{}\". Before anything else, read this whole file and follow it: {}",
+        title.replace(['\r', '\n'], " "),
+        handoff.display()
+    )
+}
+
+fn prepend_to_file(path: &Path, text: &str) -> VeloxResult<()> {
+    std::fs::read_to_string(path)
+        .and_then(|rest| std::fs::write(path, format!("{text}\n\n---\n\n{rest}")))
+        .map_err(|e| VeloxError::InvalidInput(format!("Could not save the handoff: {e}")))
+}
+
 /// `cwd` is `folder` or is inside it.
-fn is_inside(cwd: &str, folder: &str) -> bool {
+pub(super) fn is_inside(cwd: &str, folder: &str) -> bool {
     let lower = |p: &str| PathBuf::from(p.replace('/', "\\").to_lowercase());
     lower(cwd).starts_with(lower(folder))
+}
+
+/// The session that took over the work of the one with ID `old_id`, which may be closed already.
+pub(super) fn successor_of<'a>(
+    sessions: &'a [SessionRecord],
+    old_id: &str,
+) -> Option<&'a SessionRecord> {
+    sessions
+        .iter()
+        .find(|s| s.relayed_from.iter().any(|id| id.eq_ignore_ascii_case(old_id)))
+}
+
+/// Same, from what someone typed as the ID: all of it, or at least the short form Velox shows.
+fn successor_by_query<'a>(sessions: &'a [SessionRecord], query: &str) -> Option<&'a SessionRecord> {
+    let q = query.trim().to_ascii_lowercase();
+    if let Some(found) = successor_of(sessions, &q) {
+        return Some(found);
+    }
+    if q.len() < SHORT_ID_LEN {
+        return None;
+    }
+    let mut matches = sessions.iter().filter(|s| {
+        s.relayed_from
+            .iter()
+            .any(|id| id.to_ascii_lowercase().starts_with(&q))
+    });
+    let found = matches.next()?;
+    matches.next().is_none().then_some(found)
 }
 
 /// Tokens in context after the last model reply of a Claude or AGY transcript. `None` when there
@@ -110,6 +168,44 @@ fn transcript_context_tokens(path: &Path) -> Option<u64> {
     context_tokens(&String::from_utf8_lossy(&bytes))
 }
 
+/// Where a Claude session was given the whole policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PolicyGiven {
+    /// Claude's own ID for the conversation: `/clear` starts another one.
+    conversation: String,
+    /// The policy text depends on it.
+    balance_accounts: bool,
+    /// How much of the transcript was already searched for a compaction.
+    searched: u64,
+}
+
+/// Looks for a compaction after byte `from` of a transcript. Returns whether there is one and the
+/// length of the file, or `None` when it cannot be read or is shorter than before.
+fn compacted_since(path: &Path, from: u64) -> Option<(bool, u64)> {
+    const MARK: &[u8] = b"\"subtype\":\"compact_boundary\"";
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < from {
+        return None;
+    }
+    // A little earlier, in case the mark was half written the last time.
+    let start = from.saturating_sub(MARK.len() as u64);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    for line in std::io::BufReader::new(file.take(len - start)).split(b'\n') {
+        if line.ok()?.windows(MARK.len()).any(|w| w == MARK) {
+            return Some((true, len));
+        }
+    }
+    Some((false, len))
+}
+
+/// What replaces [`policy_text`] while the conversation still holds it.
+fn policy_reminder(max: usize, live_workers: usize, agents: &str) -> String {
+    format!(
+        "[Velox auto-orchestration] Still on: the rules Velox gave you earlier in this conversation apply to this request too. Split it only if it has independent parts that each need several minutes; what the user says always wins. At most {max} live workers ({live_workers} now). Agents available: {agents}. Never push, open, or merge a PR without the user's yes. Do not mention this note."
+    )
+}
+
 /// `agents` is a summary of what is installed; `shared` the kinds workers are spread over;
 /// `example` an exact preset ID, when there is one.
 fn policy_text(
@@ -157,20 +253,27 @@ You are the leader of every worker you spawn. Do not poll them: do your own part
 }
 
 fn relay_request_text(tokens: u64, limit: u64, is_worker: bool) -> String {
+    format!(
+        "[Velox context relay] This conversation holds about {}k tokens; the user set the limit at {}k. Hand it over to a fresh session now:\n{}",
+        tokens / 1000,
+        limit / 1000,
+        handoff_steps(is_worker)
+    )
+}
+
+/// How an agent hands its session over, and when it should not.
+pub(super) fn handoff_steps(is_worker: bool) -> String {
     let skip = if is_worker {
         "you still have background processes or subagents running (wait for them first), or your task is finished and already reported to your leader"
     } else {
         "you still have background processes or subagents running (wait for them first)"
     };
     format!(
-        "[Velox context relay] This conversation holds about {}k tokens; the user set the limit at {}k. Hand it over to a fresh session now:\n\
-1. Write a Markdown handoff to a temporary file outside the repository: the user's original request and later corrections quoted verbatim, decisions and their reasons, current state (branch, commits, uncommitted changes, key files), check results, the exact next step, and any question still waiting for the user's answer. No secrets.\n\
+        "1. Write a Markdown handoff to a temporary file outside the repository: the user's original request and later corrections quoted verbatim, decisions and their reasons, current state (branch, commits, uncommitted changes, key files), check results, the exact next step, and any question still waiting for the user's answer. No secrets.\n\
    Make it enough to do the next step without opening anything else: copy in the few facts, values, commands, and code lines that step needs, and give any other source as a path with its line range and when it is needed. Never tell the fresh session to read a whole project document, log, or script. Aim for under 1,500 words; leave out finished work that no longer matters.\n\
 2. Run `velox relay --file \"<path>\"`.\n\
-3. When it succeeds, end your turn with one short line. Do no more work here: Velox moves your role, workers, and leader to the fresh session and puts this one to sleep.\n\
-Skip the relay only if {skip}.",
-        tokens / 1000,
-        limit / 1000
+3. When it succeeds, end your turn with one short line. Do no more work here: Velox moves your role, workers, and leader to the fresh session and closes this one.\n\
+Skip the relay only if {skip}."
     )
 }
 
@@ -188,7 +291,7 @@ fn stop_reply(agent: &str, text: String) -> Value {
 }
 
 impl TeamHub {
-    fn relay_phase(&self, session_id: &str) -> Option<RelayPhase> {
+    pub(super) fn relay_phase(&self, session_id: &str) -> Option<RelayPhase> {
         self.relays
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -196,7 +299,15 @@ impl TeamHub {
             .copied()
     }
 
-    fn set_relay_phase(&self, session_id: &str, phase: Option<RelayPhase>) {
+    /// The session is handing over, or already did: nothing new should be typed there.
+    pub(crate) fn is_relaying(&self, session_id: &str) -> bool {
+        matches!(
+            self.relay_phase(session_id),
+            Some(RelayPhase::Starting { .. } | RelayPhase::CloseOnStop | RelayPhase::Closing)
+        )
+    }
+
+    pub(super) fn set_relay_phase(&self, session_id: &str, phase: Option<RelayPhase>) {
         let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
         match phase {
             Some(p) => relays.insert(session_id.to_string(), p),
@@ -204,19 +315,40 @@ impl TeamHub {
         };
     }
 
-    /// Marks the handover as done; `true` when the old session already ended its turn and can go
-    /// to sleep now. One lock for check and update, so a `Stop` arriving meanwhile is not lost.
+    /// Marks the handover as done; `true` when the old session already ended its turn and can be
+    /// closed now. One lock for check and update, so a `Stop` arriving meanwhile is not lost.
     pub(super) fn close_relay(&self, session_id: &str) -> bool {
         let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
-        if relays.get(session_id) == Some(&RelayPhase::Starting { stopped: true }) {
-            relays.remove(session_id);
-            return true;
-        }
-        relays.insert(session_id.to_string(), RelayPhase::SleepOnStop);
-        false
+        let next = match relays.get(session_id) {
+            Some(RelayPhase::Starting { kept: true, .. }) => RelayPhase::KeptOpen,
+            Some(RelayPhase::Starting { stopped: true, .. }) => RelayPhase::Closing,
+            _ => RelayPhase::CloseOnStop,
+        };
+        relays.insert(session_id.to_string(), next);
+        next == RelayPhase::Closing
     }
 
-    /// `(worker, spawner)` for every session spawned by another one.
+    /// A session being replaced starts another turn: it must not close in the middle of it, nor at
+    /// all when the user asked for something there.
+    fn note_turn_during_relay(&self, session_id: &str, from_user: bool) {
+        let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(phase) = relays.get_mut(session_id) else {
+            return;
+        };
+        match phase {
+            RelayPhase::Starting { stopped, kept } => {
+                *stopped = false;
+                *kept |= from_user;
+            }
+            RelayPhase::CloseOnStop | RelayPhase::Closing => {
+                *phase = if from_user { RelayPhase::KeptOpen } else { RelayPhase::CloseOnStop };
+            }
+            RelayPhase::KeptOpen | RelayPhase::Failed => {}
+        }
+    }
+
+    /// `(worker, spawner)` for every session spawned by another one. A spawner that handed over is
+    /// the session that took its place.
     pub(super) fn spawned_pairs(
         tracker: &SpawnTracker,
         sessions: &[SessionRecord],
@@ -225,6 +357,7 @@ impl TeamHub {
             .iter()
             .filter_map(|s| {
                 let spawner = tracker.workers.get(&s.id).or(s.spawned_by.as_ref())?;
+                let spawner = successor_of(sessions, spawner).map_or(spawner, |now| &now.id);
                 Some((s.clone(), spawner.clone()))
             })
             .collect()
@@ -284,7 +417,39 @@ impl TeamHub {
         })
     }
 
-    fn orchestration_policy(&self, session_id: &str, sessions: &[SessionRecord]) -> String {
+    /// `true` when this prompt needs the whole policy: the first one of a conversation, or the
+    /// first one after it was compacted. AGY always does: how it shortens a conversation is unknown.
+    fn needs_whole_policy(&self, session_id: &str, agent: &str, payload: &Value) -> bool {
+        let conversation = str_field(payload, &["session_id"]);
+        if agent != "claude" || conversation.is_empty() {
+            return true;
+        }
+        let path = Path::new(str_field(payload, &["transcript_path"]));
+        let balance_accounts = self.sessions.orchestration().balance_accounts;
+        let mut given = self.policy_given.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = given
+            .get_mut(session_id)
+            .filter(|g| g.conversation == conversation && g.balance_accounts == balance_accounts)
+        {
+            if let Some((compacted, searched)) = compacted_since(path, last.searched) {
+                last.searched = searched;
+                return compacted;
+            }
+        }
+        let searched = std::fs::metadata(path).map_or(0, |m| m.len());
+        given.insert(
+            session_id.to_string(),
+            PolicyGiven { conversation: conversation.to_string(), balance_accounts, searched },
+        );
+        true
+    }
+
+    fn orchestration_policy(
+        &self,
+        session_id: &str,
+        sessions: &[SessionRecord],
+        whole: bool,
+    ) -> String {
         let live = self
             .workers_of(session_id, sessions)
             .iter()
@@ -293,6 +458,10 @@ impl TeamHub {
         let presets = self.sessions.list_presets();
         let usage = self.recent_usage();
         let agents = accounts::agents_summary(&presets, &usage);
+        if !whole {
+            let max = self.sessions.orchestration().max_workers_per_task;
+            return policy_reminder(max, live, &agents);
+        }
         let shared = sessions
             .iter()
             .find(|s| s.id == session_id)
@@ -308,8 +477,26 @@ impl TeamHub {
         )
     }
 
-    /// Answers an agent hook (`UserPromptSubmit`/`PreInvocation`/`Stop`) with the JSON it should
-    /// print, or `None` to stay out of the way.
+    /// The session ended a turn. `true` when it is being replaced, so nothing else is asked of it.
+    fn note_stop_during_relay(&self, session_id: &str) -> bool {
+        let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
+        match relays.get_mut(session_id) {
+            Some(RelayPhase::Starting { stopped, .. }) => {
+                *stopped = true;
+                true
+            }
+            Some(phase @ RelayPhase::CloseOnStop) => {
+                *phase = RelayPhase::Closing;
+                drop(relays);
+                self.close_soon(session_id);
+                true
+            }
+            Some(RelayPhase::Closing | RelayPhase::KeptOpen | RelayPhase::Failed) => true,
+            None => false,
+        }
+    }
+
+    /// Answers an agent hook with the JSON it should print, or `None` to stay out of the way.
     pub(super) fn handle_hook_event(
         &self,
         session_id: &str,
@@ -320,40 +507,51 @@ impl TeamHub {
         let session = sessions.iter().find(|s| s.id == session_id)?;
         let cfg = self.sessions.orchestration();
         let event = str_field(payload, &["hook_event_name", "hookEventName"]);
+        self.hooked_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_string());
 
+        if event == "PostToolUse" {
+            // Subagents share the session but cannot hand it over.
+            if !str_field(payload, &["agent_id"]).is_empty() {
+                return None;
+            }
+            return self.account_relay_request(session, payload, true).map(|text| {
+                json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": text } })
+            });
+        }
+        if event == "StopFailure" {
+            self.note_stop_during_relay(session_id);
+            self.relay_after_limit(session, payload);
+            return None;
+        }
         if event != "Stop" {
+            let prompt = str_field(payload, &["prompt", "lastUserInput"]);
+            self.note_handoff_receipt(session_id, prompt);
+            // AGY fires before every model call: only the first one of a prompt counts.
+            let is_new = agent != "agy" || {
+                let mut seen = self.agy_prompts.lock().unwrap_or_else(|e| e.into_inner());
+                let last = seen.insert(session_id.to_string(), prompt.to_string());
+                last.as_deref() != Some(prompt)
+            };
+            self.note_turn_during_relay(session_id, is_new && is_user_request(prompt));
+            if !is_new {
+                return self
+                    .account_relay_request(session, payload, true)
+                    .map(|text| prompt_reply(agent, text));
+            }
             if !cfg.auto_orchestrate || self.is_spawned_worker(session) {
                 return None;
             }
-            let prompt = str_field(payload, &["prompt", "lastUserInput"]);
-            if agent == "agy" {
-                // AGY fires before every model call: only the first one of a prompt counts.
-                let mut seen = self.agy_prompts.lock().unwrap_or_else(|e| e.into_inner());
-                if seen.get(session_id).is_some_and(|p| p == prompt) {
-                    return None;
-                }
-                seen.insert(session_id.to_string(), prompt.to_string());
-            }
-            return is_user_request(prompt)
-                .then(|| prompt_reply(agent, self.orchestration_policy(session_id, &sessions)));
+            return is_user_request(prompt).then(|| {
+                let whole = self.needs_whole_policy(session_id, agent, payload);
+                prompt_reply(agent, self.orchestration_policy(session_id, &sessions, whole))
+            });
         }
 
-        {
-            let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
-            match relays.get_mut(session_id) {
-                Some(RelayPhase::Starting { stopped }) => {
-                    *stopped = true;
-                    return None;
-                }
-                Some(RelayPhase::SleepOnStop) => {
-                    relays.remove(session_id);
-                    drop(relays);
-                    self.sleep_soon(session_id);
-                    return None;
-                }
-                Some(RelayPhase::Failed) => return None,
-                None => {}
-            }
+        if self.note_stop_during_relay(session_id) {
+            return None;
         }
         let reason = str_field(payload, &["terminationReason"]);
         let has_background = payload
@@ -361,12 +559,16 @@ impl TeamHub {
             .and_then(Value::as_array)
             .is_some_and(|t| !t.is_empty())
             || bool_field(payload, &["fullyIdle"]) == Some(false);
-        if !cfg.auto_orchestrate
-            || cfg.relay_tokens == 0
-            || bool_field(payload, &["stop_hook_active", "continuationActive"]) == Some(true)
+        if bool_field(payload, &["stop_hook_active", "continuationActive"]) == Some(true)
             || has_background
             || !(reason.is_empty() || reason == "NO_TOOL_CALL")
         {
+            return None;
+        }
+        if let Some(text) = self.account_relay_request(session, payload, false) {
+            return Some(stop_reply(agent, text));
+        }
+        if !cfg.auto_orchestrate || cfg.relay_tokens == 0 {
             return None;
         }
         let transcript = str_field(payload, &["transcript_path", "transcriptPath"]);
@@ -379,18 +581,42 @@ impl TeamHub {
         })
     }
 
-    fn sleep_soon(&self, session_id: &str) {
-        let sessions = Arc::clone(&self.sessions);
+    /// Closes a session whose work moved to a fresh one. The worktree moved too, and the agent's
+    /// conversation and the handoff file stay on disk.
+    fn close_soon(&self, session_id: &str) {
+        let Some(hub) = self.self_weak.upgrade() else {
+            return;
+        };
         let id = session_id.to_string();
         spawn_on_runtime(async move {
-            tokio::time::sleep(SLEEP_AFTER_STOP).await;
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(err) = sessions.sleep_session(&id) {
-                    tracing::warn!(session_id = %id, %err, "Could not put relayed session to sleep");
+            tokio::time::sleep(CLOSE_AFTER_STOP).await;
+            {
+                let mut relays = hub.relays.lock().unwrap_or_else(|e| e.into_inner());
+                if relays.get(&id) != Some(&RelayPhase::Closing) {
+                    return; // It started another turn meanwhile.
                 }
+                relays.remove(&id);
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                hub.close_relayed(&id);
+                hub.sync_local_sessions_now();
             })
             .await;
         });
+    }
+
+    fn close_relayed(&self, session_id: &str) {
+        let has_successor = successor_of(&self.sessions.list_sessions(), session_id).is_some();
+        let result = if has_successor && !self.was_cut_by_limit(session_id) {
+            self.sessions.close_session(session_id)
+        } else {
+            // The user closed the fresh session meanwhile, so this conversation is all that is left;
+            // or the agent could not write its own handoff, and something may be missing there.
+            self.sessions.sleep_session(session_id).map(|_| ())
+        };
+        if let Err(err) = result {
+            tracing::warn!(%session_id, %err, "Could not close a relayed session");
+        }
     }
 
     /// Puts one of the caller's own workers to sleep. Its conversation, worktree, and branch stay;
@@ -457,7 +683,7 @@ impl TeamHub {
         .map_err(|e| VeloxError::InvalidInput(format!("Removal interrupted: {e}")))?
     }
 
-    fn remove_worker_blocking(
+    pub(super) fn remove_worker_blocking(
         &self,
         worker: &SessionRecord,
         discard_uncommitted: bool,
@@ -497,13 +723,8 @@ impl TeamHub {
     }
 
     /// Starts handing `caller_id` over to a fresh session that reads `handoff`. Returns as soon as
-    /// the new session is opening; roles move once it is ready to receive the handoff.
+    /// the new session is opening; roles move once it received the handoff.
     pub(super) fn start_relay(&self, caller_id: &str, handoff: &str) -> VeloxResult<String> {
-        if !self.sessions.orchestration().auto_orchestrate {
-            return Err(VeloxError::InvalidInput(
-                "Auto-orchestration is off in Velox, so sessions are not relayed".to_string(),
-            ));
-        }
         let handoff = handoff.trim();
         if handoff.is_empty() || handoff.len() > MAX_HANDOFF_BYTES {
             return Err(VeloxError::InvalidInput(format!(
@@ -516,37 +737,67 @@ impl TeamHub {
             .into_iter()
             .find(|s| s.id == caller_id)
             .ok_or_else(|| VeloxError::SessionNotFound(caller_id.to_string()))?;
-        {
+        let previous = {
             let mut relays = self.relays.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(
                 relays.get(caller_id),
-                Some(RelayPhase::Starting { .. } | RelayPhase::SleepOnStop)
+                Some(RelayPhase::Starting { .. } | RelayPhase::CloseOnStop | RelayPhase::Closing)
             ) {
                 return Err(VeloxError::InvalidInput(
                     "This session is already being relayed. End your turn.".to_string(),
                 ));
             }
-            relays.insert(caller_id.to_string(), RelayPhase::Starting { stopped: false });
+            let starting = RelayPhase::Starting { stopped: false, kept: false };
+            relays.insert(caller_id.to_string(), starting)
+        };
+        match self.account_move(&old) {
+            Ok(account) => self.launch_relay(old, handoff, account),
+            Err(err) => {
+                self.set_relay_phase(caller_id, previous);
+                Err(err)
+            }
         }
+    }
 
+    /// Opens the fresh session, on the account of `account` when given, and hands over in the
+    /// background. The phase of `old` is already [`RelayPhase::Starting`].
+    pub(super) fn launch_relay(
+        &self,
+        old: SessionRecord,
+        handoff: &str,
+        account: Option<AccountMove>,
+    ) -> VeloxResult<String> {
+        let preset_id = account.as_ref().map(|a| a.target.id.as_str());
         let started = self.write_handoff(&old.id, handoff).and_then(|path| {
             self.sessions
-                .create_successor(&old.id, old.title.clone(), DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS)
+                .create_successor(
+                    &old.id,
+                    old.title.clone(),
+                    preset_id,
+                    DEFAULT_PTY_COLS,
+                    DEFAULT_PTY_ROWS,
+                )
                 .map(|new| (path, new))
         });
         let (path, new) = match started {
             Ok(v) => v,
             Err(err) => {
-                self.set_relay_phase(caller_id, Some(RelayPhase::Failed));
+                self.set_relay_phase(&old.id, Some(RelayPhase::Failed));
+                self.release_relay_account(&old.id);
                 return Err(err);
             }
         };
         if let Some(hub) = self.self_weak.upgrade() {
             hub.sync_local_sessions_now();
             let title = old.title.clone();
-            spawn_on_runtime(async move { hub.finish_relay(old, new, path).await });
+            spawn_on_runtime(async move {
+                let old_id = old.id.clone();
+                Arc::clone(&hub).finish_relay(old, new, path, account).await;
+                hub.release_relay_account(&old_id);
+            });
             return Ok(title);
         }
+        self.release_relay_account(&old.id);
         Err(VeloxError::InvalidInput("TeamHub is no longer active".to_string()))
     }
 
@@ -563,7 +814,13 @@ impl TeamHub {
         Ok(path)
     }
 
-    async fn finish_relay(self: Arc<Self>, old: SessionRecord, new: SessionRecord, handoff: PathBuf) {
+    async fn finish_relay(
+        self: Arc<Self>,
+        old: SessionRecord,
+        new: SessionRecord,
+        handoff: PathBuf,
+        account: Option<AccountMove>,
+    ) {
         let deadline = Instant::now() + RELAY_READY_TIMEOUT;
         let kind = loop {
             let current = self
@@ -583,34 +840,48 @@ impl TeamHub {
                     TargetReadiness::Wait(reason) => reason,
                 },
             };
-            self.fail_relay(&old, &handoff, &reason).await;
+            self.fail_relay(&old, &handoff, &reason, account.as_ref()).await;
             return;
         };
 
-        let (leader_id, workers) = self.transfer_roles(&old, &new);
-        let prompt = self.successor_prompt(&old, &new, &handoff, leader_id.as_deref(), &workers);
-        if let Err(err) = self.write_prompt_to_pty(&new.id, kind, &prompt).await {
-            tracing::warn!(session_id = %new.id, %err, "Could not deliver relay handoff; queueing it");
-            let retry = SendLocalMessageRequest {
-                to: new.id.clone(),
-                text: prompt,
-                from_session_id: None,
-                from_session_query: None,
-            };
-            if let Err(err) = self.send_local_message_inner(retry).await {
-                tracing::warn!(session_id = %new.id, %err, "Could not queue relay handoff");
-            }
+        // The old session keeps everything until the fresh one has the handoff, so a failure up to
+        // here changes nothing.
+        let leader_id = self.leader_of(&old.id);
+        let workers = self.workers_of(&old.id, &self.sessions.list_sessions());
+        let why = account.as_ref().map_or("its context was full", AccountMove::why);
+        let instructions =
+            self.successor_instructions(&old, &new, why, leader_id.as_deref(), &workers);
+        let delivered = match prepend_to_file(&handoff, &instructions) {
+            Ok(()) => self.deliver_handoff(&old, &new, kind, &handoff).await,
+            Err(err) => Err(err),
+        };
+        let handed_over = match delivered {
+            Ok(()) => self.transfer_roles(&old, &new, leader_id.as_deref()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = handed_over {
+            self.fail_relay(&old, &handoff, &err.to_string(), account.as_ref()).await;
+            return;
         }
 
         if self.close_relay(&old.id) {
-            self.sleep_soon(&old.id);
+            self.close_soon(&old.id);
         }
         self.sync_local_sessions_now();
         self.emit_event(
             EVT_SESSION_RELAYED,
-            &json!({ "oldSessionId": old.id, "newSessionId": new.id }),
+            &json!({
+                "oldSessionId": old.id,
+                "newSessionId": new.id,
+                "account": account.as_ref().map(|a| accounts::display_name(&a.target)),
+            }),
         );
 
+        // The leader may have been relayed too since then.
+        let leader_id = leader_id.map(|id| {
+            let sessions = self.sessions.list_sessions();
+            successor_of(&sessions, &id).map_or(id, |now| now.id.clone())
+        });
         let leader_is_live = leader_id.as_ref().is_some_and(|id| {
             self.sessions
                 .list_sessions()
@@ -618,10 +889,14 @@ impl TeamHub {
                 .any(|s| &s.id == id && is_live_status(s.status))
         });
         if let Some(leader) = leader_id.filter(|_| leader_is_live) {
+            let reason = account.as_ref().map_or_else(
+                || "llenó su contexto".to_string(),
+                |a| format!("cambió a la cuenta {} por el límite de uso", accounts::display_name(&a.target)),
+            );
             let notice = SendLocalMessageRequest {
                 to: leader,
                 text: format!(
-                    "Aviso de relevo: \"{}\" llenó su contexto y ahora sigue en una sesión nueva (id {}), con la misma tarea y rama. No tienes que hacer nada; escríbele con el mismo nombre.",
+                    "Aviso de relevo: \"{}\" {reason} y ahora sigue en una sesión nueva (id {}), con la misma tarea y rama. No tienes que hacer nada; escríbele con el mismo nombre.",
                     old.title, new.id
                 ),
                 from_session_id: Some(new.id.clone()),
@@ -633,9 +908,132 @@ impl TeamHub {
         }
     }
 
-    async fn fail_relay(&self, old: &SessionRecord, handoff: &Path, reason: &str) {
+    /// Tells the fresh session to read the handoff. Returns once it was received: the old session
+    /// closes after this. An agent that is still loading can drop what is typed into it, so when
+    /// its hooks reach Velox the prompt has to show up there, and is typed again if it does not.
+    async fn deliver_handoff(
+        &self,
+        old: &SessionRecord,
+        new: &SessionRecord,
+        kind: AgentKind,
+        handoff: &Path,
+    ) -> VeloxResult<()> {
+        let prompt = relay_prompt(&old.title, handoff);
+        let confirms = matches!(kind, AgentKind::Claude | AgentKind::Agy)
+            && self
+                .hooked_sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&old.id);
+        if !confirms {
+            return self.type_handoff(new, kind, prompt).await;
+        }
+
+        let marker = handoff
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.handoff_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(new.id.clone(), (marker, false));
+        let result = self.type_handoff_until_received(new, kind, &prompt).await;
+        self.handoff_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&new.id);
+        result
+    }
+
+    async fn type_handoff_until_received(
+        &self,
+        new: &SessionRecord,
+        kind: AgentKind,
+        prompt: &str,
+    ) -> VeloxResult<()> {
+        for attempt in 1..=HANDOFF_ATTEMPTS {
+            self.type_handoff(new, kind, prompt.to_string()).await?;
+            let deadline = Instant::now() + HANDOFF_RECEIPT_TIMEOUT;
+            while Instant::now() < deadline {
+                if self.handoff_received(&new.id) {
+                    return Ok(());
+                }
+                tokio::time::sleep(HANDOFF_RECEIPT_TIMEOUT / 100).await;
+            }
+            tracing::warn!(session_id = %new.id, attempt, "The fresh session did not confirm the relay handoff");
+        }
+        // Asleep, it cannot start on the same work later while the old session goes on with it.
+        let _ = self.sessions.sleep_session(&new.id);
+        Err(VeloxError::InvalidInput(
+            "the fresh session did not receive the handoff".to_string(),
+        ))
+    }
+
+    fn handoff_received(&self, session_id: &str) -> bool {
+        self.handoff_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .is_some_and(|(_, received)| *received)
+    }
+
+    fn note_handoff_receipt(&self, session_id: &str, prompt: &str) {
+        let mut receipts = self.handoff_receipts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((marker, received)) = receipts.get_mut(session_id) {
+            *received |= prompt.contains(marker.as_str());
+        }
+    }
+
+    /// Types the prompt into the fresh session, or queues it there when that is not possible now.
+    async fn type_handoff(
+        &self,
+        new: &SessionRecord,
+        kind: AgentKind,
+        prompt: String,
+    ) -> VeloxResult<()> {
+        let Err(err) = self.write_prompt_to_pty(&new.id, kind, &prompt).await else {
+            return Ok(());
+        };
+        tracing::warn!(session_id = %new.id, %err, "Could not deliver relay handoff; queueing it");
+        let retry = SendLocalMessageRequest {
+            to: new.id.clone(),
+            text: prompt,
+            from_session_id: None,
+            from_session_query: None,
+        };
+        // Longer than the queue itself keeps trying, so it always says how it went.
+        let max_wait = LOCAL_QUEUE_TIMEOUT + LOCAL_SEND_WAIT_TIMEOUT;
+        let receipt = self.send_local_message_waiting(retry, max_wait).await?;
+        if receipt.status != LocalMessageStatus::Delivered {
+            return Err(VeloxError::InvalidInput(
+                "the fresh session did not receive the handoff".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn leader_of(&self, session_id: &str) -> Option<String> {
+        self.session_graph_snapshot()
+            .nodes
+            .into_iter()
+            .find(|n| n.session_id == session_id)
+            .and_then(|n| n.leader_id)
+    }
+
+    async fn fail_relay(
+        &self,
+        old: &SessionRecord,
+        handoff: &Path,
+        reason: &str,
+        account: Option<&AccountMove>,
+    ) {
         tracing::warn!(session_id = %old.id, reason, "Context relay failed");
         self.set_relay_phase(&old.id, Some(RelayPhase::Failed));
+        if account.is_some_and(|a| a.after_limit) {
+            // Out of usage: a message there would only fail again.
+            self.report_blocked_move(old, None);
+            return;
+        }
         let notice = SendLocalMessageRequest {
             to: old.id.clone(),
             text: format!(
@@ -650,17 +1048,32 @@ impl TeamHub {
         }
     }
 
-    /// Moves everything that identifies `old` to `new`: title, worktree, flags, leader, workers.
+    /// Moves everything that identifies `old` to `new`: title, worktree, flags, ID, leader, workers.
+    /// Fails, changing nothing, when `new` is gone.
     fn transfer_roles(
         &self,
         old: &SessionRecord,
         new: &SessionRecord,
-    ) -> (Option<String>, Vec<SessionRecord>) {
+        leader: Option<&str>,
+    ) -> VeloxResult<()> {
+        // One at a time: a leader and its worker can be relayed at once.
+        static TRANSFER: Mutex<()> = Mutex::new(());
+        let _one_at_a_time = TRANSFER.lock().unwrap_or_else(|e| e.into_inner());
         let sessions = self.sessions.list_sessions();
+        let leader = leader.map(|id| successor_of(&sessions, id).map_or(id, |now| now.id.as_str()));
         let workers = self.workers_of(&old.id, &sessions);
         let old = sessions.iter().find(|s| s.id == old.id).unwrap_or(old);
         let archived_title = resolve_unique_spawn_title(&format!("{} (anterior)", old.title), &sessions);
 
+        let mut relayed_from = old.relayed_from.clone();
+        relayed_from.push(old.id.clone());
+        self.sessions.update_session(&new.id, &mut |s| {
+            s.title = old.title.clone();
+            s.worktree = old.worktree.clone();
+            s.shared = old.shared;
+            s.keep_awake = old.keep_awake;
+            s.relayed_from = relayed_from.clone();
+        })?;
         let update = |id: &str, f: &mut dyn FnMut(&mut SessionRecord)| {
             if let Err(err) = self.sessions.update_session(id, f) {
                 tracing::warn!(session_id = %id, %err, "Could not update session during relay");
@@ -673,12 +1086,7 @@ impl TeamHub {
             s.keep_awake = false;
             s.spawned_by = None;
             s.relayed_to = Some(new.id.clone());
-        });
-        update(&new.id, &mut |s| {
-            s.title = old.title.clone();
-            s.worktree = old.worktree.clone();
-            s.shared = old.shared;
-            s.keep_awake = old.keep_awake;
+            s.relayed_from.clear();
         });
         for worker in &workers {
             update(&worker.id, &mut |s| s.spawned_by = Some(new.id.clone()));
@@ -693,12 +1101,25 @@ impl TeamHub {
             }
         }
 
+        // Workers it asked for that still wait for the user's approval.
+        let asked_for_workers = {
+            let mut requests = self.spawn_requests.lock().unwrap_or_else(|e| e.into_inner());
+            let mut any = false;
+            for entry in requests.iter_mut() {
+                if entry.ticket.from_session_id == old.id
+                    && entry.ticket.state == SpawnRequestState::Pending
+                {
+                    entry.ticket.from_session_id = new.id.clone();
+                    any = true;
+                }
+            }
+            any
+        };
+        if asked_for_workers {
+            self.emit_spawn_requests();
+        }
+
         let graph = self.session_graph_snapshot();
-        let leader = graph
-            .nodes
-            .iter()
-            .find(|n| n.session_id == old.id)
-            .and_then(|n| n.leader_id.clone());
         let vassals: Vec<String> = graph
             .nodes
             .iter()
@@ -707,31 +1128,33 @@ impl TeamHub {
             .collect();
         // Detach the old session first so no step can form a cycle.
         let _ = self.set_session_leader(&old.id, None);
-        let _ = self.set_session_leader(&new.id, leader.as_deref());
+        let _ = self.set_session_leader(&new.id, leader);
         for vassal in vassals {
             let _ = self.set_session_leader(&vassal, Some(&new.id));
         }
-        (leader, workers)
+        Ok(())
     }
 
-    fn successor_prompt(
+    /// What the fresh session has to know besides the handoff. It goes in the handoff file, not in
+    /// the terminal, where a long text can arrive cut.
+    fn successor_instructions(
         &self,
         old: &SessionRecord,
         new: &SessionRecord,
-        handoff: &Path,
+        why: &str,
         leader_id: Option<&str>,
         workers: &[SessionRecord],
     ) -> String {
         let mut text = format!(
-            "[Velox · relevo de contexto] You are taking over the session \"{}\" in this same folder, because its context was full. First read the handoff it left for you: {}\n\
+            "# Relay instructions from Velox\n\n\
+             You are taking over a session in this same folder, because {why}. The handoff it left for you is below, after the line.\n\
              The handoff is your starting point: trust it, and do not rebuild the old context. Do not read whole project documents, logs, scripts, or past handoffs to catch up. Open a file only when the step in hand needs it, and then only the lines you need (search first, then a line range).\n\
-             Then continue from its next step without redoing finished work. If the handoff says a question is waiting for the user's answer, ask it again and wait. If nothing is pending, say in one line that you are ready. Write to the user in the language they used.",
-            old.title.replace(['\r', '\n'], " "),
-            handoff.display()
+             Then continue from its next step without redoing finished work. If the handoff says a question is waiting for the user's answer, ask it again and wait. If nothing is pending, say in one line that you are ready. Write to the user in the language they used."
         );
         if let Some(leader) = leader_id {
             text.push_str(&format!(
-                "\n\nYour leader is the session {leader}. When you finish, report with: velox msg \"{leader}\" \"<summary>\""
+                "\n\nYour leader is the session {leader}. When you finish, report with: velox msg \"{leader}\" \"<summary>\"\n\
+                 Keep the summary short: what you did, what you checked and its result, and what failed or is missing. Then end with one line, such as \"Done, leader notified\": the user reads the leader, not this session. If velox msg fails, leave the full summary here. If the user writes to you directly, answer normally."
             ));
         }
         if !workers.is_empty() {
@@ -744,15 +1167,18 @@ impl TeamHub {
         if new.spawned_by.is_none() {
             let sessions = self.sessions.list_sessions();
             text.push_str("\n\n");
-            text.push_str(&self.orchestration_policy(&new.id, &sessions));
+            // Still under the old ID here: its workers are the ones the fresh session gets.
+            text.push_str(&self.orchestration_policy(&old.id, &sessions, true));
         }
         text
     }
 
     /// Resolves a message target, waiting out a relay in progress and following finished ones when
-    /// the session was addressed by ID (its title already belongs to the fresh session).
+    /// the session was addressed by ID (its title already belongs to the fresh session). The ID of
+    /// a relayed session keeps working after it is closed.
     pub(super) async fn resolve_message_target(&self, query: &str) -> VeloxResult<SessionRecord> {
-        let resolve = || -> VeloxResult<(SessionRecord, Vec<SessionRecord>)> {
+        let q = query.trim().to_ascii_lowercase();
+        let resolve = || -> VeloxResult<SessionRecord> {
             let candidates: Vec<SessionRecord> = self
                 .sessions
                 .list_sessions()
@@ -760,36 +1186,26 @@ impl TeamHub {
                 .filter(|s| s.status != SessionStatus::Exited)
                 .collect();
             let found =
-                resolve_session_by_query(&candidates, query, "this machine", |s| &s.id, |s| &s.title)
-                    .map_err(VeloxError::InvalidInput)?
-                    .clone();
-            Ok((found, candidates))
+                resolve_session_by_query(&candidates, query, "this machine", |s| &s.id, |s| &s.title);
+            let target = match found {
+                Ok(s) if s.id.to_ascii_lowercase().starts_with(&q) => {
+                    successor_of(&candidates, &s.id).unwrap_or(s)
+                }
+                Ok(s) => s,
+                Err(err) => successor_by_query(&candidates, query)
+                    .ok_or(VeloxError::InvalidInput(err))?,
+            };
+            Ok(target.clone())
         };
-        let (mut target, mut sessions) = resolve()?;
+        let mut target = resolve()?;
         let deadline = Instant::now() + RELAY_HOLD_TIMEOUT;
-        let mut held = false;
-        while matches!(self.relay_phase(&target.id), Some(RelayPhase::Starting { .. }))
-            && Instant::now() < deadline
-        {
-            held = true;
-            tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
-        }
-        if held {
-            (target, sessions) = resolve()?;
-        }
-        let q = query.trim().to_ascii_lowercase();
-        if target.id.to_ascii_lowercase().starts_with(&q) {
-            // Bounded: each hop is a different session.
-            for _ in 0..sessions.len() {
-                let Some(next) = target
-                    .relayed_to
-                    .as_ref()
-                    .and_then(|id| sessions.iter().find(|s| &s.id == id))
-                else {
-                    break;
-                };
-                target = next.clone();
+        let is_starting =
+            |id: &str| matches!(self.relay_phase(id), Some(RelayPhase::Starting { .. }));
+        while is_starting(&target.id) && Instant::now() < deadline {
+            while is_starting(&target.id) && Instant::now() < deadline {
+                tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
             }
+            target = resolve()?;
         }
         Ok(target)
     }

@@ -4,6 +4,7 @@ import type {
   GhIssueList,
   GhPrCheck,
   GhPrStatus,
+  PrWatchEntry,
 } from "../types/github";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -60,6 +61,7 @@ import type {
   GitRepoInfo,
   RemoveWorktreeMode,
   RemoveWorktreeResult,
+  AccountRelayBlockedEvent,
   SessionRelayedEvent,
   SpawnRequestTicket,
   WorktreeRemovalPreview,
@@ -248,6 +250,8 @@ function createDevMockApi() {
       autoOrchestrate: false,
       maxWorkersPerTask: 3,
       relayTokens: 200_000,
+      relayUsagePercent: 90,
+      relayExcludedPresets: [],
       balanceAccounts: true,
     },
   };
@@ -494,7 +498,11 @@ function createDevMockApi() {
       `╰${"─".repeat(boxWidth)}╯\x1b[0m\r\n\r\n` +
       `\x1b[90m  cwd:\x1b[0m ${s.cwd}\r\n` +
       `\x1b[90m  tip:\x1b[0m Press \x1b[1mCtrl+K\x1b[0m for Command Palette · \x1b[1mCtrl+/\x1b[0m for Shortcuts\r\n\r\n` +
-      `${color}❯\x1b[0m `
+      (s.agentKind === "claude"
+        ? // Its input box and status line, which the progress is written after.
+          `\x1b[90m${"─".repeat(boxWidth)}\x1b[0m\r\n❯ \r\n\x1b[90m${"─".repeat(boxWidth)}\x1b[0m\r\n` +
+          `  \x1b[38;2;255;107;128m⏵⏵ bypass permissions on\x1b[0m · \x1b[36m1 shell\x1b[0m\x1b[2A\r\x1b[2C`
+        : `${color}❯\x1b[0m `)
     );
   };
 
@@ -1029,6 +1037,7 @@ function createDevMockApi() {
       message: null,
       number: 42,
       url: "https://github.com/velox/demo/pull/42",
+      headSha: "deadbeef",
       passed: 3,
       failed: 1,
       running: 0,
@@ -1040,6 +1049,11 @@ function createDevMockApi() {
       moreThreads: false,
       threadsError: null,
     }),
+    prWatchList: async (): Promise<PrWatchEntry[]> => [],
+    prWatchRefresh: async (): Promise<PrWatchEntry | null> => null,
+    subscribePrWatchUpdated: async (
+      _cb: (entries: PrWatchEntry[]) => void,
+    ): Promise<UnlistenFn> => () => {},
     gitPrFailedLogs: async (): Promise<GhFailedCheckLog[]> => [
       { name: "CI / test", url: "https://github.com/velox/demo/actions/runs/1/job/2", log: "1 test failed", note: null },
     ],
@@ -1132,6 +1146,7 @@ function createDevMockApi() {
       })),
     onSpawnRequestsUpdated: async (): Promise<UnlistenFn> => () => {},
     onSessionRelayed: async (): Promise<UnlistenFn> => () => {},
+    onAccountRelayBlocked: async (): Promise<UnlistenFn> => () => {},
     // == Lane K ==
     ...createConnectorsMock(),
   };
@@ -1351,6 +1366,11 @@ const tauriApi = {
   gitPrInfo: (path: string) =>
     invoke<GitPrInfo>("git_pr_info", { path }),
   gitPrStatus: (path: string) => invoke<GhPrStatus>("git_pr_status", { path }),
+  prWatchList: () => invoke<PrWatchEntry[]>("pr_watch_list"),
+  prWatchRefresh: (path: string) =>
+    invoke<PrWatchEntry | null>("pr_watch_refresh", { path }),
+  subscribePrWatchUpdated: (cb: (entries: PrWatchEntry[]) => void) =>
+    listen<PrWatchEntry[]>("pr-watch-updated", (e) => cb(e.payload)),
   gitPrFailedLogs: (path: string, checks: GhPrCheck[]) =>
     invoke<GhFailedCheckLog[]>("git_pr_failed_logs", { path, checks }),
   ghIssueList: (path: string, assignedToMe: boolean) =>
@@ -1387,6 +1407,8 @@ const tauriApi = {
     listen<SpawnRequestTicket[]>("orchestration-spawns-updated", (e) => cb(e.payload)),
   onSessionRelayed: (cb: (event: SessionRelayedEvent) => void): Promise<UnlistenFn> =>
     listen<SessionRelayedEvent>("session-relayed", (e) => cb(e.payload)),
+  onAccountRelayBlocked: (cb: (event: AccountRelayBlockedEvent) => void): Promise<UnlistenFn> =>
+    listen<AccountRelayBlockedEvent>("account-relay-blocked", (e) => cb(e.payload)),
   progressOutputs: (sessionId: string, cursors: Record<string, number>) =>
     invoke<OutputChunk[]>("progress_outputs", { sessionId, cursors }),
   progressCi: (sessionId: string, refs: CiRef[]) =>

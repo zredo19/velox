@@ -30,18 +30,22 @@ describe("light chrome parity", () => {
       Number(ruleBody(selector).match(/var\(--velox-surface\)\s+(\d+)%, transparent/)?.[1] ?? 100);
     const dark = veil("\n[data-velox-scene] .velox-sidebar");
     const light = veil('[data-color-mode="light"] [data-velox-scene] .velox-sidebar');
-    assert.ok(dark >= 70 && dark <= 85, `dark veil keeps text readable over the stars: ${dark}`);
-    assert.ok(light <= 80, `light veil too opaque: ${light}`);
+    assert.ok(dark >= 15 && dark <= 40, `dark veil: clear like glass, but still a panel: ${dark}`);
+    assert.ok(light >= 15 && light <= 40, `light veil: clear like glass, but still a panel: ${light}`);
+    assert.match(ruleBody("\n.velox-sidebar,\n.velox-glass"), /background-image:/, "the sheen");
+    assert.match(ruleBody("\n.velox-sidebar::before,\n.velox-glass::before"), /pointer-events: none/, "the rim never takes a click");
   });
 
   it("keeps the dark empty-state veil unchanged", () => {
     assert.match(ruleBody(".velox-empty-veil"), /mix-blend-mode:\s*screen/);
   });
 
-  it("marks the open session with one sliding pill whose contents are dark ink in every theme", () => {
-    assert.match(ruleBody(".velox-selection-pill"), /var\(--velox-pill-solid\)/);
+  it("marks the open session with one sliding pill of the theme's own colors, never a solid one", () => {
+    const tint = css.match(/\n\.velox-selection-pill,\r?\n\.velox-row-solid,[^{]*\{([^}]*)\}/)?.[1] ?? "";
+    assert.match(tint, /background-color: color-mix\(.*var\(--velox-accent\).*, transparent\)/);
+    assert.match(ruleBody("\n.velox-primary-pill"), /background-color: color-mix\(.*, transparent\)/);
+    assert.doesNotMatch(css, /--velox-pill-solid|\.velox-row-selected[^>{]*\{\s*--velox-ink/);
     assert.match(ruleBody(".velox-selection-pill[data-slide]"), /transform \d+ms/);
-    assert.match(css, /\n\.velox-row-selected,[^{]*\{\s*--velox-ink:\s*#12151C/);
     const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
     assert.doesNotMatch(
       reduced,
@@ -50,8 +54,14 @@ describe("light chrome parity", () => {
     );
   });
 
-  it("keeps the light title bar crumb translucent and the lit row of Settings", () => {
-    assert.match(ruleBody('[data-color-mode="light"] .velox-titlebar-crumb'), /var\(--velox-modal-bg\)/);
+  it("shows the actions of a session just opened only once the pill has arrived", () => {
+    const delay = ruleBody(".velox-row-selected > .velox-row-actions").match(/(\d+)ms backwards/)?.[1];
+    assert.ok(Number(delay) >= 340, `actions come after the 380ms slide, got ${delay}`);
+    assert.match(css, /@keyframes velox-row-actions-in \{\s*from \{[^}]*visibility: hidden/);
+  });
+
+  it("keeps the light title bar capsules translucent and the lit row of Settings", () => {
+    assert.match(ruleBody('[data-color-mode="light"] .velox-capsule'), /var\(--velox-modal-bg\)/);
     const activeRow = ruleBody(
       '[data-color-mode="light"] .velox-row-active,\n[data-color-mode="light"] .velox-row-active:hover',
     );

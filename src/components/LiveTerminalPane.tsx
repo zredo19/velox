@@ -35,6 +35,7 @@ import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
 import { t } from "../i18n";
 import { onTerminalSearchRequest } from "../lib/terminalSearch";
 import { attachInsertedTextGuard, openVoiceTyping } from "../lib/voice";
+import { hasInlineProgress, InlineSessionProgress } from "./SessionProgressStrip";
 import { VoiceButton } from "./VoiceButton";
 
 const TerminalSearchBar = lazy(() => import("./TerminalSearchBar"));
@@ -91,6 +92,8 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
   const scrollReleaseRafRef = useRef<number | null>(null);
   const promptEditSeqRef = useRef(0);
   const [copyNotice, setCopyNotice] = useState<{ message: string; seq: number } | null>(null);
+  /** The mounted terminal, for what is drawn over it. */
+  const [mountedTerm, setMountedTerm] = useState<Terminal | null>(null);
   /** Find bar state while open; `seq` refocuses its field when the shortcut is pressed again. */
   const [search, setSearch] = useState<{ seq: number } | null>(null);
 
@@ -420,6 +423,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     });
 
     termRef.current = term;
+    setMountedTerm(term);
     fitAddonRef.current = fitAddon;
 
     fitIfVisible(true);
@@ -689,6 +693,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       const webgl = webglRef.current;
       webglRef.current = null;
       termRef.current = null;
+      setMountedTerm(null);
       fitAddonRef.current = null;
       window.setTimeout(() => {
         webgl?.dispose();
@@ -828,6 +833,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
 
   return (
     <div
+      data-terminal-box
       className={isVisible ? "relative z-10 h-full w-full overflow-hidden" : "hidden"}
       style={{ contain: "strict" }}
     >
@@ -852,6 +858,15 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
             onClose={closeSearch}
           />
         </Suspense>
+      )}
+      {mountedTerm && hasInlineProgress(session) && (
+        <InlineSessionProgress
+          session={session}
+          visible={isVisible}
+          term={mountedTerm}
+          fontFamily={fontFamily}
+          fontSize={fontSize}
+        />
       )}
       {isActive && !search && <VoiceButton kind={effectiveKind} onStart={handleVoiceTyping} />}
       {paneNotice && (

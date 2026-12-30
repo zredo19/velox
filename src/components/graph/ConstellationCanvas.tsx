@@ -401,7 +401,7 @@ const ConstellationWorldLayer = memo(function ConstellationWorldLayer({
             return (
               <span
                 key={pulse.id}
-                className={`velox-comet ${pulse.direction === "reverse" ? "velox-comet--reverse" : ""}`}
+                className={`velox-message-comet ${pulse.direction === "reverse" ? "velox-message-comet--reverse" : ""}`}
                 style={style}
                 aria-hidden="true"
               />

@@ -15,7 +15,7 @@ import {
 import { registerSessionDropTarget } from "../lib/sessionDrop";
 import { t as translate, useT } from "../i18n";
 import { TerminalPane } from "./TerminalPane";
-import { SessionProgressStrip } from "./SessionProgressStrip";
+import { hasInlineProgress, SessionProgressStrip } from "./SessionProgressStrip";
 import { AgentIcon } from "./icons/AgentIcons";
 
 /** Outer padding and gap between panes in split view, in px. */
@@ -385,7 +385,9 @@ export const SplitView = memo(function SplitView({
                 />
               </div>
             </div>
-            <SessionProgressStrip session={session} visible={visible} />
+            {!hasInlineProgress(session) && (
+              <SessionProgressStrip session={session} visible={visible} fontSize={fontSize} />
+            )}
           </div>
         );
       })}

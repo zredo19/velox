@@ -28,6 +28,8 @@ export interface CiJob {
 
 export interface CiRun {
   id: number;
+  /** `owner/name`, to keep asking about this run alone. */
+  repo?: string;
   name: string;
   status: string;
   conclusion: string | null;

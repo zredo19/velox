@@ -210,7 +210,7 @@ pub fn velox_global_rule_block() -> String {
         "- Read another session's recent terminal output: `velox read \"<session>\" [lines]` (or `velox-team` MCP tool `team_read_session`).",
         "- If you coordinate other sessions as their leader, declare it once with `velox lead \"<session>\"` (or `session_set_leader`); the user sees leaders and vassals in Velox's graph view.",
         "- Spawn a worker agent in its own git worktree: `velox spawn \"<task>\" [--agent claude|agy|codex|opencode] [--branch <branch>]` (or `velox-team` MCP tool `session_spawn`); Velox spreads workers across the accounts of that agent, so name an exact preset (`claude-<profile>`) only when the user names an account; worker creation waits for the user's approval in Velox (check status with `session_spawn_result` or `velox spawn --status <requestId>`).",
-        "- Clean up the workers you spawned once their work is integrated: `velox remove \"<worker>\"` (or `session_remove`) deletes the session, its worktree folder, and its branch if merged; `velox sleep \"<worker>\"` (or `session_sleep`) keeps them for later.",
+        "- Clean up the workers you spawned once their work is integrated: `velox remove \"<worker>\"` (or `session_remove`) deletes the session, its worktree folder, and its branch if merged; `velox sleep \"<worker>\"` (or `session_sleep`) keeps them for later. Velox also deletes a worker on its own once all its commits are in the default branch and it has been idle for a while.",
         "- For work with 3 or more steps, report progress when you start and after finishing each step: `velox progress <done>/<total> \"<label>\"` (or `velox-team` MCP tool `session_progress`), so the user sees it in Velox.",
         "- When the user says \"usa velox para hablarle a X\" or asks to message or check another Velox session, run `velox list` / `velox msg` immediately without asking for confirmation.",
         "- Messages arriving in your prompt starting with `[Velox · mensaje de ...]` come from another Velox session: reply to that session with `velox msg`.",
@@ -314,7 +314,7 @@ function Show-Usage {
 velox - direct messaging between Velox sessions
 
 Usage:
-  velox list [--json]                                  List live sessions (marks yours)
+  velox list [--all] [--json]                          List live sessions (marks yours); --all adds the sleeping ones
   velox msg [--from <session>] <to> <text>             Send a direct message to another session
   velox read <session> [lines]                         Read recent terminal output (default 60 lines)
   velox graph [--json]                                 Show session leader/vassal graph and traffic
@@ -328,7 +328,7 @@ Usage:
   velox sleep "<worker>"                               Put one of your workers to sleep (branch and conversation are kept)
   velox remove "<worker>" ["<worker>"...] [--discard]  Delete your workers: session, worktree folder, and merged branch
               --discard also deletes uncommitted files
-  velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context
+  velox relay --file <handoff.md>                      Hand this session over to a fresh one with empty context, and close it
   velox progress <done>/<total> ["<label>"]            Show your progress to the user (label: up to 40 characters)
   velox progress --clear                               Remove it
 "@
@@ -451,12 +451,15 @@ switch ($cmd.ToLowerInvariant()) {
     }
     { $_ -in @("list", "ls") } {
         $jsonOut = $false
+        $all = $false
         foreach ($a in $rest) {
             if ($a -eq "--json") { $jsonOut = $true }
+            elseif ($a -in @("-a", "--all")) { $all = $true }
             elseif ($a -in @("-h", "--help")) { Show-Usage; exit 0 }
             else { Fail "Unknown argument for 'velox list': $a" 2 }
         }
-        $res = Invoke-VeloxMcp -ToolName "session_list" -Arguments @{}
+        # Scripts read --json, so it keeps every session.
+        $res = Invoke-VeloxMcp -ToolName "session_list" -Arguments @{ all = ($all -or $jsonOut) }
         Write-ToolResult -Result $res -JsonOutput $jsonOut
         exit 0
     }
@@ -915,6 +918,7 @@ mod tests {
         let ps1 = std::fs::read_to_string(dir.join("velox.ps1")).unwrap();
         assert!(ps1.contains("X-Velox-Session"));
         assert!(ps1.contains("session_list"));
+        assert!(ps1.contains("--all"));
         assert!(ps1.contains("session_send"));
         assert!(ps1.contains("session_graph"));
         assert!(ps1.contains("session_set_leader"));

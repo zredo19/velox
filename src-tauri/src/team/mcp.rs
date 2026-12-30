@@ -103,7 +103,7 @@ impl TeamMcp {
         };
 
         let result = match tool_name {
-            "session_list" => self.tool_session_list(caller_session_id),
+            "session_list" => self.tool_session_list(&args, caller_session_id),
             "session_send" => self.tool_session_send(&args, caller_session_id).await,
             "session_graph" => self.tool_session_graph(),
             "session_set_leader" => self.tool_session_set_leader(&args, caller_session_id),
@@ -130,8 +130,13 @@ impl TeamMcp {
         jsonrpc_ok(id, result)
     }
 
-    fn tool_session_list(&self, caller_session_id: Option<&str>) -> Value {
-        let sessions = self.api.all_local_sessions();
+    fn tool_session_list(
+        &self,
+        args: &serde_json::Map<String, Value>,
+        caller_session_id: Option<&str>,
+    ) -> Value {
+        let show_all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+        let mut sessions = self.api.all_local_sessions();
         let graph = self.api.session_graph();
         let titles = self.api.local_session_titles();
         let node_by_id: HashMap<&str, &SessionGraphNode> = graph
@@ -139,6 +144,22 @@ impl TeamMcp {
             .iter()
             .map(|n| (n.session_id.as_str(), n))
             .collect();
+
+        // Sleeping sessions fill the reader's context, so they are only counted. The caller's
+        // own leader and workers always stay in the list.
+        let leader_of = |id: &str| node_by_id.get(id).and_then(|n| n.leader_id.as_deref());
+        let total = sessions.len();
+        if !show_all {
+            sessions.retain(|s| {
+                s.info.status != crate::domain::session::SessionStatus::Sleeping
+                    || caller_session_id.is_some_and(|cid| {
+                        cid.eq_ignore_ascii_case(&s.info.id)
+                            || leader_of(&s.info.id) == Some(cid)
+                            || leader_of(cid) == Some(s.info.id.as_str())
+                    })
+            });
+        }
+        let sleeping_hidden = total - sessions.len();
 
         let mut out = String::new();
         let _ = writeln!(out, "Local Velox sessions ({}):", sessions.len());
@@ -164,6 +185,12 @@ impl TeamMcp {
                 let extra_str = (!extras.is_empty()).then(|| extras.join(", "));
                 write_session_line_with_extra(&mut out, tag, &s.info, extra_str.as_deref());
             }
+        }
+        if sleeping_hidden > 0 {
+            let _ = writeln!(
+                out,
+                "  + {sleeping_hidden} sleeping, not shown: `velox list --all` or session_list with all=true. You can message them by title without listing them."
+            );
         }
 
         let structured_sessions: Vec<Value> = sessions
@@ -199,6 +226,7 @@ impl TeamMcp {
             "structuredContent": {
                 "currentSessionId": caller_session_id,
                 "sessions": structured_sessions,
+                "sleepingHidden": sleeping_hidden,
             },
             "isError": false
         })
@@ -540,7 +568,7 @@ impl TeamMcp {
         };
         match self.api.sleep_worker_session(caller, worker).await {
             Ok(title) => tool_text(format!(
-                "Worker \"{title}\" is asleep. Its branch and conversation are kept; a message wakes it."
+                "Worker \"{title}\" is asleep; a message wakes it. Its branch and conversation are kept, until Velox deletes it once all its work is in the default branch."
             )),
             Err(err) => tool_error(format!("Failed to put worker to sleep: {err}")),
         }
@@ -581,7 +609,7 @@ impl TeamMcp {
         };
         match self.api.relay_session(caller, handoff) {
             Ok(title) => tool_text(format!(
-                "Relay started: a fresh session is taking over \"{title}\". End your turn now and do no more work here."
+                "Relay started: a fresh session is taking over \"{title}\". End your turn now and do no more work here: Velox then closes this session."
             )),
             Err(err) => tool_error(format!("Failed to relay session: {err}")),
         }
@@ -1469,10 +1497,15 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "session_list",
-            "description": "List all non-exited local Velox sessions on this machine (both live and sleeping), including IDs, titles, agent types, statuses, folders, and summaries.",
+            "description": "List the live local Velox sessions on this machine, with IDs, titles, agent types, statuses, folders, and summaries. Sleeping sessions are only counted (sleepingHidden), except your own leader and workers.",
             "inputSchema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "all": {
+                        "type": "boolean",
+                        "description": "Also list every sleeping session. Default false."
+                    }
+                }
             }
         },
         {
@@ -1586,7 +1619,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "session_sleep",
-            "description": "Put a worker you spawned to sleep once its work is integrated, freeing a worker slot. Its branch, worktree, and conversation are kept; sending it a message wakes it.",
+            "description": "Put a worker you spawned to sleep once its work is integrated, freeing a worker slot. Sending it a message wakes it. Its branch, worktree, and conversation are kept, until Velox deletes it on its own once all its commits are in the default branch and it has been idle for a while.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1618,7 +1651,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "session_relay",
-            "description": "Hand your session over to a fresh one with empty context, which takes your title, role, leader, and workers. Use it when Velox asks for a context relay or the user requests it. End your turn after it succeeds.",
+            "description": "Hand your session over to a fresh one with empty context, which takes your title, role, leader, and workers. Use it when Velox asks for a context relay or the user requests it. End your turn after it succeeds: Velox then closes this session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2439,6 +2472,35 @@ mod tests {
             resolve_session(&list, "unique", "test").unwrap().id,
             "gamma-1"
         );
+    }
+
+    #[tokio::test]
+    async fn session_list_counts_sleeping_sessions_unless_all_is_set() {
+        let mut fake = FakeTeam::sample();
+        fake.snapshot.local_sessions[1].info.status = SessionStatus::Sleeping;
+        let mcp = TeamMcp::new(Arc::new(fake));
+        let list = |arguments: Value| {
+            mcp.handle_jsonrpc(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "session_list", "arguments": arguments }
+            }))
+        };
+
+        let short = list(json!({})).await.unwrap();
+        let text = short["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("local-2222-bbbb"));
+        assert!(text.contains("+ 1 sleeping, not shown"));
+        let structured = &short["result"]["structuredContent"];
+        assert_eq!(structured["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(structured["sleepingHidden"], 1);
+
+        let all = list(json!({ "all": true })).await.unwrap();
+        let text = all["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("local-2222-bbbb"));
+        assert!(!text.contains("not shown"));
+        assert_eq!(all["result"]["structuredContent"]["sleepingHidden"], 0);
     }
 
     #[tokio::test]

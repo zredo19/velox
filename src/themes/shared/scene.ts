@@ -1,21 +1,20 @@
 /**
  * The animated wallpaper shared by every agent: a night sky (see nightSky.ts) with drifting
- * motes (see skyDrift.ts), a glyph-tile
- * "emblem" top right (see tileEmblem.ts) and a strolling pixel mascot. Each agent only
- * supplies colours, an emblem and a mascot.
+ * motes (see skyDrift.ts), a glyph-tile "emblem" top right (see tileEmblem.ts) and a quiet,
+ * flat vector mascot mark. Each agent only supplies colours, an emblem and a mascot.
  *
  * Performance model: what moves on every display frame is a handful of drawImage calls.
  *  - The nebula and the steady stars are painted once per resize on a static layer.
  *  - The emblem's light and glyphs are recomputed 30 times a second into a cached canvas;
  *    the frames in between only move that canvas.
  *  - Every layer changes on the shared decorative beat (lib/decorClock.ts), never in between.
- *  - The mascot is cached as a sprite, re-rendered only when its pose changes, and moved on
- *    whole device pixels (so it stays crisp) on the frames in between.
+ *  - The mascot logo is rasterised once to an offscreen canvas (high enough resolution to stay
+ *    crisp at 150% display scale); each frame only applies a single transformed drawImage.
  *  - Ambient glyphs come from a pre-rendered atlas instead of fillText.
  *  - Nothing uses CSS / Web Animations: every presented frame costs GPU-process time.
  */
 import type { Rect, Scene, SceneLayer } from "../types";
-import { decorBeat } from "../../lib/decorClock";
+import { decorBeat, sceneBeat } from "../../lib/decorClock";
 import { context2d, createCanvas as makeCanvas, type AnyCanvas, type Ctx2D } from "./canvas";
 import { hexToRgb } from "./color";
 import { mulberry32 } from "./dither";
@@ -35,32 +34,36 @@ const HALO_REACH = 1.6;
 const AMBIENT_COUNT = 24;
 const AMBIENT_FONT_PX = 11;
 
-/** Updates per second of the emblem's light and glyphs; its hover runs on every decorative beat. */
+/** Updates per second of the emblem's light and glyphs; its hover runs on every beat of the wallpaper. */
 const EMBLEM_UPDATE_FPS = 30;
 /** Redraws per second of the scintillating sky while no meteor is crossing it. */
-const SKY_CALM_FPS = 20;
+const SKY_CALM_FPS = 18;
 
-const MASCOT_RIGHT = 48;
-const MASCOT_BOTTOM = 96;
-const MASCOT_STROLL = 40;
-const MASCOT_STROLL_SPEED = 0.18;
+const MASCOT_RIGHT = 52;
+const MASCOT_BOTTOM = 92;
+const MASCOT_DRIFT = 28;
+const MASCOT_DRIFT_SPEED = 0.14;
+const MASCOT_BOB = 6;
+const MASCOT_BOB_SPEED = 0.55;
+const MASCOT_TILT = 0.08;
+const MASCOT_BREATH = 0.03;
+const MASCOT_BREATH_SPEED = 0.7;
+/** Wallpaper beats per redraw. It glides about 4 px a second: a quarter of a pixel each time. */
+const MASCOT_BEATS = 2;
+const MASCOT_DEFAULT_SIZE = 42;
+/** Minimum offscreen raster scale so curves stay crisp even at 150% display scaling. */
+const MASCOT_MIN_RASTER_SCALE = 2;
 
 export interface Mascot {
   width: number;
   height: number;
-  /** Vertical bob, `bob * sin(bobSpeed * t)` px, applied on every display frame. */
+  drift: number;
   bob: number;
   bobSpeed: number;
-  /** Changes whenever `draw` would paint different pixels; the sprite is cached on it. */
-  pose(timeSec: number, walking: boolean): number;
-  /** Paints the current pose with its top-left at `x`, `y`. */
-  draw(
-    ctx: Ctx2D,
-    x: number,
-    y: number,
-    timeSec: number,
-    walking: boolean,
-  ): void;
+  tilt: number;
+  breath: number;
+  /** Rasterises the flat vector mark once into the cached offscreen sprite. */
+  render(ctx: Ctx2D, width: number, height: number): void;
 }
 
 export interface SceneStyle {
@@ -85,7 +88,7 @@ export interface SceneStyle {
   sparkColors: readonly string[];
   /** Overall opacity of the emblem. */
   emblemAlpha: number;
-  /** Overall opacity of the strolling mascot (defaults to 0.9). */
+  /** Overall opacity of the quiet mascot mark (defaults to 0.30 dark / 0.24 light). */
   mascotAlpha?: number;
   createEmblem: () => Emblem;
   mascot: Mascot;
@@ -143,7 +146,7 @@ export function createSpriteScene(style: SceneStyle): Scene {
   const ambientAlphaSwing = ambientAlphaMax - ambientAlphaBase;
   const ambientPixelsOnly = style.ambientPixelsOnly ?? false;
   const sparkAlpha = style.sparkAlpha ?? 0.75;
-  const mascotAlpha = style.mascotAlpha ?? 0.9;
+  const mascotAlpha = style.mascotAlpha ?? (daylight ? 0.24 : 0.30);
 
   /* The halo never changes shape, so it is rasterised once per resize and only faded afterwards. */
   /** A smooth glow in the theme's halo colour, dense at the core and gone at the edge. */
@@ -181,9 +184,6 @@ export function createSpriteScene(style: SceneStyle): Scene {
     }
     return { canvas, tile };
   };
-
-  /** Rounds a CSS coordinate to the device-pixel grid of a layer whose box starts at `origin`. */
-  const snap = (value: number, origin: number) => origin + Math.round((value - origin) * dpr) / dpr;
 
   const drawAmbient = (ctx: Ctx2D, t: number) => {
     if (ambientAlphaMax <= 0) return;
@@ -240,17 +240,20 @@ export function createSpriteScene(style: SceneStyle): Scene {
    * only runs at the full 60 fps during the second a meteor takes to cross. */
   let skyDrawnAt = Number.NEGATIVE_INFINITY;
   let skyBeat = Number.NaN;
+  let meteorBeat = Number.NaN;
   const sky: SceneLayer = {
     fps: 60,
     box: () => cachedFullBox,
     isDirty: (t, live) =>
       !live ||
       t < skyDrawnAt ||
-      (decorBeat(t * 1000) !== skyBeat &&
-        (t - skyDrawnAt >= 0.9 / SKY_CALM_FPS || nightSky.meteorAt(t))),
+      (nightSky.meteorAt(t)
+        ? decorBeat(t * 1000) !== meteorBeat
+        : sceneBeat(t * 1000) !== skyBeat && t - skyDrawnAt >= 0.8 / SKY_CALM_FPS),
     draw(ctx, t) {
       skyDrawnAt = t;
-      skyBeat = decorBeat(t * 1000);
+      skyBeat = sceneBeat(t * 1000);
+      meteorBeat = decorBeat(t * 1000);
       nightSky.paintLive(ctx, t);
       drift.paint(ctx, t);
       drawAmbient(ctx, t);
@@ -262,9 +265,9 @@ export function createSpriteScene(style: SceneStyle): Scene {
   const star: SceneLayer = {
     fps: 144,
     box: () => cachedStarBox,
-    isDirty: (t, live) => !live || decorBeat(t * 1000) !== emblemBeat,
+    isDirty: (t, live) => !live || sceneBeat(t * 1000) !== emblemBeat,
     draw(ctx, t, live) {
-      emblemBeat = decorBeat(t * 1000);
+      emblemBeat = sceneBeat(t * 1000);
       const { x, y } = cachedCentre;
       const frame = Math.floor(t * EMBLEM_UPDATE_FPS);
       if (!live || frame !== emblemFrame) {
@@ -280,70 +283,55 @@ export function createSpriteScene(style: SceneStyle): Scene {
     },
   };
 
-  /* The mascot sprite, cached per pose. */
+  /* The flat vector mascot sprite, rasterised once per display scale. */
   const pad = 2;
   let mascotSprite: AnyCanvas | null = null;
-  let mascotPose = Number.NaN;
-  let lastWalkerX = Number.NaN;
-  let lastWalkerY = Number.NaN;
-  let lastWalkerPose = Number.NaN;
+  let mascotRendered = false;
   let walkerBeat = Number.NaN;
-  let cachedLayoutT = Number.NaN;
-  const cachedLayoutResult = { walking: false, pose: 0, x: 0, y: 0 };
-
-  const walkerLayout = (t: number) => {
-    if (t === cachedLayoutT) return cachedLayoutResult;
-    const walking = Math.abs(Math.cos(t * MASCOT_STROLL_SPEED)) > 0.35;
-    const pose = mascot.pose(t, walking);
-    const box = cachedWalkerBox;
-    const stroll = Math.sin(t * MASCOT_STROLL_SPEED) * MASCOT_STROLL;
-    const bob = Math.sin(t * mascot.bobSpeed) * mascot.bob;
-    const x = snap(width - MASCOT_RIGHT - mascot.width - MASCOT_STROLL + stroll - pad, box.x);
-    const y = snap(height - MASCOT_BOTTOM - mascot.height + bob - pad, box.y);
-    cachedLayoutT = t;
-    cachedLayoutResult.walking = walking;
-    cachedLayoutResult.pose = pose;
-    cachedLayoutResult.x = x;
-    cachedLayoutResult.y = y;
-    return cachedLayoutResult;
-  };
+  let cachedCentre0 = { x: 0, y: 0 };
 
   const walker: SceneLayer = {
     fps: 144,
     box: () => cachedWalkerBox,
     isDirty(t, live) {
       if (!mascotSprite) return false;
-      const beat = decorBeat(t * 1000);
+      const beat = Math.floor(sceneBeat(t * 1000) / MASCOT_BEATS);
       if (live && beat === walkerBeat) return false;
       walkerBeat = beat;
-      const { pose, x, y } = walkerLayout(t);
-      return pose !== lastWalkerPose || x !== lastWalkerX || y !== lastWalkerY;
+      return true;
     },
     draw(ctx, t) {
       if (!mascotSprite) return;
-      const { walking, pose, x, y } = walkerLayout(t);
-      if (pose !== mascotPose) {
-        mascotPose = pose;
+      if (!mascotRendered) {
+        mascotRendered = true;
         const sctx = context2d(mascotSprite);
         if (sctx) {
-          sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const rasterScale = Math.max(dpr, MASCOT_MIN_RASTER_SCALE);
+          sctx.setTransform(rasterScale, 0, 0, rasterScale, 0, 0);
           sctx.clearRect(0, 0, mascot.width + pad * 2, mascot.height + pad * 2);
-          mascot.draw(sctx, pad, pad, t, walking);
+          sctx.translate(pad, pad);
+          mascot.render(sctx, mascot.width, mascot.height);
         }
       }
-      lastWalkerX = x;
-      lastWalkerY = y;
-      lastWalkerPose = pose;
-      ctx.globalAlpha = mascotAlpha;
-      // Whole device pixels of this layer's canvas, so the pixel art is copied 1:1.
-      ctx.drawImage(
-        mascotSprite,
-        x,
-        y,
-        mascotSprite.width / dpr,
-        mascotSprite.height / dpr,
-      );
-      ctx.globalAlpha = 1;
+
+      const driftX = Math.sin(t * MASCOT_DRIFT_SPEED) * mascot.drift;
+      const driftY =
+        Math.sin(t * MASCOT_DRIFT_SPEED * 2) * (mascot.bob * 0.55) +
+        Math.sin(t * mascot.bobSpeed) * (mascot.bob * 0.45);
+      const angle = Math.cos(t * MASCOT_DRIFT_SPEED) * mascot.tilt;
+      const scale = 1 + Math.sin(t * MASCOT_BREATH_SPEED) * mascot.breath;
+      const breathAlpha = 0.9 + 0.1 * Math.sin(t * 0.45);
+      const drawW = mascot.width + pad * 2;
+      const drawH = mascot.height + pad * 2;
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.globalAlpha = mascotAlpha * breathAlpha;
+      ctx.translate(cachedCentre0.x + driftX, cachedCentre0.y + driftY);
+      ctx.rotate(angle);
+      ctx.scale(scale, scale);
+      ctx.drawImage(mascotSprite, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
     },
   };
 
@@ -367,11 +355,18 @@ export function createSpriteScene(style: SceneStyle): Scene {
         width: half * 2,
         height: half * 2,
       };
+      const diag = (Math.hypot(mascot.width, mascot.height) / 2) * (1 + mascot.breath);
+      cachedCentre0 = {
+        x: width - MASCOT_RIGHT - mascot.drift - mascot.width / 2,
+        y: height - MASCOT_BOTTOM - mascot.height / 2,
+      };
+      const halfW = Math.ceil(diag + mascot.drift + pad + 4);
+      const halfH = Math.ceil(diag + mascot.bob + pad + 4);
       cachedWalkerBox = {
-        x: width - MASCOT_RIGHT - mascot.width - MASCOT_STROLL * 2 - 2,
-        y: height - MASCOT_BOTTOM - mascot.height - mascot.bob - 2,
-        width: mascot.width + MASCOT_STROLL * 2 + 4,
-        height: mascot.height + mascot.bob * 2 + 4,
+        x: Math.floor(cachedCentre0.x - halfW),
+        y: Math.floor(cachedCentre0.y - halfH),
+        width: halfW * 2,
+        height: halfH * 2,
       };
 
       const nextHaloKey = `${radius.toFixed(4)}@${dpr}`;
@@ -393,13 +388,13 @@ export function createSpriteScene(style: SceneStyle): Scene {
 
       if (!mascotSprite || mascotDpr !== dpr) {
         mascotDpr = dpr;
-        mascotSprite = makeCanvas((mascot.width + pad * 2) * dpr, (mascot.height + pad * 2) * dpr);
-        mascotPose = Number.NaN;
+        const rasterScale = Math.max(dpr, MASCOT_MIN_RASTER_SCALE);
+        mascotSprite = makeCanvas(
+          (mascot.width + pad * 2) * rasterScale,
+          (mascot.height + pad * 2) * rasterScale,
+        );
+        mascotRendered = false;
       }
-      lastWalkerX = Number.NaN;
-      lastWalkerY = Number.NaN;
-      lastWalkerPose = Number.NaN;
-      cachedLayoutT = Number.NaN;
     },
 
     backdrop() {
@@ -419,40 +414,68 @@ export function createSpriteScene(style: SceneStyle): Scene {
   };
 }
 
-export function makePixelMascot(config: {
-  bodyMap: readonly string[];
-  feet: readonly [string, string];
-  colors: Record<string, string>;
-  blinkBg: string;
+export interface LogoLayer {
+  d: string;
+  fill: string;
+  /** Optional second colour for a soft vertical linear gradient (top -> bottom). */
+  fillEnd?: string;
+  fillRule?: CanvasFillRule;
+  opacity?: number;
+}
+
+export interface LogoMascotConfig {
+  /** ViewBox origin and size: [x, y, width, height]. */
+  viewBox: readonly [number, number, number, number];
+  layers: readonly LogoLayer[];
+  /** Rendered CSS size in px (longest side). Defaults to 42. */
+  size?: number;
+  /** Maximum gentle horizontal drift in CSS px. Defaults to 28. */
+  drift?: number;
+  /** Gentle vertical float amplitude in CSS px. Defaults to 6. */
   bob?: number;
+  /** Vertical float angular speed in rad/s. Defaults to 0.55. */
   bobSpeed?: number;
-  px?: number;
-}): Mascot {
-  const px = config.px ?? 5;
-  const blinking = (t: number) => t % 4.1 < 0.16;
-  const step = (t: number, walking: boolean) => (walking && Math.floor(t * 3.2) % 2 === 1 ? 1 : 0);
+  /** Maximum gentle tilt in radians. Defaults to 0.08. */
+  tilt?: number;
+  /** Subtle scale breath amplitude (fraction). Defaults to 0.03. */
+  breath?: number;
+}
+
+export function makeLogoMascot(config: LogoMascotConfig): Mascot {
+  const [vx, vy, vw, vh] = config.viewBox;
+  const size = config.size ?? MASCOT_DEFAULT_SIZE;
+  const scale = size / Math.max(vw, vh);
+  const width = vw * scale;
+  const height = vh * scale;
 
   return {
-    width: config.bodyMap[0].length * px,
-    height: (config.bodyMap.length + 1) * px,
-    bob: config.bob ?? 3,
-    bobSpeed: config.bobSpeed ?? 2.0,
-    pose: (t, walking) => step(t, walking) * 2 + (blinking(t) ? 1 : 0),
-    draw(ctx, x, y, t, walking) {
-      const blink = blinking(t);
-      const s = step(t, walking);
-      const paint = (rows: readonly string[], offset: number) => {
-        rows.forEach((line, r) => {
-          for (let c = 0; c < line.length; c++) {
-            const ch = line[c];
-            if (ch === ".") continue;
-            ctx.fillStyle = ch === "E" && blink ? config.blinkBg : (config.colors[ch] ?? "#FFFFFF");
-            ctx.fillRect(x + c * px, y + (r + offset) * px, px - 0.5, px - 0.5);
-          }
-        });
-      };
-      paint(config.bodyMap, 0);
-      paint([config.feet[s]], config.bodyMap.length);
+    width,
+    height,
+    drift: config.drift ?? MASCOT_DRIFT,
+    bob: config.bob ?? MASCOT_BOB,
+    bobSpeed: config.bobSpeed ?? MASCOT_BOB_SPEED,
+    tilt: config.tilt ?? MASCOT_TILT,
+    breath: config.breath ?? MASCOT_BREATH,
+    render(ctx) {
+      if (typeof Path2D === "undefined") return;
+      ctx.save();
+      ctx.scale(scale, scale);
+      ctx.translate(-vx, -vy);
+      for (const layer of config.layers) {
+        const path = new Path2D(layer.d);
+        if (layer.fillEnd) {
+          const grad = ctx.createLinearGradient(0, vy, 0, vy + vh);
+          grad.addColorStop(0, layer.fill);
+          grad.addColorStop(1, layer.fillEnd);
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = layer.fill;
+        }
+        ctx.globalAlpha = layer.opacity ?? 1;
+        if (layer.fillRule) ctx.fill(path, layer.fillRule);
+        else ctx.fill(path);
+      }
+      ctx.restore();
     },
   };
 }

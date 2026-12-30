@@ -9,11 +9,10 @@ import {
   prNeedsFix,
   quoteBlock,
   sanitizeExternal,
-  shouldPollPr,
-  PR_WAIT_FOR_CHECKS_MS,
+  findPrWatchEntry,
   type PrPromptLabels,
 } from "../src/lib/githubPrompts.ts";
-import type { GhPrStatus } from "../src/types/github.ts";
+import type { GhPrStatus, PrWatchEntry } from "../src/types/github.ts";
 
 const labels: PrPromptLabels = {
   intro: "Fix this pull request:",
@@ -115,26 +114,33 @@ test("filterIssues matches number, title and label ignoring case", () => {
   assert.equal(filterIssues(issues, "nothing").length, 0);
 });
 
-test("the fix button and polling follow the PR status", () => {
+test("the fix button follows the PR status", () => {
   assert.equal(prNeedsFix(status()), false);
   assert.equal(prNeedsFix(status({ failed: 1 })), true);
   assert.equal(prNeedsFix(status({ unresolved: 1 })), true);
   assert.equal(prNeedsFix(status({ state: "noPr", failed: 1 })), false);
-  const late = PR_WAIT_FOR_CHECKS_MS;
-  assert.equal(shouldPollPr(status({ running: 1 }), true, late), true);
-  assert.equal(shouldPollPr(status({ running: 1 }), false, 0), false);
-  assert.equal(shouldPollPr(status({ passed: 2 }), true, 0), false);
-  assert.equal(shouldPollPr(null, true, 0), false);
-  // A new PR has no checks for some seconds; a repository without CI never has any.
-  const noChecks = status({ passed: 0, failed: 0, running: 0 });
-  assert.equal(shouldPollPr(noChecks, true, 0), true);
-  assert.equal(shouldPollPr(noChecks, true, late), false);
-  // One failed fetch must not freeze the row.
-  assert.equal(shouldPollPr(status({ state: "error" }), true, late), true);
-  assert.equal(shouldPollPr(status({ state: "noPr" }), true, 0), false);
 });
 
 test("text a person cannot see is removed", () => {
   const hidden = [..."run this"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
   assert.equal(sanitizeExternal(`bug${hidden}\u2060\ufeff\u00ad\u061c report`), "bug report");
+});
+
+test("findPrWatchEntry matches the folder, not a branch name another repository can share", () => {
+  const entry = (cwd: string, branch: string): PrWatchEntry => ({
+    key: `https://github.com/o/r/pull/${branch}`,
+    cwd,
+    repoRoot: "D:\\repo",
+    branch,
+    ownerSessionId: "s1",
+    status: status(),
+    attempts: 1,
+    maxAttempts: 2,
+    ready: false,
+    exhausted: false,
+    waitingForIdle: false,
+  });
+  const list = [entry("D:\\repo\\wt-a", "feat/a"), entry("D:\\repo\\wt-b", "feat/b")];
+  assert.equal(findPrWatchEntry(list, "d:/repo/wt-a/")?.branch, "feat/a");
+  assert.equal(findPrWatchEntry(list, "D:\\other"), null);
 });

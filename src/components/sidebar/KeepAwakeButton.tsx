@@ -34,8 +34,7 @@ export const KeepAwakeButton = memo(function KeepAwakeButton({ session }: KeepAw
   );
 });
 
-/** Always-visible 20px mark while the session is pinned; lives in the row's persistent indicator
- *  column (hidden on hover, where the toggle takes over). */
+/** Always-visible mark while the session is pinned. */
 export const KeepAwakeIndicator = memo(function KeepAwakeIndicator({ session }: KeepAwakeProps) {
   const t = useT();
   if (!isKeepAwake(session)) return null;
@@ -44,7 +43,7 @@ export const KeepAwakeIndicator = memo(function KeepAwakeIndicator({ session }: 
       role="img"
       aria-label={t("keepAwake.indicator")}
       title={t("keepAwake.indicator")}
-      className="h-5 w-5 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14"
+      className="shrink-0 text-[var(--velox-accent-soft)]"
     >
       <Coffee className="w-3 h-3" />
     </span>

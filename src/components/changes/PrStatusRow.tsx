@@ -1,81 +1,102 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, MessageSquare, RefreshCw, Wrench } from "lucide-react";
+import { CheckCircle2, ExternalLink, MessageSquare, RefreshCw, Wrench } from "lucide-react";
 import { useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import {
-  PR_POLL_MS,
+  findPrWatchEntry,
   formatPrFixPrompt,
   prNeedsFix,
-  shouldPollPr,
 } from "../../lib/githubPrompts";
 import { veloxApi } from "../../lib/tauri";
-import type { GhPrStatus } from "../../types/github";
+import type { GhPrStatus, PrWatchEntry } from "../../types/github";
 import type { SessionRecord } from "../../types/ipc";
 
 export interface PrStatusRowProps {
   session: SessionRecord;
-  /** Changing it (branch switch, panel refresh) fetches again. */
+  /** Changing it (branch switch, panel refresh) asks the backend watcher to refresh. */
   refreshKey: string;
   onToast: (message: string, durationMs?: number) => void;
 }
 
-/** Mounted only while the Changes panel is open, so closing it stops all fetching. */
+/**
+ * Reads PR status from the backend `pr_watch` service instead of polling on its own.
+ * Keeps the manual Fix button so review comments are sent only when the user clicks.
+ */
 export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) {
   const t = useT();
+  const [entry, setEntry] = useState<PrWatchEntry | null>(null);
   const [status, setStatus] = useState<GhPrStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
-  const watchedSinceRef = useRef(0);
-  // Counts finished fetches, so one that threw schedules the next too.
-  const [fetches, setFetches] = useState(0);
+  const hadEntryRef = useRef(false);
   const cwd = session.cwd;
 
-  const load = useCallback(async () => {
+  const applyMatch = useCallback(
+    (entries: PrWatchEntry[]) => {
+      const match = findPrWatchEntry(entries, cwd);
+      if (match) setStatus(match.status);
+      // It was merged or closed, or the folder is on another branch.
+      else if (hadEntryRef.current) setStatus(null);
+      hadEntryRef.current = match !== null;
+      setEntry(match);
+    },
+    [cwd],
+  );
+
+  const refresh = useCallback(async () => {
     const seq = ++seqRef.current;
     setLoading(true);
     try {
-      const next = await veloxApi.gitPrStatus(cwd);
-      if (seqRef.current === seq) setStatus(next);
-      return next;
+      const next = await veloxApi.prWatchRefresh(cwd);
+      if (seqRef.current !== seq) return null;
+      hadEntryRef.current = next !== null;
+      if (next) {
+        setEntry(next);
+        setStatus(next.status);
+        return next.status;
+      }
+      setEntry(null);
+      setStatus(null);
+      return null;
     } catch (err) {
       if (seqRef.current === seq) setError(getErrorMessage(err, t("changes.prStatus.failed")));
       return null;
     } finally {
-      if (seqRef.current === seq) {
-        setLoading(false);
-        setFetches((n) => n + 1);
-      }
+      if (seqRef.current === seq) setLoading(false);
     }
   }, [cwd, t]);
 
+  // Subscribe to backend watcher updates and read its current state on mount.
   useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
     setError(null);
-    watchedSinceRef.current = Date.now();
-    void load();
+    void veloxApi.prWatchList().then((entries) => {
+      if (!active) return;
+      applyMatch(entries);
+    });
+    void veloxApi
+      .subscribePrWatchUpdated((entries) => {
+        if (!active) return;
+        applyMatch(entries);
+      })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
     return () => {
+      active = false;
       seqRef.current += 1;
+      unlisten?.();
     };
-  }, [load, refreshKey]);
+  }, [applyMatch]);
 
-  // One timer per fetched status; a hidden window waits until it is shown again.
+  // Trigger a refresh through the backend watcher when the branch or refresh counter changes.
   useEffect(() => {
-    let timer: number | undefined;
-    const schedule = () => {
-      window.clearTimeout(timer);
-      const watchedMs = Date.now() - watchedSinceRef.current;
-      if (shouldPollPr(status, document.visibilityState === "visible", watchedMs)) {
-        timer = window.setTimeout(() => void load(), PR_POLL_MS);
-      }
-    };
-    schedule();
-    document.addEventListener("visibilitychange", schedule);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", schedule);
-    };
-  }, [status, fetches, load]);
+    void refresh();
+  }, [refresh, refreshKey]);
 
   if (!status || status.state === "noPr" || status.state === "notGithub" || status.state === "ghMissing") {
     return null;
@@ -87,8 +108,9 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
     setSending(true);
     setError(null);
     try {
-      const fresh = await load();
-      if (!fresh || !prNeedsFix(fresh)) return;
+      const fresh = await veloxApi.gitPrStatus(cwd);
+      setStatus(fresh);
+      if (!prNeedsFix(fresh)) return;
       const logs =
         fresh.failedChecks.length > 0
           ? await veloxApi.gitPrFailedLogs(cwd, fresh.failedChecks)
@@ -156,6 +178,14 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
               {status.threadsError ? "?" : `${status.unresolved}${status.moreThreads ? "+" : ""}`}
               <span className="sr-only">{t("changes.prStatus.unresolved")}</span>
             </span>
+            {entry && entry.attempts > 0 && (
+              <span className="text-[11px] text-[var(--velox-ink-muted)]">
+                {t("changes.prStatus.attempts", {
+                  attempts: entry.attempts,
+                  max: entry.maxAttempts,
+                })}
+              </span>
+            )}
           </>
         )}
         <span className="ml-auto inline-flex items-center gap-1.5">
@@ -175,7 +205,7 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
             disabled={loading}
             onClick={() => {
               setError(null);
-              void load();
+              void refresh();
             }}
             title={t("changes.prStatus.refresh")}
             aria-label={t("changes.prStatus.refresh")}
@@ -185,6 +215,22 @@ export function PrStatusRow({ session, refreshKey, onToast }: PrStatusRowProps) 
           </button>
         </span>
       </div>
+      {entry?.ready && (
+        <p className="inline-flex items-center gap-1 text-[11px] text-[var(--velox-success-text)]">
+          <CheckCircle2 className="w-3 h-3" />
+          {t("changes.prStatus.ready")}
+        </p>
+      )}
+      {entry?.exhausted && (
+        <p className="text-[11px] text-[var(--velox-warning-text)]">
+          {t("changes.prStatus.exhausted", { max: entry.maxAttempts })}
+        </p>
+      )}
+      {entry?.waitingForIdle && !entry.exhausted && (
+        <p className="text-[11px] text-[var(--velox-ink-muted)]">
+          {t("changes.prStatus.waiting")}
+        </p>
+      )}
       {prNeedsFix(status) && isShell && (
         <p className="text-[11px] text-[var(--velox-ink-muted)]">{t("changes.prStatus.shell")}</p>
       )}

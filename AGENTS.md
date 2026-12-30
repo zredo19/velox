@@ -1,5 +1,12 @@
 # Velox Repository Rules
 
+## Know What Exists Before Changing It
+
+- Read `docs/features/README.md` first, then the file of the area you will touch. Velox changes fast: what you are about to build may already exist. `docs/ARCHITECTURE.md` shows where code lives, and `docs/DECISIONS.md` what the owner already decided and which traps are known.
+- Check that your checkout is current: compare it with the default branch of the GitHub remote.
+- A change that adds, removes or alters a feature updates its file in `docs/features` in the same pull request. `tests/featureDocs.test.ts` fails when a command, CLI command, MCP tool or config key is not documented.
+- `odd/tasks/` holds plans and logs of past work, not the current state.
+
 ## Builds Run on GitHub, Not on This PC
 
 Do not build Velox or run the Rust tests locally by default: the disk is slow and a build takes over the PC. Open a pull request instead (pushing needs the user's yes):

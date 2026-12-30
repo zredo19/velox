@@ -66,7 +66,7 @@ import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
 import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
-import { openConnectorsPanel } from "./lib/connectors"; // == Lane K ==
+import { useAgentsInUse } from "./hooks/useAgentsInUse";
 import type { SettingsSectionId } from "./components/SettingsModal"; // == Lane J ==
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
@@ -429,16 +429,55 @@ export function App() {
   // A session whose context filled up now continues in a fresh one: follow it if it was on screen.
   const relayStateRef = useRef({ activeSessionId, sessions, selectSession });
   relayStateRef.current = { activeSessionId, sessions, selectSession };
+  // Filled in below by useSplitLayout.
+  const replaceInSplitRef = useRef<(oldId: string, newId: string) => void>(() => {});
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void veloxApi
-      .onSessionRelayed(({ oldSessionId, newSessionId }) => {
+      .onSessionRelayed(({ oldSessionId, newSessionId, account }) => {
         if (disposed) return;
         const current = relayStateRef.current;
         const title = current.sessions.find((s) => s.id === newSessionId)?.title ?? "";
+        replaceInSplitRef.current(oldSessionId, newSessionId);
         if (current.activeSessionId === oldSessionId) void current.selectSession(newSessionId);
-        showToast(t("app.toast.relayed", { title }));
+        showToast(
+          account
+            ? t("app.toast.relayedAccount", { title, account })
+            : t("app.toast.relayed", { title }),
+        );
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Running outside Tauri
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [showToast, t]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void veloxApi
+      .onAccountRelayBlocked(({ sessionId, resetsAt }) => {
+        if (disposed) return;
+        const title = relayStateRef.current.sessions.find((s) => s.id === sessionId)?.title ?? "";
+        const at = resetsAt ? new Date(resetsAt) : null;
+        const time = at?.toLocaleString(undefined, {
+          weekday: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        showToast(
+          time
+            ? t("app.toast.accountRelayBlockedUntil", { title, time })
+            : t("app.toast.accountRelayBlocked", { title }),
+        );
       })
       .then((fn) => {
         if (disposed) fn();
@@ -611,6 +650,7 @@ export function App() {
     toggleSplit,
     removeFromSplit,
     dropSession: handleDropSessionInSplit,
+    replaceSession: replaceInSplit,
     setRatio: handleSplitRatioChange,
   } = useSplitLayout({
     sessions,
@@ -621,6 +661,7 @@ export function App() {
     onNothingToSplit: handleNothingToSplit,
   });
   paneIdsRef.current = paneIds;
+  replaceInSplitRef.current = replaceInSplit;
 
   const { blockedCount, workingCount, completedCount } = useMemo(() => {
     let blocked = 0;
@@ -1320,6 +1361,7 @@ export function App() {
   ]);
 
   const bannerError = error ?? teamError;
+  const usedAgents = useAgentsInUse(sessions);
 
   return (
     <div
@@ -1339,13 +1381,9 @@ export function App() {
         autoOrchestrate={config?.orchestration?.autoOrchestrate ?? false}
         onToggleAutoOrchestrate={handleToggleAutoOrchestrate}
         onOpenShortcuts={handleOpenShortcuts}
-        onCopyPath={handleCopyPath}
-        activeSession={selectedRemote ? null : activeSession}
         blockedCount={blockedCount}
         workingCount={workingCount}
         completedCount={completedCount}
-        mcpDrawerOpen={mcpDrawerOpen}
-        onToggleMcpDrawer={handleToggleMcpDrawer}
         graphOpen={graphOpen}
         onToggleGraph={handleToggleGraph}
         hudOn={hudState === "on"}
@@ -1354,7 +1392,6 @@ export function App() {
         onToggleChanges={handleToggleChanges}
         browserOpen={browserShown}
         onToggleBrowser={activeSessionId ? handleToggleBrowser : undefined}
-        onOpenConnectors={openConnectorsPanel}
         onOpenMobileSettings={handleOpenMobileSettings}
         onOpenSettings={handleOpenSettings}
         team={team}
@@ -1362,6 +1399,7 @@ export function App() {
         pendingIncomingCount={pendingIncoming.length}
         usageConfig={usageConfig}
         usageSnapshot={usageSnapshot}
+        usedAgents={usedAgents}
         onOpenUsage={handleOpenUsage}
       />
 

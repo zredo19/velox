@@ -8,12 +8,14 @@ import type { AgentActivity } from "../lib/agentActivity";
 import {
   AGENT_LABELS,
   buildAttentionNotification,
+  buildPrWatchNotification,
   classifyAttention,
   createAttentionBatcher,
   isSessionInView,
   type AttentionBatcher,
   type ResolvedAttentionItem,
 } from "../lib/attentionNotifications";
+import type { PrWatchNotice } from "../types/github";
 import type { SessionRecord } from "../types/ipc";
 
 /** Transitions landing within this window share one notification. */
@@ -22,6 +24,8 @@ const BATCH_WINDOW_MS = 1200;
 const SAME_REASON_COOLDOWN_MS = 15_000;
 /** Emitted by the Rust side when a Velox-branded toast is clicked (`commands/notify.rs`). */
 const VELOX_TOAST_ACTIVATED = "velox://notification-activated";
+/** Emitted by the PR watcher (`pr_watch/mod.rs`), already filtered by `config.notifications`. */
+const PR_WATCH_NOTICE = "pr-watch-notice";
 /** Notification ids remembered to map a click back to its session. */
 const MAX_TRACKED_NOTIFICATIONS = 64;
 
@@ -86,20 +90,24 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
       if (!content) return;
       // Clicking a grouped notification opens the first session that needs input.
       const target = items.find((i) => i.kind === "blocked") ?? items[0];
+      send(content, target.sessionId);
+    };
+
+    const send = (content: { title: string; body: string }, sessionId: string | null) => {
       const id = (nextId = (nextId + 1) % 2_000_000_000);
-      sessionByNotification.set(id, target.sessionId);
+      if (sessionId) sessionByNotification.set(id, sessionId);
       if (sessionByNotification.size > MAX_TRACKED_NOTIFICATIONS) {
         const oldest = sessionByNotification.keys().next().value;
         if (oldest !== undefined) sessionByNotification.delete(oldest);
       }
       const viaPlugin = () => {
         try {
-          sendNotification({ id, ...content, extra: { sessionId: target.sessionId } });
+          sendNotification({ id, ...content, extra: { sessionId } });
         } catch {
           // The notification service is unavailable: the taskbar flash still applies.
         }
       };
-      invoke("notify_attention", { ...content, sessionId: target.sessionId }).catch(viaPlugin);
+      invoke("notify_attention", { ...content, sessionId }).catch(viaPlugin);
     };
 
     const openFromNotification = (sessionId: string | undefined) => {
@@ -179,12 +187,23 @@ export function useAttentionNotifications(options: AttentionNotificationsOptions
       })
       .catch(() => {});
 
+    let removePrListener: (() => void) | undefined;
+    void listen<PrWatchNotice>(PR_WATCH_NOTICE, (event) => {
+      send(buildPrWatchNotification(event.payload, t), event.payload.sessionId);
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else removePrListener = unlisten;
+      })
+      .catch(() => {});
+
     return () => {
       disposed = true;
       batcher.dispose();
       batcherRef.current = null;
       removeActionListener?.();
       removeToastListener?.();
+      removePrListener?.();
     };
   }, []);
 

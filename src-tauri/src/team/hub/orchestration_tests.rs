@@ -1,11 +1,19 @@
 use super::*;
 
+#[path = "account_relay_tests.rs"]
+mod account_relay;
+
 const PROMPT_READY: &str = "────────────────────\r\n❯ \r\n────────────────────\r\n";
 
 struct FakeSessions {
     sessions: Mutex<Vec<SessionRecord>>,
     writes: Mutex<HashMap<String, Vec<u8>>>,
+    /// Sessions whose terminal takes no input.
+    broken: Mutex<HashSet<String>>,
+    /// Pastes into the fresh session that its agent, still loading, will drop.
+    dropped_pastes: Mutex<usize>,
     cfg: Mutex<OrchestrationConfig>,
+    presets: Mutex<Vec<AgentPreset>>,
     dir: PathBuf,
 }
 
@@ -31,6 +39,14 @@ impl LocalSessions for FakeSessions {
         (bytes, StreamPos { generation: 1, end_offset })
     }
     fn write_pty_bytes(&self, id: &str, data: &[u8]) -> VeloxResult<()> {
+        if self.broken.lock().unwrap().contains(id) {
+            return Err(VeloxError::InvalidInput("terminal is gone".to_string()));
+        }
+        let mut dropped = self.dropped_pastes.lock().unwrap();
+        if id == "fresh-1" && *dropped > 0 && data.starts_with(b"\x1b[200~") {
+            *dropped -= 1;
+            return Ok(());
+        }
         self.writes
             .lock()
             .unwrap()
@@ -48,9 +64,20 @@ impl LocalSessions for FakeSessions {
     fn orchestration(&self) -> OrchestrationConfig {
         self.cfg.lock().unwrap().clone()
     }
-    fn create_successor(&self, id: &str, title: String, _: u16, _: u16) -> VeloxResult<SessionRecord> {
+    fn list_presets(&self) -> Vec<AgentPreset> {
+        self.presets.lock().unwrap().clone()
+    }
+    fn create_successor(
+        &self,
+        id: &str,
+        title: String,
+        preset_id: Option<&str>,
+        _: u16,
+        _: u16,
+    ) -> VeloxResult<SessionRecord> {
         let old = self.list_sessions().into_iter().find(|s| s.id == id).unwrap();
         let mut new = record("fresh-1", &title);
+        new.preset_id = preset_id.unwrap_or(&old.preset_id).to_string();
         new.spawned_by = old.spawned_by;
         new.launch_options = old.launch_options;
         self.sessions.lock().unwrap().push(new.clone());
@@ -88,16 +115,46 @@ fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
     let fake = Arc::new(FakeSessions {
         sessions: Mutex::new(vec![record("boss", "Boss"), worker]),
         writes: Mutex::new(HashMap::new()),
+        broken: Mutex::new(HashSet::new()),
+        dropped_pastes: Mutex::new(0),
         cfg: Mutex::new(OrchestrationConfig {
             auto_orchestrate: true,
             relay_tokens: 1000,
             ..OrchestrationConfig::default()
         }),
+        presets: Mutex::new(Vec::new()),
         dir: std::env::temp_dir().join(format!("velox-relay-test-{}", Uuid::new_v4())),
     });
     let hub = TeamHub::new_with_backends(fake.clone(), None, TeamConfig::default());
     hub.set_session_leader("w1", Some("boss")).unwrap();
+    tokio::spawn(submit_first_prompt(Arc::downgrade(&fake), Arc::downgrade(&hub)));
     (fake, hub)
+}
+
+/// The agent of the fresh session: its hook reports the first prompt that reaches it.
+async fn submit_first_prompt(
+    fake: std::sync::Weak<FakeSessions>,
+    hub: std::sync::Weak<TeamHub>,
+) {
+    while let (Some(fake), Some(hub)) = (fake.upgrade(), hub.upgrade()) {
+        let text = written(&fake, "fresh-1");
+        if let Some(start) = text.find("[Velox") {
+            hub.handle_hook_event("fresh-1", "claude", &prompt_event(&text[start..]));
+            return;
+        }
+        drop((fake, hub));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn handoff_text(fake: &FakeSessions) -> String {
+    let file = std::fs::read_dir(&fake.dir)
+        .unwrap()
+        .flatten()
+        .map(|f| f.path())
+        .find(|p| p.extension().is_some_and(|e| e == "md"))
+        .expect("handoff file");
+    std::fs::read_to_string(file).unwrap()
 }
 
 fn written(fake: &FakeSessions, id: &str) -> String {
@@ -106,6 +163,10 @@ fn written(fake: &FakeSessions, id: &str) -> String {
 
 fn session(fake: &FakeSessions, id: &str) -> SessionRecord {
     fake.list_sessions().into_iter().find(|s| s.id == id).unwrap()
+}
+
+fn is_open(fake: &FakeSessions, id: &str) -> bool {
+    fake.list_sessions().iter().any(|s| s.id == id)
 }
 
 async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -147,6 +208,46 @@ async fn policy_reaches_leaders_only_for_real_requests_and_only_while_on() {
 
     fake.cfg.lock().unwrap().auto_orchestrate = false;
     assert_eq!(hub.handle_hook_event("boss", "claude", &prompt_event("hola")), None);
+}
+
+#[tokio::test]
+async fn claude_gets_the_whole_policy_once_per_conversation_and_again_after_a_compaction() {
+    let (fake, hub) = setup();
+    std::fs::create_dir_all(&fake.dir).unwrap();
+    let path = fake.dir.join("policy.jsonl");
+    let ask = |conversation: &str| {
+        let event = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "sigue",
+            "session_id": conversation,
+            "transcript_path": path,
+        });
+        let reply = hub.handle_hook_event("boss", "claude", &event).expect("a note");
+        reply["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+    };
+    let is_whole = |text: &str| text.contains("You are the leader of every worker you spawn");
+
+    // Claude creates the transcript after its first prompt.
+    assert!(is_whole(&ask("c1")));
+    std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+    let short = ask("c1");
+    assert!(!is_whole(&short));
+    assert!(short.contains("At most 3 live workers (1 now)"));
+    assert!(short.contains("Never push"));
+
+    let mut log = std::fs::read_to_string(&path).unwrap();
+    log.push_str("{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n");
+    std::fs::write(&path, &log).unwrap();
+    assert!(is_whole(&ask("c1")));
+    log.push_str(&"{\"type\":\"assistant\"}\n".repeat(4));
+    std::fs::write(&path, &log).unwrap();
+    assert!(!is_whole(&ask("c1")));
+
+    assert!(is_whole(&ask("c2")), "another conversation after /clear");
+    assert!(!is_whole(&ask("c2")));
+    std::fs::remove_file(&path).unwrap();
+    assert!(is_whole(&ask("c2")), "unreadable transcript");
+    let _ = std::fs::remove_dir_all(&fake.dir);
 }
 
 #[tokio::test]
@@ -217,28 +318,30 @@ async fn relaying_a_leader_moves_workers_and_redirects_messages() {
     let stop = json!({ "hook_event_name": "Stop" });
     assert_eq!(hub.handle_hook_event("boss", "claude", &stop), None);
 
-    wait_for("old session asleep", || {
-        session(&fake, "boss").status == SessionStatus::Sleeping
-    })
-    .await;
+    wait_for("old session closed", || !is_open(&fake, "boss")).await;
 
-    let (old, new) = (session(&fake, "boss"), session(&fake, "fresh-1"));
-    assert_eq!(old.relayed_to.as_deref(), Some("fresh-1"));
-    assert_eq!((old.title.as_str(), new.title.as_str()), ("Boss (anterior)", "Boss"));
+    let new = session(&fake, "fresh-1");
+    assert_eq!(new.title, "Boss");
+    assert_eq!(new.relayed_from, ["boss"]);
     assert_eq!(session(&fake, "w1").spawned_by.as_deref(), Some("fresh-1"));
     let graph = hub.session_graph_snapshot();
     let worker = graph.nodes.iter().find(|n| n.session_id == "w1").unwrap();
     assert_eq!(worker.leader_id.as_deref(), Some("fresh-1"));
 
     let prompt = written(&fake, "fresh-1");
-    assert!(prompt.contains("relevo de contexto") && prompt.contains("\"Worker\" (id w1"));
+    assert!(prompt.contains("relevo de contexto"));
+    // A long paste can arrive cut, so everything else is in the file.
+    assert!(prompt.len() < 600, "{} bytes", prompt.len());
+    let text = handoff_text(&fake);
+    assert!(text.contains("\"Worker\" (id w1") && text.contains("auto-orchestration]"));
     // Fresh sessions used to spend most of their context re-reading whole project documents.
-    assert!(prompt.contains("do not rebuild the old context") && prompt.contains("line range"));
+    assert!(text.contains("do not rebuild the old context") && text.contains("line range"));
     let request = relay_request_text(200_000, 200_000, false);
     assert!(request.contains("without opening anything else") && request.contains("line range"));
+    assert!(request.contains("closes this one"));
     let handoff = std::fs::read_dir(&fake.dir).unwrap().next().unwrap().unwrap().path();
     assert!(prompt.contains(&*handoff.to_string_lossy()));
-    assert!(std::fs::read_to_string(handoff).unwrap().contains("seguir con T2"));
+    assert!(text.contains("seguir con T2"));
 
     // The worker still knows its leader by the old ID.
     let receipt = hub
@@ -257,6 +360,15 @@ async fn relaying_a_leader_moves_workers_and_redirects_messages() {
 #[tokio::test]
 async fn relaying_a_worker_keeps_its_role_and_tells_the_leader() {
     let (fake, hub) = setup();
+    let folder = fake.dir.join("worktree");
+    std::fs::create_dir_all(&folder).unwrap();
+    let worktree = WorktreeInfo {
+        repo_root: "C:\\repo".to_string(),
+        path: folder.to_string_lossy().into_owned(),
+        branch: "velox/w1".to_string(),
+        base_branch: "main".to_string(),
+    };
+    fake.update_session("w1", &mut |s| s.worktree = Some(worktree.clone())).unwrap();
     hub.start_relay("w1", "resumen").expect("relay");
     wait_for("leader notice", || written(&fake, "boss").contains("Aviso de relevo")).await;
 
@@ -264,15 +376,164 @@ async fn relaying_a_worker_keeps_its_role_and_tells_the_leader() {
     assert_eq!(new.spawned_by.as_deref(), Some("boss"));
     assert_eq!(session(&fake, "w1").spawned_by, None);
     assert_eq!(hub.handle_hook_event("fresh-1", "claude", &prompt_event("hola")), None);
-    let prompt = written(&fake, "fresh-1");
-    assert!(prompt.contains("velox msg \"boss\"") && !prompt.contains("auto-orchestration]"));
+    let text = handoff_text(&fake);
+    assert!(text.contains("velox msg \"boss\"") && !text.contains("auto-orchestration]"));
 
-    // Still in its turn: it sleeps when that ends, once.
-    assert!(is_live_status(session(&fake, "w1").status));
+    // Still in its turn: it closes when that ends, once.
+    let old = session(&fake, "w1");
+    assert!(is_live_status(old.status));
+    assert_eq!((old.title.as_str(), new.title.as_str()), ("Worker (anterior)", "Worker"));
+    assert_eq!(old.relayed_to.as_deref(), Some("fresh-1"));
     hub.handle_hook_event("w1", "claude", &json!({ "hook_event_name": "Stop" }));
-    wait_for("worker asleep", || session(&fake, "w1").status == SessionStatus::Sleeping).await;
+    wait_for("worker closed", || !is_open(&fake, "w1")).await;
     assert_eq!(hub.relay_phase("w1"), None);
+
+    // The worktree went to the fresh session, and closing the old one deleted no files.
+    assert_eq!(session(&fake, "fresh-1").worktree, Some(worktree));
+    assert!(folder.is_dir());
+    let handoffs = std::fs::read_dir(&fake.dir).unwrap().flatten();
+    assert_eq!(handoffs.filter(|f| f.path().extension().is_some_and(|e| e == "md")).count(), 1);
     let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn a_handoff_that_cannot_be_delivered_keeps_the_old_session() {
+    let (fake, hub) = setup();
+    fake.broken.lock().unwrap().insert("fresh-1".to_string());
+    hub.start_relay("boss", "resumen").expect("relay");
+    let stop = json!({ "hook_event_name": "Stop" });
+    hub.handle_hook_event("boss", "claude", &stop);
+    wait_for("failure notice", || written(&fake, "boss").contains("El relevo de contexto falló"))
+        .await;
+
+    let old = session(&fake, "boss");
+    assert_eq!((old.title.as_str(), old.relayed_to), ("Boss", None));
+    assert!(session(&fake, "fresh-1").relayed_from.is_empty());
+    assert_eq!(session(&fake, "w1").spawned_by.as_deref(), Some("boss"));
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::Failed));
+    hub.handle_hook_event("boss", "claude", &stop);
+    tokio::time::sleep(CLOSE_AFTER_STOP + Duration::from_millis(500)).await;
+    assert!(is_live_status(session(&fake, "boss").status), "nothing closes it later");
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn a_handoff_the_agent_dropped_is_typed_again() {
+    let (fake, hub) = setup();
+    *fake.dropped_pastes.lock().unwrap() = 1;
+    hub.handle_hook_event("boss", "claude", &prompt_event("sigue"));
+    hub.start_relay("boss", "resumen").expect("relay");
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("old session closed", || !is_open(&fake, "boss")).await;
+    assert_eq!(written(&fake, "fresh-1").matches("relevo de contexto").count(), 1);
+    assert_eq!(session(&fake, "fresh-1").relayed_from, ["boss"]);
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn a_handoff_that_never_arrives_keeps_the_old_session() {
+    let (fake, hub) = setup();
+    *fake.dropped_pastes.lock().unwrap() = usize::MAX;
+    hub.handle_hook_event("boss", "claude", &prompt_event("sigue"));
+    hub.start_relay("boss", "resumen").expect("relay");
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("failure notice", || written(&fake, "boss").contains("El relevo de contexto falló"))
+        .await;
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::Failed));
+    assert_eq!(session(&fake, "boss").relayed_to, None);
+    assert_eq!(session(&fake, "w1").spawned_by.as_deref(), Some("boss"));
+    assert_eq!(session(&fake, "fresh-1").status, SessionStatus::Sleeping);
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn the_old_session_is_not_closed_if_the_fresh_one_is_gone() {
+    let (fake, hub) = setup();
+    hub.start_relay("boss", "resumen").expect("relay");
+    wait_for("roles moved", || {
+        hub.relay_phase("boss") == Some(RelayPhase::CloseOnStop)
+    })
+    .await;
+    fake.close_session("fresh-1").unwrap();
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("old session asleep", || {
+        session(&fake, "boss").status == SessionStatus::Sleeping
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn old_ids_reach_the_last_session_of_a_chain_after_a_restart() {
+    let (fake, hub) = setup();
+    // "boss" took over from two earlier sessions; the worker still has the ID of the first one.
+    let first = "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let second = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    fake.update_session("boss", &mut |s| s.relayed_from = vec![first.into(), second.into()])
+        .unwrap();
+    fake.update_session("w1", &mut |s| s.spawned_by = Some(first.into())).unwrap();
+    hub.start_relay("boss", "resumen").expect("relay");
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("old session closed", || !is_open(&fake, "boss")).await;
+
+    // Restart: only what was written to disk is left.
+    let path = fake.dir.join("sessions.json");
+    crate::session::store::save_sessions_to(&path, &fake.list_sessions()).unwrap();
+    let (restarted, hub) = setup();
+    *restarted.sessions.lock().unwrap() =
+        crate::session::store::load_sessions_from(&path).unwrap();
+
+    for old_id in ["boss", first, second, "11111111", "22222222-BBBB"] {
+        let target = hub.resolve_message_target(old_id).await.expect(old_id);
+        assert_eq!(target.id, "fresh-1", "{old_id}");
+    }
+    for unknown in ["1111", "33333333"] {
+        assert!(hub.resolve_message_target(unknown).await.is_err(), "{unknown}");
+    }
+    let sessions = restarted.list_sessions();
+    let workers = hub.workers_of("fresh-1", &sessions);
+    assert_eq!(workers.len(), 1, "its worker is still its own");
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn messages_already_waiting_for_the_old_session_reach_the_fresh_one() {
+    let (fake, hub) = setup();
+    hub.set_relay_phase("boss", Some(RelayPhase::Starting { stopped: true, kept: false }));
+    let (done_tx, done_rx) = oneshot::channel();
+    let waiting = QueuedLocalMessage {
+        message_id: "m1".to_string(),
+        from_session_id: Some("w1".to_string()),
+        from_title: "Worker".to_string(),
+        to_session_id: "boss".to_string(),
+        to_title: "Boss".to_string(),
+        payload: "avance importante".to_string(),
+        preview: "avance".to_string(),
+        woke_up: false,
+        waiting_after_wake: false,
+        enqueued_at: Instant::now(),
+        agent_only: false,
+        done_tx: Some(done_tx),
+    };
+    hub.local_queues.lock().unwrap().insert(
+        "boss".to_string(),
+        TargetLocalQueue {
+            pending: VecDeque::from([waiting]),
+            worker_running: true,
+        },
+    );
+    let drain = tokio::spawn(Arc::clone(&hub).drain_local_queue("boss".to_string()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(written(&fake, "boss"), "", "held during the handover");
+
+    let mut fresh = record("fresh-1", "Boss");
+    fresh.relayed_from = vec!["boss".to_string()];
+    fake.sessions.lock().unwrap().push(fresh);
+    fake.close_session("boss").unwrap();
+    hub.set_relay_phase("boss", None);
+    done_rx.await.unwrap().unwrap();
+    drain.await.unwrap();
+    assert!(written(&fake, "fresh-1").contains("avance importante"));
 }
 
 #[tokio::test]
@@ -409,14 +670,63 @@ async fn a_leader_deletes_its_own_workers_without_losing_work() {
 #[tokio::test]
 async fn closing_a_relay_never_loses_the_old_session_stop() {
     let (_, hub) = setup();
-    // Turn already over: sleep now, nothing left to wait for.
-    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: true }));
+    // Turn already over: close now, nothing left to wait for.
+    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: true, kept: false }));
     assert!(hub.close_relay("s1"));
-    assert_eq!(hub.relay_phase("s1"), None);
-    // Still working: sleep when its turn ends.
-    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: false }));
+    assert_eq!(hub.relay_phase("s1"), Some(RelayPhase::Closing));
+    // Still working: close when its turn ends.
+    hub.set_relay_phase("s1", Some(RelayPhase::Starting { stopped: false, kept: false }));
     assert!(!hub.close_relay("s1"));
-    assert_eq!(hub.relay_phase("s1"), Some(RelayPhase::SleepOnStop));
+    assert_eq!(hub.relay_phase("s1"), Some(RelayPhase::CloseOnStop));
+}
+
+#[tokio::test]
+async fn writing_to_a_session_being_relayed_keeps_it_open() {
+    let (fake, hub) = setup();
+    let stop = json!({ "hook_event_name": "Stop" });
+    let message = prompt_event("[Velox · mensaje de \"w1\"] listo");
+
+    // While the fresh one starts: a message only postpones the close, the user prevents it.
+    hub.set_relay_phase("boss", Some(RelayPhase::Starting { stopped: true, kept: false }));
+    hub.handle_hook_event("boss", "claude", &message);
+    let phase = RelayPhase::Starting { stopped: false, kept: false };
+    assert_eq!(hub.relay_phase("boss"), Some(phase));
+    hub.handle_hook_event("boss", "claude", &prompt_event("otra cosa"));
+    hub.handle_hook_event("boss", "claude", &stop);
+    assert!(!hub.close_relay("boss"));
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::KeptOpen));
+
+    // In the moment before it closes.
+    hub.set_relay_phase("boss", Some(RelayPhase::CloseOnStop));
+    hub.handle_hook_event("boss", "claude", &stop);
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::Closing));
+    hub.handle_hook_event("boss", "claude", &prompt_event("espera"));
+    tokio::time::sleep(CLOSE_AFTER_STOP + Duration::from_millis(500)).await;
+    assert!(is_live_status(session(&fake, "boss").status));
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::KeptOpen));
+
+    // AGY repeats the same prompt before every model call of the turn that asked for the relay.
+    let call = json!({ "hook_event_name": "PreInvocation", "lastUserInput": "sigue" });
+    hub.set_relay_phase("boss", None);
+    hub.handle_hook_event("boss", "agy", &call);
+    hub.set_relay_phase("boss", Some(RelayPhase::CloseOnStop));
+    hub.handle_hook_event("boss", "agy", &call);
+    assert_eq!(hub.relay_phase("boss"), Some(RelayPhase::CloseOnStop));
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
+async fn a_worker_relayed_along_with_its_leader_ends_under_the_fresh_leader() {
+    let (fake, hub) = setup();
+    let mut fresh_leader = record("fresh-boss", "Boss");
+    fresh_leader.relayed_from = vec!["boss".to_string()];
+    fake.sessions.lock().unwrap().push(fresh_leader);
+    fake.sessions.lock().unwrap().push(record("fresh-w1", "Worker"));
+    // "boss" is the leader read before its own relay finished.
+    let (old, new) = (session(&fake, "w1"), session(&fake, "fresh-w1"));
+    hub.transfer_roles(&old, &new, Some("boss")).unwrap();
+    assert_eq!(hub.leader_of("fresh-w1").as_deref(), Some("fresh-boss"));
+    let _ = std::fs::remove_dir_all(&fake.dir);
 }
 
 #[test]
@@ -440,8 +750,10 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     ] {
         assert!(text.contains(part), "missing {part:?}");
     }
-    // Paid on every prompt: keep it short.
+    // AGY pays it on every prompt: keep it short.
     assert!(text.len() < 3_600, "{} bytes", text.len());
+    let short = policy_reminder(cfg.max_workers_per_task, 1, agents);
+    assert!(short.contains(agents) && short.len() < 600, "{} bytes", short.len());
 
     cfg.balance_accounts = false;
     let off = policy_text(&cfg, 0, agents, &["claude", "agy"], Some("claude-personal"));

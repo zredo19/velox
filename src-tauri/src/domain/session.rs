@@ -54,9 +54,13 @@ pub struct SessionRecord {
     /// Session that spawned this one as a worker (None: opened by the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<String>,
-    /// Fresh session that took over this one's work; messages addressed here go there.
+    /// Fresh session that took over this one's work. This one closes when its turn ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relayed_to: Option<String>,
+    /// Every session whose work ended up in this one, through one relay or several. Messages to
+    /// their IDs come here, also once they are closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relayed_from: Vec<String>,
     /// Model/effort chosen at spawn time, reapplied on every wake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_options: Option<LaunchOptions>,

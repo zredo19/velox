@@ -7,6 +7,7 @@ import {
   Cpu,
   FolderOpen,
   Gauge,
+  GitPullRequest,
   History,
   Info,
   Keyboard,
@@ -14,6 +15,7 @@ import {
   Moon,
   Network,
   Palette,
+  Plug,
   Percent,
   Power,
   Search,
@@ -37,6 +39,7 @@ import {
   type MessageKey,
 } from "../i18n";
 import { playCompletionSound } from "../lib/completionSound";
+import { openConnectorsPanel } from "../lib/connectors";
 import { getErrorMessage } from "../lib/errors";
 import { setShowAgentCrew, useShowAgentCrew } from "../lib/agentCrewPref";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "../lib/tauri";
@@ -116,7 +119,6 @@ const SETTINGS_NAV: NavItem[] = [
   { id: "appearance", labelKey: "settings.nav.appearance", descKey: "settings.sectionDesc.appearance", icon: Palette },
   { id: "sessions", labelKey: "settings.nav.sessions", descKey: "settings.sectionDesc.sessions", icon: Cpu },
   { id: "mcp", labelKey: "settings.nav.mcp", descKey: "settings.sectionDesc.mcp", icon: Server },
-  // == Lane K: Connectors nav item (1 line) ==
   { id: "team", labelKey: "settings.nav.team", descKey: "settings.sectionDesc.team", icon: Users },
   { id: "mobile", labelKey: "mobile.title", descKey: "settings.sectionDesc.mobile", icon: Smartphone }, // Lane L
   { id: "usage", labelKey: "settings.nav.usage", descKey: "settings.sectionDesc.usage", icon: Gauge },
@@ -995,12 +997,50 @@ export function SettingsModal({
                     onChange={(orchestration) => updateImmediate({ orchestration })}
                   />
                 </div>
+                <SettingGroup>
+                  <SettingRow
+                    settingId="sessions-pr-watch"
+                    highlighted={highlightedId === "sessions-pr-watch"}
+                    icon={<GitPullRequest />}
+                    iconTone={(draft.prWatch?.enabled ?? true) ? "accent" : "muted"}
+                    title={t("settings.prWatch.title")}
+                    description={t("settings.prWatch.desc")}
+                    control={
+                      <ToggleSwitch
+                        checked={draft.prWatch?.enabled ?? true}
+                        ariaLabel={t("settings.prWatch.toggle")}
+                        onChange={(enabled) => updateImmediate({ prWatch: { enabled } })}
+                      />
+                    }
+                  />
+                </SettingGroup>
               </div>
             )}
 
             {section === "mcp" && (
               <div className="space-y-3">
                 <SettingGroup>
+                  <SettingRow
+                    settingId="mcp-connectors"
+                    highlighted={highlightedId === "mcp-connectors"}
+                    icon={<Plug />}
+                    iconTone="accent"
+                    title={t("connectors.title")}
+                    description={t("settings.connectors.desc")}
+                    control={
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleClose();
+                          openConnectorsPanel();
+                        }}
+                        className="h-8 px-3 rounded-[var(--velox-radius-md)] velox-settings-btn border text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                      >
+                        {t("settings.connectors.open")}
+                      </button>
+                    }
+                  />
+
                   <SettingRow
                     settingId="mcp-gateway"
                     highlighted={highlightedId === "mcp-gateway"}
@@ -1093,8 +1133,6 @@ export function SettingsModal({
                 )}
               </div>
             )}
-
-            {/* == Lane K: Connectors settings section (1 line) == */}
 
             {section === "team" && (
               <div data-setting-id="team-online">

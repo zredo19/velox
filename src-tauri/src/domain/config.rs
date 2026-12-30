@@ -92,6 +92,10 @@ pub struct VeloxConfig {
     /// Agent orchestration settings (`[orchestration]` table in config.toml).
     #[serde(default)]
     pub orchestration: OrchestrationConfig,
+
+    /// Background pull request watcher settings (`[prWatch]` table in config.toml).
+    #[serde(default)]
+    pub pr_watch: PrWatchConfig,
 }
 
 /// One pinned project folder ("Workspace") in the sidebar.
@@ -331,6 +335,7 @@ impl Default for VeloxConfig {
             // == Lane I ==
             git: GitConfig::default(),
             orchestration: OrchestrationConfig::default(),
+            pr_watch: PrWatchConfig::default(),
         }
     }
 }
@@ -747,12 +752,33 @@ fullControl = true
         assert!(!legacy.orchestration.auto_orchestrate);
         assert_eq!(legacy.orchestration.max_workers_per_task, 3);
         assert_eq!(legacy.orchestration.relay_tokens, 200_000);
+        assert_eq!(legacy.orchestration.relay_usage_percent, 90);
+        assert!(legacy.orchestration.relay_excluded_presets.is_empty());
         assert!(!reloaded.orchestration.balance_accounts);
         assert!(legacy.orchestration.balance_accounts);
         std::fs::write(&path, "[orchestration]\nmaxSpawned = 4\nautoApproveSpawn = true\n").unwrap();
         let older = VeloxConfig::load_or_default_from(&path);
         assert_eq!(older.orchestration.max_spawned, 4);
         assert!(older.orchestration.balance_accounts);
+        assert!(older.pr_watch.enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pr_watch_config_defaults_on_and_round_trips_off() {
+        let dir = std::env::temp_dir().join(format!("velox-cfg-prwatch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        std::fs::write(&path, "fontSize = 14\n").unwrap();
+        let legacy = VeloxConfig::load_or_default_from(&path);
+        assert!(legacy.pr_watch.enabled);
+
+        let mut cfg = VeloxConfig::default();
+        cfg.pr_watch.enabled = false;
+        cfg.save_to(&path).unwrap();
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert!(!reloaded.pr_watch.enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -767,6 +793,21 @@ pub struct GitConfig {
     pub worktree_root: String,
 }
 
+/// Background pull request watcher settings (`[prWatch]` table in config.toml).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrWatchConfig {
+    /// Automatically send failed CI logs to the owning agent session (default: true).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for PrWatchConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 pub fn default_max_spawned() -> usize {
     6
 }
@@ -777,6 +818,10 @@ pub fn default_max_workers_per_task() -> usize {
 
 pub fn default_relay_tokens() -> u64 {
     200_000
+}
+
+pub fn default_relay_usage_percent() -> u64 {
+    90
 }
 
 /// Agent orchestration settings (`[orchestration]` table in config.toml).
@@ -804,6 +849,15 @@ pub struct OrchestrationConfig {
     #[serde(default = "default_relay_tokens")]
     pub relay_tokens: u64,
 
+    /// Used percentage of the account at which a session moves to another account. `0` disables it.
+    /// Works on its own, also with `auto_orchestrate` off.
+    #[serde(default = "default_relay_usage_percent")]
+    pub relay_usage_percent: u64,
+
+    /// Preset IDs of the accounts that never receive a session from another account.
+    #[serde(default)]
+    pub relay_excluded_presets: Vec<String>,
+
     /// Spread workers across agents and across every account of each. When off, a
     /// worker uses the caller's
     /// account, or the first one of the kind asked for.
@@ -819,6 +873,8 @@ impl Default for OrchestrationConfig {
             auto_orchestrate: false,
             max_workers_per_task: default_max_workers_per_task(),
             relay_tokens: default_relay_tokens(),
+            relay_usage_percent: default_relay_usage_percent(),
+            relay_excluded_presets: Vec::new(),
             balance_accounts: true,
         }
     }

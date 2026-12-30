@@ -62,7 +62,9 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+mod account_relay;
 mod accounts;
+mod cleanup;
 mod initial_prompt;
 mod orchestration;
 pub(crate) use accounts::exact_preset_id;
@@ -164,11 +166,13 @@ pub trait LocalSessions: Send + Sync {
         None
     }
 
-    /// Opens a fresh conversation with the same agent, folder, and options as `session_id`.
+    /// Opens a fresh conversation in the same folder as `session_id`, on `preset_id` or else on the
+    /// same account.
     fn create_successor(
         &self,
         _session_id: &str,
         _title: String,
+        _preset_id: Option<&str>,
         _cols: u16,
         _rows: u16,
     ) -> VeloxResult<SessionRecord> {
@@ -199,6 +203,17 @@ pub trait LocalSessions: Send + Sync {
 
     fn handoffs_dir(&self) -> PathBuf {
         crate::domain::config::velox_config_dir().join("handoffs")
+    }
+
+    /// Time since a live session last printed something. `None`: not known.
+    fn quiet_for(&self, _session_id: &str) -> Option<Duration> {
+        None
+    }
+
+    /// Whether `list_sessions` has every session that may own a folder in the worktree root.
+    /// Without that, a folder with no session here cannot be taken for abandoned.
+    fn knows_every_session(&self) -> bool {
+        false
     }
 }
 
@@ -267,10 +282,11 @@ impl LocalSessions for SessionManager {
         &self,
         session_id: &str,
         title: String,
+        preset_id: Option<&str>,
         cols: u16,
         rows: u16,
     ) -> VeloxResult<SessionRecord> {
-        SessionManager::create_successor_headless(self, session_id, title, cols, rows)
+        SessionManager::create_successor_headless(self, session_id, title, preset_id, cols, rows)
     }
 
     fn sleep_session(&self, session_id: &str) -> VeloxResult<SessionRecord> {
@@ -287,6 +303,14 @@ impl LocalSessions for SessionManager {
         update: &mut dyn FnMut(&mut SessionRecord),
     ) -> VeloxResult<SessionRecord> {
         SessionManager::update_session_headless(self, session_id, update)
+    }
+
+    fn quiet_for(&self, session_id: &str) -> Option<Duration> {
+        SessionManager::quiet_for(self, session_id)
+    }
+
+    fn knows_every_session(&self) -> bool {
+        SessionManager::knows_every_session(self)
     }
 
     fn git_worktree_root(&self) -> String {
@@ -555,6 +579,16 @@ pub struct TeamHub {
     relays: Mutex<HashMap<String, RelayPhase>>,
     /// Last prompt each AGY session was given the orchestration policy for.
     agy_prompts: Mutex<HashMap<String, String>>,
+    /// Conversations that already hold the whole orchestration policy, keyed by Velox session.
+    policy_given: Mutex<HashMap<String, orchestration::PolicyGiven>>,
+    /// Sessions whose agent hooks reach Velox, so a prompt they receive can be confirmed.
+    hooked_sessions: Mutex<HashSet<String>>,
+    /// Handoffs on their way to a fresh session: its ID, the file name, and whether it arrived.
+    handoff_receipts: Mutex<HashMap<String, (String, bool)>>,
+    /// What each session was told about its account running out.
+    account_relays: Mutex<account_relay::AccountRelays>,
+    /// A usage refresh asked for by a session near its limit is running.
+    usage_refreshing: AtomicBool,
     /// Steps each agent reports as done.
     progress: TaskProgressStore,
     tick_notify: Notify,
@@ -658,6 +692,11 @@ impl TeamHub {
             usage: OnceLock::new(),
             relays: Mutex::new(HashMap::new()),
             agy_prompts: Mutex::new(HashMap::new()),
+            policy_given: Mutex::new(HashMap::new()),
+            hooked_sessions: Mutex::new(HashSet::new()),
+            handoff_receipts: Mutex::new(HashMap::new()),
+            account_relays: Mutex::new(account_relay::AccountRelays::default()),
+            usage_refreshing: AtomicBool::new(false),
             progress: TaskProgressStore::default(),
             tick_notify: Notify::new(),
             shutting_down: AtomicBool::new(false),
@@ -676,6 +715,7 @@ impl TeamHub {
         *self.event_sink.write().unwrap_or_else(|e| e.into_inner()) =
             Some(HubEventSink::Tauri(app));
         self.start_headless();
+        self.start_cleanup();
     }
 
     /// Starts endpoint, accept loop, peer clients, and background tick using the configured `EventSink`.
@@ -3269,18 +3309,23 @@ impl TeamHub {
                 return;
             };
 
-            let session = self
-                .sessions
-                .list_sessions()
-                .into_iter()
-                .find(|s| s.id == target_id);
+            // What was waiting for a session that hands over goes to the fresh one.
+            let sessions = self.sessions.list_sessions();
+            let session = orchestration::successor_of(&sessions, &target_id)
+                .or_else(|| sessions.iter().find(|s| s.id == target_id))
+                .cloned();
+            let handing_over = matches!(
+                self.relay_phase(&target_id),
+                Some(RelayPhase::Starting { .. })
+            );
 
             let outcome: Option<Result<(), String>> = match session {
                 None => Some(Err("Target session no longer exists".to_string())),
+                Some(_) if handing_over => None,
                 Some(s) => match self.check_local_target_readiness(&s, waiting_after_wake).await {
                     TargetReadiness::Ready if !(agent_only && effective_kind(&s) == AgentKind::Shell) => {
                         let kind = effective_kind(&s);
-                        Some(self.write_prompt_to_pty(&target_id, kind, &payload).await)
+                        Some(self.write_prompt_to_pty(&s.id, kind, &payload).await)
                     }
                     TargetReadiness::Gone(reason) => Some(Err(reason)),
                     not_yet => {
@@ -3338,6 +3383,15 @@ impl TeamHub {
     async fn send_local_message_inner(
         &self,
         req: SendLocalMessageRequest,
+    ) -> VeloxResult<LocalMessageReceipt> {
+        self.send_local_message_waiting(req, LOCAL_SEND_WAIT_TIMEOUT).await
+    }
+
+    /// Waits up to `max_wait` for the delivery; after that the message stays queued.
+    async fn send_local_message_waiting(
+        &self,
+        req: SendLocalMessageRequest,
+        max_wait: Duration,
     ) -> VeloxResult<LocalMessageReceipt> {
         let trimmed_text = req.text.trim();
         if trimmed_text.is_empty() || req.text.len() > MAX_TASK_TEXT_BYTES {
@@ -3513,7 +3567,7 @@ impl TeamHub {
             });
         }
 
-        match tokio::time::timeout(LOCAL_SEND_WAIT_TIMEOUT, done_rx).await {
+        match tokio::time::timeout(max_wait, done_rx).await {
             Ok(Ok(Ok(()))) => Ok(LocalMessageReceipt {
                 message_id,
                 from_session_id: sender_id,
@@ -4159,7 +4213,9 @@ fn format_spawned_task_prompt(task: &str, leader_id: &str) -> String {
     let trimmed = task.trim();
     let clean_leader = leader_id.replace(['\r', '\n', '"'], "");
     format!(
-        "{trimmed}\n\nCuando termines, avisa a tu líder con: velox msg \"{clean_leader}\" \"<resumen>\""
+        "{trimmed}\n\nCuando termines, avisa a tu líder con: velox msg \"{clean_leader}\" \"<resumen>\"\n\
+         El resumen va corto: qué hiciste, qué comprobaste y con qué resultado, y qué falló o falta. Los detalles largos van en el commit o en un archivo.\n\
+         Después cierra con una sola línea, como \"Listo, ya avisé al líder\": el usuario lee al líder, no esta sesión. Si velox msg falla, deja aquí el resumen completo. Si el usuario te escribe directamente, respóndele normal."
     )
 }
 
@@ -4778,8 +4834,12 @@ impl TeamHub {
             hub.sync_local_sessions_now();
         }
 
-        // Pin caller as explicit leader of the new worker session in the hierarchy graph.
-        let _ = self.set_session_leader(&created.id, Some(&ticket.from_session_id));
+        // Pin caller as explicit leader of the new worker session in the hierarchy graph. It may
+        // have handed over to a fresh session while the worktree was being created.
+        let sessions = self.sessions.list_sessions();
+        let leader = orchestration::successor_of(&sessions, &ticket.from_session_id)
+            .map_or(ticket.from_session_id.as_str(), |s| s.id.as_str());
+        let _ = self.set_session_leader(&created.id, Some(leader));
 
         // Deliver the task once the new worker's prompt is ready (using existing activity
         // detection via `drain_local_queue` with `waiting_after_wake = true` — no fixed sleep).
@@ -5507,6 +5567,7 @@ mod render_tests {
                 worktree: None,
                 spawned_by: None,
                 relayed_to: None,
+                relayed_from: Vec::new(),
                 launch_options: None,
             },
             writes: Mutex::new(Vec::new()),
@@ -5565,6 +5626,7 @@ mod render_tests {
                     worktree: None,
                     spawned_by: None,
                     relayed_to: None,
+                    relayed_from: Vec::new(),
                     launch_options: None,
                 }]
             }
@@ -5700,6 +5762,7 @@ mod render_tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         };
 
@@ -5872,6 +5935,7 @@ mod render_tests {
                     worktree: Some(worktree),
                     spawned_by: None,
                     relayed_to: None,
+                    relayed_from: Vec::new(),
                     launch_options: None,
                 };
                 self.sessions.lock().unwrap().push(rec.clone());
@@ -5913,6 +5977,7 @@ mod render_tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         };
 
@@ -6123,6 +6188,7 @@ mod render_tests {
         assert!(inner.contains(
             "Cuando termines, avisa a tu líder con: velox msg \"leader-1111\" \"<resumen>\""
         ));
+        assert!(inner.contains("Si velox msg falla, deja aquí el resumen completo"));
 
         // 3. Worker requesting a sub-worker sets `requester_leader_title = Some("Lead")` and
         //    counts toward the SAME max_spawned=2 limit when approved.

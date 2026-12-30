@@ -2,6 +2,8 @@
 
 Lightweight Rust Agentic Development Environment (ADE) desktop terminal built with **Tauri v2**, **ConPTY (`portable-pty`)**, **Windows Job Objects**, **Lazy Session Hibernation**, and an **embedded Scale-to-Zero Lazy MCP Gateway**.
 
+Full list of features, with their code and limits: [`docs/features`](docs/features/README.md).
+
 ## Key Features
 
 - **One-click `+` Agent Launcher (`Ctrl+N`)**: Instantly launch Claude Code, Antigravity (`agy`), Codex, OpenCode, or PowerShell in any project directory.

@@ -21,7 +21,6 @@ import {
 // == Lane I ==
 import { WorktreeBranchChip } from "../changes/WorktreeBranchChip";
 // == Lane T ==
-import { stepOnDecorBeat } from "../../lib/decorClock";
 import { OverflowMark, ProfileMark } from "./RowMarks";
 import { KeepAwakeButton, KeepAwakeIndicator } from "./KeepAwakeButton"; // == Lane S ==
 
@@ -171,8 +170,19 @@ export const SessionRow = memo(function SessionRow({
     t("sidebar.row.tooltip", { title: session.title, status: statusLabel, ram: ramText }),
     taskTitle ? taskTitle : null,
     session.cwd,
-    depth > 0 && leaderTitle && leaderSource === "inferred"
-      ? t("team.hierarchy.reportsToInferred", { leader: leaderTitle })
+    session.worktree
+      ? t("worktree.chip.tooltip", {
+          branch: session.worktree.branch,
+          base: session.worktree.baseBranch,
+        })
+      : null,
+    leaderTitle
+      ? t(
+          leaderSource === "inferred"
+            ? "team.hierarchy.reportsToInferred"
+            : "team.hierarchy.reportsTo",
+          { leader: leaderTitle },
+        )
       : null,
   ].filter(Boolean);
   const rowTooltip = tooltipLines.join("\n");
@@ -210,6 +220,9 @@ export const SessionRow = memo(function SessionRow({
       <CrossGroupLeaderChip leaderTitle={leaderTitle!} leaderSource={leaderSource} />
     ) : null;
   })();
+
+  // Keep awake, sleep and close are always there (24px each, 2px apart).
+  const actionCount = 3 + (teamEnabled ? 1 : 0) + (onOpenLeaderPicker ? 1 : 0);
 
   const rowCard = (
     <div
@@ -278,7 +291,6 @@ export const SessionRow = memo(function SessionRow({
         </span>
         {isWaiting && (
           <span
-            ref={stepOnDecorBeat}
             aria-hidden="true"
             className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--velox-danger)] ring-2 ring-[var(--velox-surface)] animate-pulse motion-reduce:animate-none"
           />
@@ -297,8 +309,10 @@ export const SessionRow = memo(function SessionRow({
         )}
       </div>
 
-      {/* Main text stack: full horizontal width at rest (no RAM pill stealing space) */}
-      <div className="flex-1 min-w-0">
+      <div
+        className="velox-row-text flex-1 min-w-0"
+        style={{ "--dock": `${actionCount * 26}px` } as React.CSSProperties}
+      >
         {isRenaming ? (
           <input
             ref={renameInputRef}
@@ -333,6 +347,17 @@ export const SessionRow = memo(function SessionRow({
             >
               {session.title}
             </span>
+            <KeepAwakeIndicator session={session} /> {/* == Lane S == */}
+            {teamEnabled && session.shared && (
+              <span
+                role="img"
+                title={t("sidebar.share.stop")}
+                aria-label={t("sidebar.share.stop")}
+                className="shrink-0 text-[var(--velox-accent-soft)]"
+              >
+                <Radio className="w-3 h-3" />
+              </span>
+            )}
             {!hasSecondLine && metaChip}
             {/* == Lane T: compact marks, the name owns line 1 == */}
             {session.profile && <ProfileMark profile={session.profile} />}
@@ -360,14 +385,14 @@ export const SessionRow = memo(function SessionRow({
 
           {metaChip}
 
-          {showMemory ? (
+          {showMemory && (
             <span
               title={t("sidebar.row.tooltip", { title: session.title, status: statusLabel, ram: ramText })}
               className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--velox-ink-muted)]"
             >
               {ramText}
             </span>
-          ) : null}
+          )}
         </div>
         )}
       </div>
@@ -382,28 +407,10 @@ export const SessionRow = memo(function SessionRow({
         </span>
       )}
 
-      {/* == Lane T: persistent indicator slot (fixed 20px column, only when something is on).
-          Lane S: the KeepAwakeButton's "pinned awake" indicator goes here too. == */}
-      {((teamEnabled && session.shared) || session.keepAwake) && (
-        <div className="shrink-0 w-5 flex flex-col items-center justify-center gap-0.5 group-hover:hidden group-focus-within:hidden">
-          <KeepAwakeIndicator session={session} /> {/* == Lane S == */}
-          {teamEnabled && session.shared && (
-            <span
-              title={t("sidebar.share.stop")}
-              className="h-5 w-5 flex items-center justify-center rounded-[var(--velox-radius-sm)] text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14"
-            >
-              <Radio className="w-3 h-3" />
-            </span>
-          )}
-        </div>
-      )}
-
       {/* Smooth 144fps GPU-composited hover & focus-within secondary actions dock (invisible at rest so Shift+Tab never lands on hidden Close/Sleep) */}
       {!isRenaming && (
         <div
-          className={`velox-row-actions flex items-center gap-0.5 absolute right-1.5 top-1/2 -translate-y-1/2 pl-1.5 pr-1 py-0.5 rounded-[8px] border border-[var(--velox-border)] shadow-[var(--velox-shadow-popover)] invisible opacity-0 translate-x-1.5 pointer-events-none group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 group-focus-within:translate-x-0 group-focus-within:pointer-events-auto transition-[opacity,transform,visibility] duration-150 ease-[var(--velox-ease-out)] ${
-            isActive ? "bg-[var(--velox-active)]" : "bg-[var(--velox-elevated)]"
-          }`}
+          className="velox-row-actions flex items-center gap-0.5 absolute right-1.5 top-1/2 -translate-y-1/2 invisible opacity-0 translate-x-1.5 pointer-events-none group-hover:visible group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto group-focus-within:visible group-focus-within:opacity-100 group-focus-within:translate-x-0 group-focus-within:pointer-events-auto transition-[opacity,transform,visibility] duration-150 ease-[var(--velox-ease-out)]"
         >
         {teamEnabled && (
           <button

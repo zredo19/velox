@@ -1,14 +1,17 @@
 /**
  * Pure helpers for the GitHub features: prompts built from text other people wrote (quoted and
- * stripped of control bytes), issue branch names and filtering, and PR polling rules.
+ * stripped of control bytes), issue branch names and filtering, and which PR a folder shows.
  */
-import type { GhFailedCheckLog, GhIssueDetail, GhIssueSummary, GhPrStatus } from "../types/github.ts";
+import type {
+  GhFailedCheckLog,
+  GhIssueDetail,
+  GhIssueSummary,
+  GhPrStatus,
+  PrWatchEntry,
+} from "../types/github.ts";
 import { slugifyBranchSegment } from "./gitReview.ts";
 import { INVISIBLE } from "./untrustedText.ts";
 
-export const PR_POLL_MS = 30_000;
-/** GitHub takes a while to register the checks of a new pull request or push. */
-export const PR_WAIT_FOR_CHECKS_MS = 5 * 60_000;
 /** Budget for all review comment text in one prompt. Logs are bounded by the backend. */
 export const MAX_PROMPT_COMMENT_CHARS = 16_000;
 
@@ -119,18 +122,13 @@ export function prNeedsFix(status: GhPrStatus): boolean {
   return status.state === "ok" && (status.failed > 0 || status.unresolved > 0);
 }
 
-/**
- * Poll only while someone is looking and there is something left to finish: running checks, a
- * failed fetch, or checks that may still appear. `watchedMs`: time since this PR was first shown.
- */
-export function shouldPollPr(
-  status: GhPrStatus | null,
-  visible: boolean,
-  watchedMs: number,
-): boolean {
-  if (!visible || !status) return false;
-  if (status.state === "error") return true;
-  if (status.state !== "ok") return false;
-  const noChecks = status.passed + status.failed + status.running === 0;
-  return status.running > 0 || (noChecks && watchedMs < PR_WAIT_FOR_CHECKS_MS);
+/** The backend PR watcher entry for the folder of the session shown in `PrStatusRow`. */
+export function findPrWatchEntry(
+  entries: readonly PrWatchEntry[],
+  cwd: string,
+): PrWatchEntry | null {
+  const normPath = (p: string) =>
+    p.trim().replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const targetCwd = normPath(cwd);
+  return entries.find((e) => normPath(e.cwd) === targetCwd) ?? null;
 }

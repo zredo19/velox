@@ -2,6 +2,7 @@ import type { AgentActivity } from "./agentActivity";
 import { shouldMarkSessionCompleted } from "./completionSound.ts";
 import { format } from "../i18n/core.ts";
 import { en } from "../i18n/en.ts";
+import type { PrWatchNotice } from "../types/github";
 import type { AgentKind } from "../types/ipc";
 
 /** Why an agent wants the user back. */
@@ -14,7 +15,11 @@ export type AttentionMessageKey =
   | "notify.finished.body"
   | "notify.group.blocked"
   | "notify.group.finished"
-  | "notify.group.mixed";
+  | "notify.group.mixed"
+  | "notify.pr.ready.title"
+  | "notify.pr.ready.body"
+  | "notify.pr.exhausted.title"
+  | "notify.pr.exhausted.body";
 
 export type AttentionTranslator = (
   key: AttentionMessageKey,
@@ -167,4 +172,20 @@ export function createAttentionBatcher(opts: AttentionBatcherOptions): Attention
       timer = null;
     },
   };
+}
+
+/** The PR watcher's notice: the PR is ready, or its automatic attempts ran out. */
+export function buildPrWatchNotification(
+  notice: PrWatchNotice,
+  translate: AttentionTranslator = defaultTranslate,
+): NotificationContent {
+  return notice.kind === "ready"
+    ? {
+        title: translate("notify.pr.ready.title", { number: notice.number }),
+        body: translate("notify.pr.ready.body"),
+      }
+    : {
+        title: translate("notify.pr.exhausted.title", { number: notice.number }),
+        body: translate("notify.pr.exhausted.body", { count: notice.attempts }),
+      };
 }

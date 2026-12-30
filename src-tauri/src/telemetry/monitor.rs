@@ -448,6 +448,7 @@ mod tests {
                 worktree: None,
                 spawned_by: None,
                 relayed_to: None,
+                relayed_from: Vec::new(),
                 launch_options: None,
             },
             SessionRecord {
@@ -472,6 +473,7 @@ mod tests {
                 worktree: None,
                 spawned_by: None,
                 relayed_to: None,
+                relayed_from: Vec::new(),
                 launch_options: None,
             },
         ];
@@ -614,6 +616,7 @@ mod tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         };
 

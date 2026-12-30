@@ -59,6 +59,8 @@ pub struct CiJob {
 #[serde(rename_all = "camelCase")]
 pub struct CiRun {
     pub id: u64,
+    /// `owner/name`, so the UI can keep asking about this run alone.
+    pub repo: String,
     pub name: String,
     pub status: String,
     pub conclusion: Option<String>,
@@ -85,6 +87,20 @@ static SENT: LazyLock<Mutex<VecDeque<Instant>>> = LazyLock::new(|| Mutex::new(Ve
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Record a `gh` request in the shared hourly budget window.
+pub(crate) fn record_gh_request() {
+    let mut sent = lock(&SENT);
+    while sent.front().is_some_and(|at| at.elapsed() > HOUR) {
+        sent.pop_front();
+    }
+    sent.push_back(Instant::now());
+}
+
+/// Requests sent in the last hour across CI polling and PR watching.
+pub(crate) fn gh_requests_last_hour() -> usize {
+    sent_last_hour()
 }
 
 /// Requests sent in the last hour.
@@ -165,6 +181,7 @@ pub fn session_ci(cwd: &Path, refs: &[CiRef]) -> Result<Vec<CiRun>, String> {
     let runs = found
         .into_iter()
         .map(|(repo, mut run, workflow_id)| {
+            run.repo = repo.slug.clone();
             if run.status != "completed" {
                 run.jobs = repo
                     .get(&format!("actions/runs/{}/jobs?per_page=100", run.id))
@@ -377,6 +394,7 @@ fn parse_run(v: &Value) -> Option<(CiRun, u64)> {
     let id = v.get("id")?.as_u64()?;
     let run = CiRun {
         id,
+        repo: String::new(),
         name: optional_text(v, "name").unwrap_or_else(|| text(v, "display_title")),
         status: text(v, "status"),
         conclusion: optional_text(v, "conclusion"),

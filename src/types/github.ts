@@ -26,6 +26,7 @@ export interface GhPrStatus {
   message: string | null;
   number: number;
   url: string;
+  headSha?: string;
   passed: number;
   failed: number;
   running: number;
@@ -61,4 +62,27 @@ export interface GhIssueDetail {
   url: string;
   body: string;
   bodyTruncated: boolean;
+}
+
+/** Payload of `pr-watch-notice`; mirrors `PrWatchNotice` in `src-tauri/src/pr_watch/mod.rs`. */
+export interface PrWatchNotice {
+  kind: "ready" | "exhausted";
+  number: number;
+  attempts: number;
+  sessionId: string | null;
+}
+
+/** Mirrors `src-tauri/src/pr_watch/mod.rs`. */
+export interface PrWatchEntry {
+  key: string;
+  cwd: string;
+  repoRoot: string;
+  branch: string;
+  ownerSessionId: string | null;
+  status: GhPrStatus;
+  attempts: number;
+  maxAttempts: number;
+  ready: boolean;
+  exhausted: boolean;
+  waitingForIdle: boolean;
 }

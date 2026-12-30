@@ -149,8 +149,9 @@ fn try_read_sessions_file(path: &Path) -> ReadParseOutcome {
 }
 
 /// Load persisted sessions from the default path with Lazy-Restore enforced (0 MB RAM on startup).
-pub fn load_sessions() -> VeloxResult<Vec<SessionRecord>> {
-    load_sessions_from(&sessions_file_path())
+/// `true` when they come from the backup, which may lack the latest ones.
+pub fn load_sessions() -> VeloxResult<(Vec<SessionRecord>, bool)> {
+    load_sessions_and_source(&sessions_file_path())
 }
 
 /// Load persisted sessions from an explicit path, forcing every restored entry into Sleeping (0 MB).
@@ -159,6 +160,10 @@ pub fn load_sessions() -> VeloxResult<Vec<SessionRecord>> {
 /// `<path>.bak` when available. Returns `Err` if existing files cannot be recovered, so callers
 /// never overwrite persisted state with an empty list on read failure.
 pub fn load_sessions_from(path: &Path) -> VeloxResult<Vec<SessionRecord>> {
+    load_sessions_and_source(path).map(|(sessions, _)| sessions)
+}
+
+fn load_sessions_and_source(path: &Path) -> VeloxResult<(Vec<SessionRecord>, bool)> {
     let bak = sessions_backup_path(path);
     let primary_present = path.exists();
     let mut primary_transient_io_err: Option<std::io::Error> = None;
@@ -167,7 +172,7 @@ pub fn load_sessions_from(path: &Path) -> VeloxResult<Vec<SessionRecord>> {
     if primary_present {
         match try_read_sessions_file(path) {
             ReadParseOutcome::Parsed(sessions) => {
-                return Ok(normalize_restored_sessions(sessions));
+                return Ok((normalize_restored_sessions(sessions), false));
             }
             ReadParseOutcome::Corrupt(reason) => {
                 let moved = archive_corrupt_file(path);
@@ -211,7 +216,7 @@ pub fn load_sessions_from(path: &Path) -> VeloxResult<Vec<SessionRecord>> {
                         }
                     }
                 }
-                return Ok(normalize_restored_sessions(sessions));
+                return Ok((normalize_restored_sessions(sessions), true));
             }
             ReadParseOutcome::Corrupt(reason) => {
                 let moved = archive_corrupt_file(&bak);
@@ -240,7 +245,7 @@ pub fn load_sessions_from(path: &Path) -> VeloxResult<Vec<SessionRecord>> {
         )));
     }
 
-    Ok(Vec::new())
+    Ok((Vec::new(), false))
 }
 
 /// Atomically persist sessions to the default path.
@@ -363,6 +368,7 @@ mod tests {
             worktree: None,
             spawned_by: None,
             relayed_to: None,
+            relayed_from: Vec::new(),
             launch_options: None,
         }
     }
@@ -498,7 +504,11 @@ mod tests {
         // Simulate power cut mid-write corrupting sessions.json (truncated + NUL bytes).
         std::fs::write(&file, b"[{\"id\":\"tab-1\",\"broken\0\0").expect("corrupt main file");
 
-        let recovered = load_sessions_from(&file).expect("should recover from .bak");
+        let (recovered, from_backup) =
+            load_sessions_and_source(&file).expect("should recover from .bak");
+        assert!(from_backup);
+        let (_, from_backup) = load_sessions_and_source(&file).expect("restored main file");
+        assert!(!from_backup);
         assert_eq!(recovered.len(), 2);
         assert_eq!(recovered[0].id, "tab-1");
         assert_eq!(recovered[1].id, "tab-2");

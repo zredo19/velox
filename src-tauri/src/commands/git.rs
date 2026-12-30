@@ -135,6 +135,8 @@ pub fn remove_session_worktree(
     };
 
     if mode == RemoveWorktreeMode::Keep {
+        // First, so that a failure here does not leave the folder to the automatic cleanup.
+        crate::git::cleanup::mark_kept(std::path::Path::new(&worktree.path))?;
         state.sessions.close_session(&app, &session_id)?;
         state.team.sync_local_sessions_now();
         return Ok(RemoveWorktreeResult {
@@ -240,6 +242,19 @@ pub fn git_create_pr(
 #[tauri::command(async)]
 pub fn git_pr_status(path: String) -> PrStatus {
     github::pr_status(Path::new(&path))
+}
+
+#[tauri::command]
+pub fn pr_watch_list(state: State<'_, AppState>) -> Vec<crate::pr_watch::PrWatchEntry> {
+    state.pr_watch.list()
+}
+
+#[tauri::command]
+pub async fn pr_watch_refresh(
+    state: State<'_, AppState>,
+    path: String,
+) -> VeloxResult<Option<crate::pr_watch::PrWatchEntry>> {
+    Ok(state.pr_watch.refresh_path(&path).await)
 }
 
 #[tauri::command(async)]

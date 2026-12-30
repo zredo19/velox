@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { pickHighestUsageAccount } from "../src/lib/usageCore.ts";
 import type { UsageAccount, UsageConfig } from "../src/types/ipc.ts";
@@ -82,4 +83,15 @@ test("pickHighestUsageAccount skips hidden accounts and respects display window"
 test("pickHighestUsageAccount returns null when no visible account has windows", () => {
   const accounts = [makeAccount("empty", [])];
   assert.equal(pickHighestUsageAccount(accounts, baseConfig), null);
+});
+
+test("title bar meters draw every visible account, not only the fullest one", () => {
+  const src = readFileSync(new URL("../src/components/UsageMeters.tsx", import.meta.url), "utf8");
+  const button = src.slice(src.indexOf("ref={btnRef}"), src.indexOf("{popoverOpen && ("));
+  assert.match(button, /\{accounts\.map\(\(account\) => \{/);
+  assert.match(
+    button,
+    /highest\.account\.id\s*\? "flex"\s*: mediumWidthIds\.has\(account\.id\)\s*\? "hidden xl:flex"\s*: "hidden 2xl:flex"/,
+  );
+  assert.match(button, /\+\{hiddenAtMediumWidth\}/);
 });

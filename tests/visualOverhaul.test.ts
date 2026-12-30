@@ -61,6 +61,7 @@ function fakeCanvas(recording?: { fillRects: number; fillStyles: Set<string>; st
     quadraticCurveTo() {},
     translate() {},
     rotate() {},
+    scale() {},
     createImageData: (width: number, height: number) => ({
       width,
       height,
@@ -165,7 +166,7 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
       loop.resize(1920, 1080, 1, 256);
       loop.dispose();
 
-      // The full-window sky layer: ~20 redraws a second, all 60 while a meteor crosses.
+      // The full-window sky layer: ~18 redraws a second, all 60 while a meteor crosses.
       const redraws: number[] = [];
       let streak = 0;
       let longestStreak = 0;
@@ -185,7 +186,7 @@ describe("enriched multi-depth starfields & 144fps scene layer cadence", () => {
         }
         redraws.push(drawn);
       }
-      assert.ok(Math.min(...redraws) >= 18 && Math.min(...redraws) <= 22, `calm sky at ~20 fps, got ${Math.min(...redraws)}`);
+      assert.ok(Math.min(...redraws) >= 15 && Math.min(...redraws) <= 20, `calm sky at ~18 fps, got ${Math.min(...redraws)}`);
       assert.ok(longestStreak >= 30, `a meteor is drawn on every frame, longest run ${longestStreak}`);
       const calm = redraws.filter((n) => n <= 22).length;
       assert.ok(calm >= 25, `the sky should be calm most of the time, got ${calm}/40 s`);
@@ -293,7 +294,17 @@ describe("Sidebar redesign & 144fps icon animation invariants", () => {
   it("shows each awake session's RAM on the row itself, not only in the tooltip", () => {
     const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
     assert.match(row, /showMemory = !isAsleep && memoryMb > 0/);
-    assert.match(row, /\{showMemory \? \(\s*<span[\s\S]{0,400}?\{ramText\}\s*<\/span>/);
+    assert.match(row, /\{showMemory && \(\s*<span[\s\S]{0,400}?\{ramText\}\s*<\/span>/);
+  });
+
+  it("gives an awake session two lines: its name, then its task or folder, branch and RAM", () => {
+    const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
+    assert.match(row, /hasSecondLine = !isAsleep \|\| needsAttention/);
+    const secondLine = row.slice(row.indexOf("{hasSecondLine && ("), row.indexOf("{/* Keyboard shortcut"));
+    for (const part of ["subtitle}", "{metaChip}", "{ramText}"]) {
+      assert.ok(secondLine.includes(part), `the second line shows ${part}`);
+    }
+    assert.doesNotMatch(row, /velox-row group[^`]*\bh-9\b/);
   });
 
   it("uses targeted GPU transitions and reduced-motion hygiene across redesigned Sidebar components", () => {
@@ -303,14 +314,14 @@ describe("Sidebar redesign & 144fps icon animation invariants", () => {
     assert.doesNotMatch(row, /\btransition-all\b/, "SidebarSessionRow should avoid broad transition-all");
     assert.doesNotMatch(sidebar, /\btransition-all\b/, "Sidebar should avoid broad transition-all");
     assert.doesNotMatch(footer, /\btransition-all\b/, "SidebarFooter should avoid broad transition-all");
-    assert.match(row, /velox-icon-well/, "SidebarSessionRow should frame agent icons inside sculpted squircle icon wells");
+    assert.match(row, /velox-icon-well/, "SidebarSessionRow should give the agent mark its own well (the comet runs around it)");
     assert.match(row, /group-hover:opacity-100/, "SidebarSessionRow hover actions should transition smoothly via GPU opacity/transform");
     assert.match(row, /animate-pulse\s+motion-reduce:animate-none/, "SidebarSessionRow waiting dot should honor reduced motion");
   });
 
   it("keeps hidden SidebarSessionRow secondary actions out of keyboard Tab order and a11y tree at rest", () => {
     const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
-    const dockLine = row.match(/className=\{`velox-row-actions[^`\n]*/)?.[0] ?? "";
+    const dockLine = row.match(/className="velox-row-actions[^"\n]*/)?.[0] ?? "";
     assert.ok(dockLine.length > 0, "expected velox-row-actions dock in SidebarSessionRow");
     assert.match(
       dockLine,

@@ -4,7 +4,6 @@ import {
   AppWindow,
   Copy,
   FileDiff,
-  Folder,
   Gauge,
   Headphones,
   Keyboard,
@@ -14,7 +13,6 @@ import {
   Network,
   Palette,
   PanelLeft,
-  Plug,
   Plus,
   ScanEye,
   Search,
@@ -27,23 +25,17 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import {
-  useMcpSnapshot,
-  useSystemTelemetrySnapshot,
-} from "../hooks/useSystemTelemetry";
-import { useSessionWindowTitle } from "../hooks/useSessionTaskTitle";
+import { useSystemTelemetrySnapshot } from "../hooks/useSystemTelemetry";
 import { useT } from "../i18n";
-import { cleanAgentTitle, stripCopySuffix } from "../lib/sessionTitles";
-import { getFolderBasename } from "../lib/workspaces";
 import type { ColorMode } from "../themes/types";
 import type {
-  SessionRecord,
+  AgentKind,
   TaskTicket,
   TeamSnapshot,
   UsageConfig,
   UsageSnapshot,
 } from "../types/ipc";
-import { AgentIcon, VeloxLogo } from "./icons/AgentIcons";
+import { VeloxLogo } from "./icons/AgentIcons";
 import { FlowActiveChip, FlowPanel, SpotifyTitleBarButton, type MusicTab } from "./FlowMusic";
 import { UsageMeters } from "./UsageMeters";
 import { ConnectorsAttentionDot } from "./connectors/ConnectorsAttentionDot"; // == Lane R ==
@@ -65,13 +57,9 @@ export interface TitleBarProps {
   autoOrchestrate?: boolean;
   onToggleAutoOrchestrate?: () => void;
   onOpenShortcuts: () => void;
-  onCopyPath?: (path: string) => void;
-  activeSession: SessionRecord | null;
   blockedCount?: number;
   workingCount?: number;
   completedCount?: number;
-  mcpDrawerOpen: boolean;
-  onToggleMcpDrawer: () => void;
   graphOpen?: boolean;
   onToggleGraph?: () => void;
   hudOn?: boolean;
@@ -81,7 +69,6 @@ export interface TitleBarProps {
   // == Browser pane ==
   browserOpen?: boolean;
   onToggleBrowser?: () => void;
-  onOpenConnectors?: () => void;
   onOpenMobileSettings?: () => void;
   onOpenSettings?: () => void;
   team?: TeamSnapshot | null;
@@ -89,6 +76,8 @@ export interface TitleBarProps {
   pendingIncomingCount?: number;
   usageConfig?: UsageConfig | null;
   usageSnapshot?: UsageSnapshot | null;
+  /** Agents that have a session; the usage of the others is left out while it is at zero. */
+  usedAgents: readonly AgentKind[];
   onOpenUsage?: () => void;
 }
 
@@ -99,57 +88,27 @@ function formatMb(mb: number): string {
   return `${Math.round(mb)} MB`;
 }
 
-/** Unified lightweight identity chip: total RAM + shared MCP status; opens MCP drawer. */
-const RamMcpPill = memo(function RamMcpPill({
-  mcpDrawerOpen,
-  onToggleMcpDrawer,
-}: {
-  mcpDrawerOpen: boolean;
-  onToggleMcpDrawer: () => void;
-}) {
+/** Total RAM, with its breakdown on hover. Not a control: the window can be dragged by it. */
+const RamLabel = memo(function RamLabel() {
   const t = useT();
   const telemetry = useSystemTelemetrySnapshot();
-  const mcp = useMcpSnapshot();
-  const totalMb = telemetry?.totalMemoryMb ?? 0;
-  const activeMcps = mcp?.activeBackends ?? 0;
-  const totalMcps = mcp?.totalBackends ?? 0;
-
   const tooltip = telemetry
-    ? t("titlebar.ramMcp.tooltip", {
+    ? t("titlebar.ram.tooltip", {
         total: formatMb(telemetry.totalMemoryMb),
         app: formatMb(telemetry.appMemoryMb),
         agents: formatMb(telemetry.sessionsMemoryMb),
         mcp: formatMb(telemetry.mcpMemoryMb),
-        active: activeMcps,
-        backends: totalMcps,
       })
-    : t("titlebar.mcp.tooltip");
+    : t("titlebar.ram.empty");
 
   return (
-    <button
-      type="button"
-      onClick={onToggleMcpDrawer}
+    <span
+      data-tauri-drag-region
       title={tooltip}
-      aria-label={t("titlebar.ramMcp.aria")}
-      aria-pressed={mcpDrawerOpen}
-      className="velox-round h-7 px-2.5 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-xs)] font-mono tabular-nums cursor-pointer shrink-0"
+      className="h-7 px-2.5 flex items-center text-[length:var(--velox-text-xs)] font-mono tabular-nums text-[var(--velox-ink-secondary)] cursor-default shrink-0"
     >
-      <span
-        aria-hidden="true"
-        className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
-          activeMcps > 0
-            ? "bg-[var(--velox-success)] shadow-[0_0_5px_var(--velox-success)]"
-            : "bg-[var(--velox-ink-faint)]"
-        }`}
-      />
-      <span>{formatMb(totalMb)}</span>
-      <span className="text-[var(--velox-ink-faint)]" aria-hidden="true">
-        ·
-      </span>
-      <span>
-        MCP {activeMcps}/{totalMcps}
-      </span>
-    </button>
+      {formatMb(telemetry?.totalMemoryMb ?? 0)}
+    </span>
   );
 });
 
@@ -164,13 +123,9 @@ export const TitleBar = memo(function TitleBar({
   autoOrchestrate = false,
   onToggleAutoOrchestrate,
   onOpenShortcuts,
-  onCopyPath,
-  activeSession,
   blockedCount = 0,
   workingCount = 0,
   completedCount = 0,
-  mcpDrawerOpen,
-  onToggleMcpDrawer,
   graphOpen = false,
   onToggleGraph,
   hudOn = false,
@@ -179,7 +134,6 @@ export const TitleBar = memo(function TitleBar({
   onToggleChanges,
   browserOpen = false,
   onToggleBrowser,
-  onOpenConnectors,
   onOpenMobileSettings,
   onOpenSettings,
   team = null,
@@ -187,6 +141,7 @@ export const TitleBar = memo(function TitleBar({
   pendingIncomingCount = 0,
   usageConfig = null,
   usageSnapshot = null,
+  usedAgents,
   onOpenUsage,
 }: TitleBarProps) {
   const t = useT();
@@ -305,17 +260,10 @@ export const TitleBar = memo(function TitleBar({
     }
   }, []);
 
-  const cwdBasename = activeSession ? getFolderBasename(activeSession.cwd) : "";
-  const cwdRepeatsTitle =
-    !!activeSession &&
-    cwdBasename.toLowerCase() === stripCopySuffix(activeSession.title).toLowerCase();
-  const activeTitle = activeSession?.title;
-  const activeCwd = activeSession?.cwd;
-  const selectTaskTitle = useCallback(
-    (raw: string) => cleanAgentTitle(raw, { sessionTitle: activeTitle, cwd: activeCwd }),
-    [activeTitle, activeCwd],
-  );
-  const activeTaskTitle = useSessionWindowTitle(activeSession?.id, selectTaskTitle);
+  const onlinePeers = team?.peers.filter((p) => p.online).length ?? 0;
+  // Nobody online and nothing to answer: no room for it. An open list never closes on its own.
+  const showTeam =
+    !!team?.enabled && (onlinePeers > 0 || pendingIncomingCount > 0 || teamPopoverOpen);
   const fullControlPeers = team?.fullControlPeers ?? [];
   const fullControlLabel =
     fullControlPeers.length === 1
@@ -330,9 +278,12 @@ export const TitleBar = memo(function TitleBar({
   }, []);
 
   return (
-    <header className="velox-titlebar h-12 shrink-0 select-none whitespace-nowrap flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition">
+    <header
+      data-tauri-drag-region
+      className="velox-titlebar h-12 shrink-0 select-none whitespace-nowrap flex items-center justify-between pl-2.5 pr-0 velox-chrome-transition"
+    >
       {/* Left navigation & quick-launch controls */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div data-tauri-drag-region className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onToggleSidebar}
@@ -355,9 +306,9 @@ export const TitleBar = memo(function TitleBar({
           )}
         </button>
 
-        <div className="flex items-center gap-1.5 pl-0.5 pr-1">
-          <VeloxLogo className="w-[18px] h-[18px]" />
-          <span className="text-[length:var(--velox-text-md)] font-semibold tracking-[-0.015em] text-[var(--velox-ink)]">
+        <div data-tauri-drag-region className="flex items-center gap-1.5 pl-0.5 pr-1">
+          <VeloxLogo className="w-[18px] h-[18px] pointer-events-none" />
+          <span className="pointer-events-none text-[length:var(--velox-text-md)] font-semibold tracking-[-0.015em] text-[var(--velox-ink)]">
             Velox
           </span>
         </div>
@@ -389,81 +340,35 @@ export const TitleBar = memo(function TitleBar({
             Ctrl K
           </span>
         </button>
-      </div>
 
-      {/* Center draggable region with protected active session breadcrumb */}
-      <div
-        data-tauri-drag-region
-        onDoubleClick={handleToggleMaximize}
-        className="flex-1 h-full flex items-center justify-center gap-2 px-3 min-w-0 overflow-hidden cursor-default"
-      >
-        {activeSession ? (
-          <div
-            data-tauri-drag-region
-            className="velox-titlebar-crumb hidden min-[900px]:flex items-center gap-2 min-w-0 max-w-xl h-8 pl-3 pr-2 rounded-full"
+        {onToggleChanges && (
+          <button
+            type="button"
+            onClick={onToggleChanges}
+            title={t("titlebar.changes.tooltip")}
+            aria-label={t("titlebar.changes.aria")}
+            aria-pressed={changesOpen}
+            className="velox-capsule velox-round h-8 w-8 hidden lg:flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
           >
-            <AgentIcon
-              kind={activeSession.activeAgent ?? activeSession.agentKind}
-              className="w-3.5 h-3.5 shrink-0 pointer-events-none"
-              active={activeSession.status !== "sleeping"}
-            />
-            <span
-              data-tauri-drag-region
-              title={activeSession.title}
-              className="text-[length:var(--velox-text-md)] font-medium text-[var(--velox-ink)] truncate min-w-0 shrink-[0.2] max-w-[220px]"
-            >
-              {activeSession.title}
-            </span>
-            {activeSession.profile && (
-              <span
-                className="hidden lg:inline text-[length:var(--velox-text-xs)] px-1.5 py-0.2 rounded-[var(--velox-radius-sm)] font-medium shrink-0 pointer-events-none"
-                style={{
-                  backgroundColor:
-                    activeSession.profile === "trabajo"
-                      ? "var(--velox-profile-work-bg)"
-                      : "var(--velox-profile-other-bg)",
-                  color:
-                    activeSession.profile === "trabajo"
-                      ? "var(--velox-profile-work)"
-                      : "var(--velox-profile-other)",
-                }}
-              >
-                {activeSession.profile}
-              </span>
-            )}
-            {activeTaskTitle && (
-              <span
-                data-tauri-drag-region
-                title={activeTaskTitle}
-                className="min-w-0 shrink text-[length:var(--velox-text-sm)] text-[var(--velox-ink-muted)] truncate hidden xl:inline"
-              >
-                · {activeTaskTitle}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => onCopyPath?.(activeSession.cwd)}
-              title={t("titlebar.copyPath", { path: activeSession.cwd })}
-              aria-label={t("titlebar.copyPath", { path: activeSession.cwd })}
-              className="min-w-0 shrink-[3] text-[length:var(--velox-text-xs)] font-mono text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink-secondary)] hidden lg:inline-flex items-center px-1.5 py-0.5 rounded-full hover:bg-[var(--velox-tint)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
-            >
-              {cwdRepeatsTitle ? <Folder className="w-3 h-3" /> : <span className="truncate">{cwdBasename}</span>}
-            </button>
-          </div>
-        ) : (
-          <span
-            data-tauri-drag-region
-            className="text-[length:var(--velox-text-sm)] text-[var(--velox-ink-muted)] pointer-events-none"
-          >
-            {t("titlebar.ready")}
-          </span>
+            <FileDiff className="w-3.5 h-3.5" />
+          </button>
         )}
       </div>
 
+      {/* Free room to grab the window, however full the bar is */}
+      <div
+        data-tauri-drag-region
+        onDoubleClick={handleToggleMaximize}
+        className="flex-1 h-full min-w-[96px] cursor-default"
+      />
+
       {/* Right essential pills, Ronda 3 slots, overflow menu & native Windows controls */}
-      <div className="flex items-center h-full min-w-0">
+      <div data-tauri-drag-region className="flex items-center h-full min-w-0">
         {/* Short of room, the first controls are clipped: never the window's own buttons. */}
-        <div className="flex items-center justify-end gap-1.5 pr-2 h-full min-w-0 overflow-hidden *:shrink-0">
+        <div
+          data-tauri-drag-region
+          className="flex items-center justify-end gap-1.5 pr-2 h-full min-w-0 overflow-hidden *:shrink-0"
+        >
           {fullControlLabel && (
             <button
               type="button"
@@ -493,17 +398,14 @@ export const TitleBar = memo(function TitleBar({
           />
 
           <div className="velox-capsule h-8 px-0.5 flex items-center rounded-full">
-          {/* Unified RAM + MCP identity pill (always visible, opens MCP drawer) */}
-          <RamMcpPill
-            mcpDrawerOpen={mcpDrawerOpen}
-            onToggleMcpDrawer={onToggleMcpDrawer}
-          />
+          <RamLabel />
 
           {/* Compact Usage chip (highest-usage account; hover shows all, click customizes) */}
           {usageConfig?.enabled && onOpenUsage && (
             <UsageMeters
               snapshot={usageSnapshot}
               config={usageConfig}
+              usedAgents={usedAgents}
               onOpen={onOpenUsage}
             />
           )}
@@ -512,18 +414,6 @@ export const TitleBar = memo(function TitleBar({
 
           {/* == Ronda 3 integration slots == */}
           <div className="velox-capsule h-8 px-0.5 hidden lg:flex items-center rounded-full">
-          {onToggleChanges && (
-            <button
-              type="button"
-              onClick={onToggleChanges}
-              title={t("titlebar.changes.tooltip")}
-              aria-label={t("titlebar.changes.aria")}
-              aria-pressed={changesOpen}
-              className="velox-round h-7 w-7 flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
-            >
-              <FileDiff className="w-3.5 h-3.5" />
-            </button>
-          )}
           {/* == Browser pane == */}
           {onToggleBrowser && (
             <button
@@ -535,18 +425,6 @@ export const TitleBar = memo(function TitleBar({
               className="velox-round h-7 w-7 flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
             >
               <AppWindow className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {onOpenConnectors && (
-            <button
-              type="button"
-              onClick={onOpenConnectors}
-              title={t("titlebar.connectors.tooltip")}
-              aria-label={t("titlebar.connectors.aria")}
-              className="velox-round relative h-7 w-7 flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
-            >
-              <Plug className="w-3.5 h-3.5" />
-              <ConnectorsAttentionDot /> {/* == Lane R == */}
             </button>
           )}
           {onOpenMobileSettings && (
@@ -563,8 +441,8 @@ export const TitleBar = memo(function TitleBar({
 
           </div>
 
-          {/* Team status indicator (shown when Velox Online team mode is enabled) */}
-          {team?.enabled && (
+          {/* Teammates online and their tasks */}
+          {showTeam && team && (
             <>
               <button
                 ref={teamBtnRef}
@@ -584,7 +462,7 @@ export const TitleBar = memo(function TitleBar({
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>
-                  {team.peers.filter((p) => p.online).length}/{team.peers.length}
+                  {onlinePeers}/{team.peers.length}
                 </span>
                 {team.watchers.length > 0 && (
                   <span className="hidden 2xl:inline text-[var(--velox-ink-muted)]">
@@ -622,7 +500,7 @@ export const TitleBar = memo(function TitleBar({
               className="velox-round h-8 px-3 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-sm)] font-medium active:scale-95 cursor-pointer"
             >
               <Workflow className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden lg:inline">Auto</span>
+              <span className="hidden lg:inline">{t("titlebar.auto.label")}</span>
             </button>
           )}
 
@@ -677,9 +555,10 @@ export const TitleBar = memo(function TitleBar({
               onClick={onOpenSettings}
               title={t("titlebar.settings.tooltip")}
               aria-label={t("titlebar.settings.aria")}
-              className="velox-round h-8 w-8 flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
+              className="velox-round relative h-8 w-8 flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
             >
               <Settings className="w-3.5 h-3.5" />
+              <ConnectorsAttentionDot /> {/* Settings → Connectors */}
             </button>
           )}
 
@@ -756,18 +635,6 @@ export const TitleBar = memo(function TitleBar({
                     <span className="velox-kbd shrink-0">Ctrl+Shift+O</span>
                   </button>
                 )}
-                {onOpenConnectors && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => runMoreAction(onOpenConnectors)}
-                    className="lg:hidden w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
-                  >
-                    <Plug className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
-                    <span className="flex-1 truncate">{t("titlebar.connectors.aria")}</span>
-                    <span className="velox-kbd shrink-0">Ctrl+Shift+K</span>
-                  </button>
-                )}
                 {onOpenMobileSettings && (
                   <button
                     type="button"
@@ -790,6 +657,18 @@ export const TitleBar = memo(function TitleBar({
                   <span className="flex-1 truncate">{t("titlebar.more.flow")}</span>
                   <span className="velox-kbd shrink-0">Ctrl+Shift+F</span>
                 </button>
+
+                {team?.enabled && !showTeam && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runMoreAction(() => setTeamPopoverOpen(true))}
+                    className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
+                    <span className="flex-1 truncate">{t("titlebar.team.tooltip")}</span>
+                  </button>
+                )}
 
                 {onOpenUsage && (
                   <button
