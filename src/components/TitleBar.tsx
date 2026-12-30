@@ -37,6 +37,7 @@ import type {
 } from "../types/ipc";
 import { VeloxLogo } from "./icons/AgentIcons";
 import { FlowActiveChip, FlowPanel, SpotifyTitleBarButton, type MusicTab } from "./FlowMusic";
+import { UpdateButton } from "./UpdateButton";
 import { UsageMeters } from "./UsageMeters";
 import { ConnectorsAttentionDot } from "./connectors/ConnectorsAttentionDot"; // == Lane R ==
 
@@ -79,6 +80,7 @@ export interface TitleBarProps {
   /** Agents that have a session; the usage of the others is left out while it is at zero. */
   usedAgents: readonly AgentKind[];
   onOpenUsage?: () => void;
+  onRestartForUpdate: () => void;
 }
 
 function formatMb(mb: number): string {
@@ -143,6 +145,7 @@ export const TitleBar = memo(function TitleBar({
   usageSnapshot = null,
   usedAgents,
   onOpenUsage,
+  onRestartForUpdate,
 }: TitleBarProps) {
   const t = useT();
   const [maximized, setMaximized] = useState(false);
@@ -364,6 +367,8 @@ export const TitleBar = memo(function TitleBar({
 
       {/* Right essential pills, Ronda 3 slots, overflow menu & native Windows controls */}
       <div data-tauri-drag-region className="flex items-center h-full min-w-0">
+        <UpdateButton onRestart={onRestartForUpdate} />
+
         {/* Short of room, the first controls are clipped: never the window's own buttons. */}
         <div
           data-tauri-drag-region

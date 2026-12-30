@@ -6,6 +6,7 @@ import {
   computeProgressPercent,
   formatBytes,
   isNewerVersion,
+  offerUpdate,
   parseSemver,
   parseUpdateMockMode,
   summarizeReleaseNotes,
@@ -80,6 +81,19 @@ test("summarizeReleaseNotes strips markdown headings, normalizes bullets, and ca
   ]);
   assert.deepEqual(summarizeReleaseNotes("", 4), []);
   assert.deepEqual(summarizeReleaseNotes(null, 4), []);
+});
+
+test("offerUpdate shows a new version without touching a download or an older offer already done", () => {
+  const offer = { kind: "available", version: "0.4.2", canInstall: true, failed: false } as const;
+  assert.deepEqual(offerUpdate(null, "0.4.2", true), offer);
+  assert.deepEqual(offerUpdate({ ...offer, failed: true }, "0.4.2", true), offer);
+
+  const downloading = { kind: "downloading", version: "0.4.1", downloaded: 5, total: 10 } as const;
+  assert.equal(offerUpdate(downloading, "0.4.2", true), downloading);
+
+  const ready = { kind: "ready", version: "0.4.2" } as const;
+  assert.equal(offerUpdate(ready, "0.4.2", true), ready);
+  assert.deepEqual(offerUpdate(ready, "0.4.3", false), { ...offer, version: "0.4.3", canInstall: false });
 });
 
 test("parseUpdateMockMode parses supported query values and ignores unknown ones", () => {

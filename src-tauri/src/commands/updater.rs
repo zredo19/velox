@@ -13,7 +13,7 @@ pub const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/zredo19/velox/releases/latest/download/latest.json";
 pub const EVT_UPDATER_PROGRESS: &str = "updater-progress";
 pub const EVT_UPDATER_READY: &str = "updater-ready";
-/// A copy built from source found a newer published release: payload is its version.
+/// The background check found a newer published release: payload is its version.
 pub const EVT_UPDATER_RELEASE: &str = "updater-release";
 const RELEASES_PAGE: &str = "https://github.com/zredo19/velox/releases/latest";
 
@@ -29,13 +29,29 @@ struct StagedUpdate {
 }
 
 static STAGED: Mutex<Option<StagedUpdate>> = Mutex::new(None);
+/// The newest release the background check found, for a window that loads after the event.
+static AVAILABLE: Mutex<Option<String>> = Mutex::new(None);
 static RESTART_AFTER_INSTALL: AtomicBool = AtomicBool::new(false);
-/// Serializes the background download with the one started from Settings.
+/// One download at a time, wherever it is started from.
 static DOWNLOAD_LOCK: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
 
 fn staged_version() -> Option<String> {
     let staged = STAGED.lock().unwrap_or_else(|e| e.into_inner());
     staged.as_ref().map(|s| s.update.version.clone())
+}
+
+fn available_version() -> Option<String> {
+    AVAILABLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Remembers the newest release. True when it was not known yet, so it is announced once.
+fn record_available(version: &str) -> bool {
+    let mut available = AVAILABLE.lock().unwrap_or_else(|e| e.into_inner());
+    if available.as_deref() == Some(version) {
+        return false;
+    }
+    *available = Some(version.to_string());
+    true
 }
 
 /// Minimum delta in bytes between consecutive progress IPC events (64 KiB).
@@ -50,6 +66,8 @@ pub struct UpdaterStatus {
     pub config_dir: String,
     /// Version already downloaded and waiting for Velox to close, if any.
     pub ready_version: Option<String>,
+    /// Newer version found by the background check, if any.
+    pub available_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +178,7 @@ pub fn get_updater_status(app: AppHandle) -> UpdaterStatus {
         endpoint,
         config_dir: velox_config_dir().to_string_lossy().into_owned(),
         ready_version: staged_version(),
+        available_version: available_version(),
     }
 }
 
@@ -296,33 +315,19 @@ pub async fn download_update(app: AppHandle) -> VeloxResult<DownloadUpdateResult
     stage_latest_update(&app).await
 }
 
-/// Keeps Velox current without user action: checks shortly after launch and then periodically.
-pub fn spawn_auto_update(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(AUTO_CHECK_INITIAL_DELAY).await;
-        loop {
-            // Being offline or GitHub failing is routine: just try again next time.
-            if let Err(err) = stage_latest_update(&app).await {
-                tracing::warn!(error = %err, "background update check failed");
-            }
-            tokio::time::sleep(AUTO_CHECK_INTERVAL).await;
-        }
-    });
-}
-
-/// Copies built from source have no signing key, so they cannot update themselves: only tell the
-/// user, once per version, that a newer release is out. Nothing is downloaded.
+/// Looks for a newer release shortly after launch and then periodically, and tells the window about
+/// it. Nothing is downloaded until the user asks. Copies built from source have no signing key and
+/// cannot update themselves: for them the button opens the download page.
 pub fn spawn_release_notice(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AUTO_CHECK_INITIAL_DELAY).await;
-        let mut announced: Option<String> = None;
         loop {
             match newest_release(&app).await {
-                Ok(Some(version)) if announced.as_deref() != Some(version.as_str()) => {
-                    let _ = app.emit(EVT_UPDATER_RELEASE, version.clone());
-                    announced = Some(version);
+                Ok(Some(version)) if record_available(&version) => {
+                    let _ = app.emit(EVT_UPDATER_RELEASE, version);
                 }
                 Ok(_) => {}
+                // Being offline or GitHub failing is routine: just try again next time.
                 Err(err) => tracing::warn!(error = %err, "release check failed"),
             }
             tokio::time::sleep(AUTO_CHECK_INTERVAL).await;
@@ -411,6 +416,14 @@ pub fn open_config_dir() -> VeloxResult<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_release_is_announced_once_until_a_newer_one_appears() {
+        assert!(record_available("0.4.1"));
+        assert!(!record_available("0.4.1"));
+        assert!(record_available("0.4.2"));
+        assert_eq!(available_version().as_deref(), Some("0.4.2"));
+    }
 
     #[test]
     fn pubkey_validation_rejects_empty_and_placeholders() {
