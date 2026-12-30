@@ -6,11 +6,13 @@ import {
   computeProgressPercent,
   formatBytes,
   isNewerVersion,
+  offerAfterDownload,
   offerAfterFailure,
   offerUpdate,
   parseSemver,
   parseUpdateMockMode,
   summarizeReleaseNotes,
+  withdrawOffer,
 } from "../src/lib/updaterModel.ts";
 
 test("parseSemver handles plain, v-prefixed, prerelease, and invalid versions", () => {
@@ -117,6 +119,21 @@ test("offerAfterFailure offers the newest again and keeps what is already downlo
     failed: true,
     staged: "0.4.1",
   });
+});
+
+test("a finished download never hides a newer offer", () => {
+  const offer = { kind: "available", version: "0.4.3", canInstall: true, failed: false, staged: null } as const;
+  assert.deepEqual(offerAfterDownload(offer, "0.4.2"), { ...offer, staged: "0.4.2" });
+  assert.deepEqual(offerAfterDownload(offer, "0.4.3"), { kind: "ready", version: "0.4.3" });
+  assert.deepEqual(offerAfterDownload(null, "0.4.3"), { kind: "ready", version: "0.4.3" });
+});
+
+test("withdrawOffer drops the offer but keeps what is already downloaded", () => {
+  const offer = { kind: "available", version: "0.4.3", canInstall: true, failed: true, staged: null } as const;
+  assert.equal(withdrawOffer(offer), null);
+  assert.deepEqual(withdrawOffer({ ...offer, staged: "0.4.2" }), { kind: "ready", version: "0.4.2" });
+  const ready = { kind: "ready", version: "0.4.2" } as const;
+  assert.equal(withdrawOffer(ready), ready);
 });
 
 test("parseUpdateMockMode parses supported query values and ignores unknown ones", () => {
