@@ -1940,4 +1940,23 @@ export const es: Record<MessageKey, string> = {
   "progress.ci.minutes": "{n} min",
   "progress.ci.estimated": "Estimado según lo que tardaron las veces anteriores",
   "progress.tasks": "Tareas",
+
+  // First-run coach-mark tour
+  "palette.action.tour": "Tour rápido",
+  "palette.action.tour.sub": "Flechas breves que muestran las funciones principales",
+  "tour.skip": "Saltar",
+  "tour.back": "Atrás",
+  "tour.next": "Siguiente",
+  "tour.done": "Listo",
+  "tour.counter": "{current} / {total}",
+  "tour.step.workspace.title": "Workspaces",
+  "tour.step.workspace.body": "Aquí puedes agregar tus carpetas o repos para agrupar sesiones.",
+  "tour.step.newSession.title": "Nuevo agente",
+  "tour.step.newSession.body": "Pulsa aquí o usa Ctrl+N para lanzar un agente.",
+  "tour.step.sleep.title": "Dormir y despertar",
+  "tour.step.sleep.body": "Las sesiones inactivas duermen a 0 MB y despiertan al abrirlas.",
+  "tour.step.palette.title": "Paleta de comandos",
+  "tour.step.palette.body": "Pulsa Ctrl+K para buscar o ejecutar cualquier acción.",
+  "tour.step.themes.title": "Temas y modo",
+  "tour.step.themes.body": "Cambia claro/oscuro (Ctrl+Shift+L) o abre temas (Ctrl+Shift+T).",
 };

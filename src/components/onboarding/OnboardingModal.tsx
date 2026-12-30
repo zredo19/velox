@@ -33,6 +33,7 @@ export interface OnboardingModalProps {
   onToggleAnimated: () => void;
   onLaunchPreset: (presetId: string) => void;
   onClose: () => void;
+  onCompleted?: () => void;
 }
 
 export function OnboardingModal({
@@ -47,6 +48,7 @@ export function OnboardingModal({
   onToggleAnimated,
   onLaunchPreset,
   onClose,
+  onCompleted,
 }: OnboardingModalProps) {
   const t = useT();
   const [step, setStep] = useState(0);
@@ -86,7 +88,8 @@ export function OnboardingModal({
   const handleSkip = useCallback(() => {
     markOnboardingCompleted();
     onClose();
-  }, [onClose]);
+    onCompleted?.();
+  }, [onClose, onCompleted]);
 
   const handleFinish = useCallback(() => {
     markOnboardingCompleted();
@@ -94,6 +97,7 @@ export function OnboardingModal({
       savePreferredAgentId(preferredPreset.id);
     }
     onClose();
+    onCompleted?.();
     if (sessionCount === 0 && preferredPreset?.installed) {
       onLaunchPreset(preferredPreset.id);
     }
@@ -101,7 +105,7 @@ export function OnboardingModal({
       // Open Connectors Hub right after the onboarding dialog unmounts cleanly.
       window.setTimeout(() => openConnectorsPanel(), 60);
     }
-  }, [onClose, onLaunchPreset, openHubOnFinish, preferredPreset, sessionCount]);
+  }, [onClose, onCompleted, onLaunchPreset, openHubOnFinish, preferredPreset, sessionCount]);
 
   // The install confirmation opens on top of the guide and gets the keyboard meanwhile.
   const covered = useAgentInstall().asking !== null;

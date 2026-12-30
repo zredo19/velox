@@ -7,12 +7,21 @@ import {
   shouldAutoOpenOnboarding,
   shouldSilentlyCompleteForExistingUser,
 } from "../../lib/onboardingState";
+import {
+  OPEN_TOUR_EVENT,
+  isTourCompleted,
+  markTourCompleted,
+  shouldStartTourAfterOnboarding,
+} from "../../lib/tourState";
 import { useAgentInstall } from "../../lib/useAgentInstall";
 import type { ColorMode, ThemePreference } from "../../themes/types";
 import type { AgentPreset } from "../../types/ipc";
 
 const OnboardingModal = lazy(() =>
   import("./OnboardingModal").then((m) => ({ default: m.OnboardingModal })),
+);
+const TourOverlay = lazy(() =>
+  import("./TourOverlay").then((m) => ({ default: m.TourOverlay })),
 );
 
 export interface OnboardingHostProps {
@@ -47,12 +56,20 @@ export const OnboardingHost = memo(function OnboardingHost({
   onLaunchPreset,
 }: OnboardingHostProps) {
   const [open, setOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const evaluatedRef = useRef(false);
+  const tourTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     const onOpen = () => setOpen(true);
+    const onOpenTour = () => setTourOpen(true);
     window.addEventListener(OPEN_ONBOARDING_EVENT, onOpen);
-    return () => window.removeEventListener(OPEN_ONBOARDING_EVENT, onOpen);
+    window.addEventListener(OPEN_TOUR_EVENT, onOpenTour);
+    return () => {
+      window.removeEventListener(OPEN_ONBOARDING_EVENT, onOpen);
+      window.removeEventListener(OPEN_TOUR_EVENT, onOpenTour);
+      window.clearTimeout(tourTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -66,6 +83,7 @@ export const OnboardingHost = memo(function OnboardingHost({
 
     if (shouldSilentlyCompleteForExistingUser(state)) {
       markOnboardingCompleted();
+      markTourCompleted();
       return;
     }
 
@@ -81,24 +99,45 @@ export const OnboardingHost = memo(function OnboardingHost({
   }, [startedCount]);
 
   const handleClose = useCallback(() => setOpen(false), []);
+  const handleCloseTour = useCallback(() => setTourOpen(false), []);
+  const handleOnboardingCompleted = useCallback(() => {
+    const startTour = shouldStartTourAfterOnboarding({
+      tourCompleted: isTourCompleted(),
+      forcedByQuery: isOnboardingForcedByQuery(),
+      sessionCount,
+    });
+    if (!startTour) return;
+    window.clearTimeout(tourTimerRef.current);
+    tourTimerRef.current = window.setTimeout(() => setTourOpen(true), 120);
+  }, [sessionCount]);
 
-  if (!open) return null;
+  if (!open && !tourOpen) return null;
 
   return (
-    <Suspense fallback={null}>
-      <OnboardingModal
-        open={open}
-        sessionCount={sessionCount}
-        presets={presets}
-        themePreference={themePreference}
-        colorMode={colorMode}
-        animatedBackgrounds={animatedBackgrounds}
-        onSelectTheme={onSelectTheme}
-        onChangeColorMode={onChangeColorMode}
-        onToggleAnimated={onToggleAnimated}
-        onLaunchPreset={onLaunchPreset}
-        onClose={handleClose}
-      />
-    </Suspense>
+    <>
+      {open && (
+        <Suspense fallback={null}>
+          <OnboardingModal
+            open={open}
+            sessionCount={sessionCount}
+            presets={presets}
+            themePreference={themePreference}
+            colorMode={colorMode}
+            animatedBackgrounds={animatedBackgrounds}
+            onSelectTheme={onSelectTheme}
+            onChangeColorMode={onChangeColorMode}
+            onToggleAnimated={onToggleAnimated}
+            onLaunchPreset={onLaunchPreset}
+            onClose={handleClose}
+            onCompleted={handleOnboardingCompleted}
+          />
+        </Suspense>
+      )}
+      {tourOpen && (
+        <Suspense fallback={null}>
+          <TourOverlay open={tourOpen} onClose={handleCloseTour} />
+        </Suspense>
+      )}
+    </>
   );
 });

@@ -1942,6 +1942,25 @@ export const en = {
   "progress.ci.minutes": "{n} min",
   "progress.ci.estimated": "Estimated from how long earlier runs took",
   "progress.tasks": "Tasks",
+
+  // First-run coach-mark tour
+  "palette.action.tour": "Quick tour",
+  "palette.action.tour.sub": "Short arrows pointing out the main controls",
+  "tour.skip": "Skip",
+  "tour.back": "Back",
+  "tour.next": "Next",
+  "tour.done": "Done",
+  "tour.counter": "{current} / {total}",
+  "tour.step.workspace.title": "Workspaces",
+  "tour.step.workspace.body": "Add your folders or repos here to group sessions by project.",
+  "tour.step.newSession.title": "New agent",
+  "tour.step.newSession.body": "Click here or press Ctrl+N to launch an agent.",
+  "tour.step.sleep.title": "Sleep & wake",
+  "tour.step.sleep.body": "Idle sessions sleep at 0 MB RAM and wake up when you click them.",
+  "tour.step.palette.title": "Command palette",
+  "tour.step.palette.body": "Press Ctrl+K to jump anywhere or run any command.",
+  "tour.step.themes.title": "Themes & mode",
+  "tour.step.themes.body": "Switch light/dark (Ctrl+Shift+L) or browse themes (Ctrl+Shift+T).",
 } as const;
 
 export type MessageKey = keyof typeof en;
