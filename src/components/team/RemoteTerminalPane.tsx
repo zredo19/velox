@@ -27,6 +27,7 @@ import {
 import { t, useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import { isVeloxGlobalShortcut } from "../../lib/shortcuts";
+import { requestOpenLink, TERMINAL_LINK_HANDLER } from "../../lib/terminalLinks";
 import { concatBytes, decodeBase64ToBytes, veloxApi } from "../../lib/tauri";
 import {
   attachTerminalSelectionCopy,
@@ -409,12 +410,17 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
       lineHeight: 1.24,
       letterSpacing: 0,
       tabStopWidth: 4,
+      linkHandler: TERMINAL_LINK_HANDLER,
       cols: initialCols,
       rows: initialRows,
     });
 
     const unicode11 = new Unicode11Addon();
-    term.loadAddon(new WebLinksAddon());
+    term.loadAddon(
+      new WebLinksAddon((_event, uri) => {
+        requestOpenLink(uri);
+      }),
+    );
     term.loadAddon(unicode11);
     term.unicode.activeVersion = "11";
 

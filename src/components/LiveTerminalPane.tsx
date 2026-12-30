@@ -32,6 +32,7 @@ import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
 import { feedSessionOutput } from "../lib/sessionProgressStore";
 import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
+import { requestOpenLink, TERMINAL_LINK_HANDLER } from "../lib/terminalLinks";
 import { t } from "../i18n";
 import { onTerminalSearchRequest } from "../lib/terminalSearch";
 import { attachInsertedTextGuard, openVoiceTyping } from "../lib/voice";
@@ -312,12 +313,17 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       lineHeight: isLight ? 1.32 : 1.24,
       letterSpacing: 0,
       tabStopWidth: 4,
+      linkHandler: TERMINAL_LINK_HANDLER,
     });
 
     const fitAddon = new FitAddon();
     const unicode11 = new Unicode11Addon();
     term.loadAddon(fitAddon);
-    term.loadAddon(new WebLinksAddon());
+    term.loadAddon(
+      new WebLinksAddon((_event, uri) => {
+        requestOpenLink(uri);
+      }),
+    );
     term.loadAddon(unicode11);
     term.unicode.activeVersion = "11";
 

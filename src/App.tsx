@@ -69,6 +69,7 @@ import { useAgentInstall } from "./lib/useAgentInstall";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
+import { TerminalLinkDialog } from "./components/TerminalLinkDialog";
 import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
 import { useAgentsInUse } from "./hooks/useAgentsInUse";
 import type { SettingsSectionId } from "./components/SettingsModal"; // == Lane J ==
@@ -1852,6 +1853,7 @@ export function App() {
       <UpdateNoticeCard cornerBusy={cornerBusy} onRestart={handleRestartForUpdate} />
 
       <DailyStatsHost />
+      <TerminalLinkDialog />
       {/* == Lane V2 == */}
       <OnboardingHost
         loading={loading}
