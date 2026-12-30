@@ -1190,7 +1190,7 @@ main[data-velox-scene-main] {
 }
 
 /* Working: a comet in the agent's colour runs around the edge of the icon tile. The ring is
- * a static mask; only the conic gradient behind it turns (see useIconAnimation). */
+ * a static mask; only the conic gradient behind it turns (see sidebar/iconMotion.ts). */
 .velox-comet {
   position: absolute;
   inset: -1px;
