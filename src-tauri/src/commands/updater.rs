@@ -4,10 +4,10 @@ use crate::domain::config::velox_config_dir;
 use crate::domain::error::{VeloxError, VeloxResult};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
 pub const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/zredo19/velox/releases/latest/download/latest.json";
@@ -20,6 +20,10 @@ const RELEASES_PAGE: &str = "https://github.com/zredo19/velox/releases/latest";
 /// Let startup and session restore settle before the first background check.
 const AUTO_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(20);
 const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// The updater plugin sets no limits of its own, so a dead connection would wait forever.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// A download is given up when nothing arrives for this long. Slow ones may take all they need.
+const DOWNLOAD_STALL_LIMIT: Duration = Duration::from_secs(60);
 
 /// A verified package waiting to be installed. On Windows installing ends the process (and with
 /// it every session), so it only happens when Velox is already exiting.
@@ -205,8 +209,7 @@ pub async fn check_for_update(app: AppHandle) -> VeloxResult<UpdateCheckResult> 
         .build()
         .map_err(|e| VeloxError::Config(format!("Updater initialization failed: {e}")))?;
 
-    let update = updater
-        .check()
+    let update = check_release(&updater)
         .await
         .map_err(|e| VeloxError::Config(format!("Update check failed: {e}")))?;
 
@@ -230,6 +233,26 @@ pub async fn check_for_update(app: AppHandle) -> VeloxResult<UpdateCheckResult> 
     }
 }
 
+async fn check_release(updater: &Updater) -> Result<Option<Update>, String> {
+    match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(_) => Err("the server did not answer in time".to_string()),
+    }
+}
+
+/// Resolves once `received` has not grown for a whole `limit`.
+async fn wait_for_stall(received: &AtomicU64, limit: Duration) {
+    let mut last = received.load(Ordering::Relaxed);
+    loop {
+        tokio::time::sleep(limit).await;
+        let now = received.load(Ordering::Relaxed);
+        if now == last {
+            return;
+        }
+        last = now;
+    }
+}
+
 /// Downloads and verifies the newest release, leaving it staged for [`install_staged_on_exit`].
 async fn stage_latest_update(app: &AppHandle) -> VeloxResult<DownloadUpdateResult> {
     let (pubkey, _) = resolved_updater_settings(app);
@@ -246,8 +269,7 @@ async fn stage_latest_update(app: &AppHandle) -> VeloxResult<DownloadUpdateResul
         .build()
         .map_err(|e| VeloxError::Config(format!("Updater initialization failed: {e}")))?;
 
-    let Some(update) = updater
-        .check()
+    let Some(update) = check_release(&updater)
         .await
         .map_err(|e| VeloxError::Config(format!("Update check failed: {e}")))?
     else {
@@ -265,42 +287,50 @@ async fn stage_latest_update(app: &AppHandle) -> VeloxResult<DownloadUpdateResul
         });
     }
 
-    let downloaded_acc = AtomicU64::new(0);
+    let received = Arc::new(AtomicU64::new(0));
+    let downloaded_acc = received.clone();
     let last_emitted = AtomicU64::new(0);
     let progress_app = app.clone();
     let finish_app = app.clone();
 
-    let bytes = update
-        .download(
-            move |chunk_len, content_len| {
-                let prev = downloaded_acc.fetch_add(chunk_len as u64, Ordering::Relaxed);
-                let total_now = prev.saturating_add(chunk_len as u64);
-                let last = last_emitted.load(Ordering::Relaxed);
-                if should_emit_progress(total_now, last, content_len) {
-                    last_emitted.store(total_now, Ordering::Relaxed);
-                    let _ = progress_app.emit(
-                        EVT_UPDATER_PROGRESS,
-                        UpdaterProgressEvent {
-                            phase: "downloading".to_string(),
-                            downloaded: total_now,
-                            total: content_len,
-                        },
-                    );
-                }
-            },
-            move || {
-                let _ = finish_app.emit(
+    let download = update.download(
+        move |chunk_len, content_len| {
+            let prev = downloaded_acc.fetch_add(chunk_len as u64, Ordering::Relaxed);
+            let total_now = prev.saturating_add(chunk_len as u64);
+            let last = last_emitted.load(Ordering::Relaxed);
+            if should_emit_progress(total_now, last, content_len) {
+                last_emitted.store(total_now, Ordering::Relaxed);
+                let _ = progress_app.emit(
                     EVT_UPDATER_PROGRESS,
                     UpdaterProgressEvent {
-                        phase: "finished".to_string(),
-                        downloaded: 0,
-                        total: None,
+                        phase: "downloading".to_string(),
+                        downloaded: total_now,
+                        total: content_len,
                     },
                 );
-            },
-        )
-        .await
-        .map_err(|e| VeloxError::Config(format!("Update download failed: {e}")))?;
+            }
+        },
+        move || {
+            let _ = finish_app.emit(
+                EVT_UPDATER_PROGRESS,
+                UpdaterProgressEvent {
+                    phase: "finished".to_string(),
+                    downloaded: 0,
+                    total: None,
+                },
+            );
+        },
+    );
+    let bytes = tokio::select! {
+        result = download => {
+            result.map_err(|e| VeloxError::Config(format!("Update download failed: {e}")))?
+        }
+        _ = wait_for_stall(&received, DOWNLOAD_STALL_LIMIT) => {
+            return Err(VeloxError::Config(
+                "Update download failed: the connection stopped responding".to_string(),
+            ));
+        }
+    };
 
     *STAGED.lock().unwrap_or_else(|e| e.into_inner()) = Some(StagedUpdate { update, bytes });
     let _ = app.emit(EVT_UPDATER_READY, version.clone());
@@ -335,8 +365,9 @@ pub fn spawn_release_notice(app: AppHandle) {
     });
 }
 
-async fn newest_release(app: &AppHandle) -> Result<Option<String>, tauri_plugin_updater::Error> {
-    let update = app.updater_builder().build()?.check().await?;
+async fn newest_release(app: &AppHandle) -> Result<Option<String>, String> {
+    let updater = app.updater_builder().build().map_err(|e| e.to_string())?;
+    let update = check_release(&updater).await?;
     Ok(update.map(|u| u.version))
 }
 
@@ -423,6 +454,25 @@ mod tests {
         assert!(!record_available("0.4.1"));
         assert!(record_available("0.4.2"));
         assert_eq!(available_version().as_deref(), Some("0.4.2"));
+    }
+
+    #[tokio::test]
+    async fn a_download_stalls_only_when_nothing_arrives() {
+        let received = AtomicU64::new(0);
+        let limit = Duration::from_millis(200);
+        let feed = async {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                received.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        tokio::select! {
+            _ = wait_for_stall(&received, limit) => panic!("gave up while data was arriving"),
+            _ = feed => {}
+        }
+        tokio::time::timeout(Duration::from_secs(5), wait_for_stall(&received, limit))
+            .await
+            .expect("a silent download is given up");
     }
 
     #[test]

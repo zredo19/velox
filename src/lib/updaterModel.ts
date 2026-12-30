@@ -53,7 +53,14 @@ export type UpdaterUiState =
 
 /** What the title bar offers. `canInstall` is false in copies built from source. */
 export type UpdateNotice =
-  | { kind: "available"; version: string; canInstall: boolean; failed: boolean }
+  | {
+      kind: "available";
+      version: string;
+      canInstall: boolean;
+      failed: boolean;
+      /** An older version already downloaded: it still installs if this one cannot be fetched. */
+      staged: string | null;
+    }
   | { kind: "downloading"; version: string; downloaded: number; total: number | null }
   | { kind: "ready"; version: string };
 
@@ -135,7 +142,26 @@ export function offerUpdate(
 ): UpdateNotice {
   if (current?.kind === "downloading") return current;
   if (current?.kind === "ready" && !isNewerVersion(version, current.version)) return current;
-  return { kind: "available", version, canInstall, failed: false };
+  const staged =
+    current?.kind === "ready"
+      ? current.version
+      : current?.kind === "available"
+        ? current.staged
+        : null;
+  return { kind: "available", version, canInstall, failed: false, staged };
+}
+
+/**
+ * What to show after a failed download: the version that was already downloaded, if any, or the
+ * offer again. `announced` is a release that came out meanwhile.
+ */
+export function offerAfterFailure(
+  offer: Extract<UpdateNotice, { kind: "available" }>,
+  announced: string | null,
+): UpdateNotice {
+  if (offer.staged) return { kind: "ready", version: offer.staged };
+  const version = announced && isNewerVersion(announced, offer.version) ? announced : offer.version;
+  return { ...offer, version, failed: true };
 }
 
 /** Compute clamped download progress percentage (0..100), or null when total size is unknown. */

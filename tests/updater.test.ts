@@ -6,6 +6,7 @@ import {
   computeProgressPercent,
   formatBytes,
   isNewerVersion,
+  offerAfterFailure,
   offerUpdate,
   parseSemver,
   parseUpdateMockMode,
@@ -84,7 +85,7 @@ test("summarizeReleaseNotes strips markdown headings, normalizes bullets, and ca
 });
 
 test("offerUpdate shows a new version without touching a download or an older offer already done", () => {
-  const offer = { kind: "available", version: "0.4.2", canInstall: true, failed: false } as const;
+  const offer = { kind: "available", version: "0.4.2", canInstall: true, failed: false, staged: null } as const;
   assert.deepEqual(offerUpdate(null, "0.4.2", true), offer);
   assert.deepEqual(offerUpdate({ ...offer, failed: true }, "0.4.2", true), offer);
 
@@ -93,7 +94,27 @@ test("offerUpdate shows a new version without touching a download or an older of
 
   const ready = { kind: "ready", version: "0.4.2" } as const;
   assert.equal(offerUpdate(ready, "0.4.2", true), ready);
-  assert.deepEqual(offerUpdate(ready, "0.4.3", false), { ...offer, version: "0.4.3", canInstall: false });
+  assert.deepEqual(offerUpdate(ready, "0.4.3", false), {
+    ...offer,
+    version: "0.4.3",
+    canInstall: false,
+    staged: "0.4.2",
+  });
+  assert.deepEqual(offerUpdate({ ...offer, staged: "0.4.1" }, "0.4.3", true), {
+    ...offer,
+    version: "0.4.3",
+    staged: "0.4.1",
+  });
+});
+
+test("offerAfterFailure goes back to what can still be installed, or offers the newest again", () => {
+  const offer = { kind: "available", version: "0.4.2", canInstall: true, failed: false, staged: null } as const;
+  assert.deepEqual(offerAfterFailure(offer, null), { ...offer, failed: true });
+  assert.deepEqual(offerAfterFailure(offer, "0.4.3"), { ...offer, version: "0.4.3", failed: true });
+  assert.deepEqual(offerAfterFailure({ ...offer, staged: "0.4.1" }, "0.4.3"), {
+    kind: "ready",
+    version: "0.4.1",
+  });
 });
 
 test("parseUpdateMockMode parses supported query values and ignores unknown ones", () => {

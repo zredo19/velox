@@ -56,7 +56,7 @@ import {
 import { useT } from "./i18n";
 import { getErrorMessage } from "./lib/errors";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
-import { onUpdateDownloaded, startUpdateNotices } from "./lib/updateNotice";
+import { onRestartRequested, onUpdateDownloaded, startUpdateNotices } from "./lib/updateNotice";
 import { restartForUpdate } from "./lib/updater";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
@@ -653,11 +653,12 @@ export function App() {
     return { blockedCount: blocked, workingCount: working, completedCount: completed };
   }, [sessions, activity, completedSessions]);
 
-  // Restarting stops every agent: with some at work, it takes a second yes.
-  const workingCountRef = useRef(workingCount);
-  workingCountRef.current = workingCount;
+  // Restarting stops every agent: with some mid-task (at work or waiting for an answer), it takes
+  // a second yes.
+  const busyCountRef = useRef(0);
+  busyCountRef.current = workingCount + blockedCount;
   const handleRestartForUpdate = useCallback(() => {
-    const count = workingCountRef.current;
+    const count = busyCountRef.current;
     if (count === 0) {
       void restartForUpdate();
       return;
@@ -667,6 +668,8 @@ export function App() {
       run: () => void restartForUpdate(),
     });
   }, [showToast, t]);
+
+  useEffect(() => onRestartRequested(handleRestartForUpdate), [handleRestartForUpdate]);
 
   useEffect(
     () =>

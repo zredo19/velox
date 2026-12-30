@@ -8,12 +8,18 @@ import {
   onReleaseAvailable,
   onUpdateReady,
   openReleasesPage,
+  offerAfterFailure,
   offerUpdate,
+  restartForUpdate,
   type UpdateNotice,
 } from "./updater";
 
 let notice: UpdateNotice | null = null;
-let canInstall = false;
+/** Null until the backend answers: not knowing is not the same as a copy that cannot update. */
+let canInstall: boolean | null = null;
+/** A release announced during a download. The backend announces each one once, so it is kept. */
+let announcedMeanwhile: string | null = null;
+let restartHandler: () => void = () => void restartForUpdate();
 const listeners = new Set<() => void>();
 
 function setNotice(next: UpdateNotice | null): void {
@@ -42,13 +48,37 @@ export function onUpdateDownloaded(onDownloaded: (version: string) => void): () 
 }
 
 export function announceUpdate(version: string): void {
-  setNotice(offerUpdate(notice, version, canInstall));
+  if (notice?.kind === "downloading") announcedMeanwhile = version;
+  setNotice(offerUpdate(notice, version, canInstall ?? false));
+}
+
+async function readCanInstall(): Promise<boolean> {
+  canInstall ??= (await getUpdaterStatus()).configured;
+  return canInstall;
+}
+
+/** The window decides how to restart, so every restart button warns about agents at work. */
+export function onRestartRequested(handler: () => void): () => void {
+  restartHandler = handler;
+  return () => {
+    if (restartHandler === handler) restartHandler = () => void restartForUpdate();
+  };
+}
+
+export function requestRestart(): void {
+  restartHandler();
 }
 
 /** Follows the background check. It only announces: nothing downloads until the user asks. */
 export function startUpdateNotices(): () => void {
   let stopped = false;
-  const stopRelease = onReleaseAvailable(announceUpdate);
+  const stopRelease = onReleaseAvailable((version) => {
+    void readCanInstall()
+      .catch(() => false)
+      .then(() => {
+        if (!stopped) announceUpdate(version);
+      });
+  });
   const stopReady = onUpdateReady((version) => setNotice({ kind: "ready", version }));
   void getUpdaterStatus()
     .then((status) => {
@@ -72,16 +102,27 @@ export function startUpdateNotices(): () => void {
 /**
  * Downloads the update on offer and leaves it ready to restart. A copy built from source cannot
  * replace itself, so it opens the download page. Throws when the download fails, after putting
- * the offer back so it can be tried again.
+ * the offer back so it can be tried again. Resolves to "current" when there was nothing newer, and
+ * to "elsewhere" when this call did not download anything.
  */
-export async function installUpdate(): Promise<void> {
+export async function installUpdate(): Promise<"ready" | "current" | "elsewhere"> {
   const offer = notice;
-  if (offer?.kind !== "available") return;
-  if (!offer.canInstall) {
+  if (offer?.kind !== "available") return "elsewhere";
+  let installable: boolean;
+  try {
+    installable = await readCanInstall();
+  } catch (err) {
+    if (notice === offer) setNotice({ ...offer, failed: true });
+    throw err;
+  }
+  // Pressed twice while waiting: the first press is already on it.
+  if (notice !== offer) return "elsewhere";
+  if (!installable) {
     await openReleasesPage();
-    return;
+    return "elsewhere";
   }
   const { version } = offer;
+  announcedMeanwhile = null;
   setNotice({ kind: "downloading", version, downloaded: 0, total: null });
   try {
     const result = await downloadUpdate((progress) => {
@@ -94,8 +135,10 @@ export async function installUpdate(): Promise<void> {
       });
     });
     setNotice(result.ready ? { kind: "ready", version: result.version } : null);
+    if (result.ready && announcedMeanwhile) announceUpdate(announcedMeanwhile);
+    return result.ready ? "ready" : "current";
   } catch (err) {
-    setNotice({ ...offer, failed: true });
+    setNotice(offerAfterFailure(offer, announcedMeanwhile));
     throw err;
   }
 }

@@ -16,11 +16,10 @@ import {
   formatBytes,
   getActiveUpdateMockMode,
   getUpdaterStatus,
-  restartForUpdate,
   summarizeReleaseNotes,
   type UpdaterUiState,
 } from "../../lib/updater";
-import { announceUpdate, installUpdate, useUpdateNotice } from "../../lib/updateNotice";
+import { announceUpdate, installUpdate, requestRestart, useUpdateNotice } from "../../lib/updateNotice";
 import { Badge } from "../ui";
 import { SettingRow } from "./SettingRow";
 
@@ -53,10 +52,18 @@ export function UpdateCard({
   const mountedRef = useRef(true);
   // The title bar may be downloading it, or know of a version nobody asked for here yet.
   const notice = useUpdateNotice();
+  // An offer replaces an older answer of this card, except the one that says why it failed.
+  const showsOffer =
+    notice?.kind === "available" &&
+    notice.canInstall &&
+    local.kind !== "checking" &&
+    local.kind !== "unconfigured" &&
+    !(local.kind === "available" && local.version === notice.version) &&
+    !(local.kind === "error" && notice.failed);
   const state: UpdaterUiState =
     notice?.kind === "downloading" || notice?.kind === "ready"
       ? notice
-      : notice?.canInstall && local.kind === "idle"
+      : notice && showsOffer
         ? { kind: "available", version: notice.version, date: null, body: null }
         : local;
 
@@ -151,8 +158,13 @@ export function UpdateCard({
     async (version: string) => {
       announceUpdate(version);
       try {
-        await installUpdate();
-        if (mountedRef.current) setLocal({ kind: "upToDate", checkedAt: new Date().toISOString() });
+        const outcome = await installUpdate();
+        if (!mountedRef.current) return;
+        setLocal(
+          outcome === "current"
+            ? { kind: "upToDate", checkedAt: new Date().toISOString() }
+            : { kind: "idle" },
+        );
       } catch (err) {
         if (!mountedRef.current) return;
         setLocal({
@@ -250,7 +262,7 @@ export function UpdateCard({
     ) : state.kind === "downloading" ? null : state.kind === "ready" ? (
       <button
         type="button"
-        onClick={() => void restartForUpdate()}
+        onClick={requestRestart}
         className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-accent)] hover:opacity-90 text-[length:var(--velox-text-xs)] font-medium text-white inline-flex items-center gap-1.5 transition-opacity duration-[var(--velox-dur-fast)] cursor-pointer"
       >
         <RotateCcw className="w-3.5 h-3.5" />
