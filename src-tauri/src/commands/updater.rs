@@ -19,7 +19,10 @@ const RELEASES_PAGE: &str = "https://github.com/zredo19/velox/releases/latest";
 
 /// Let startup and session restore settle before the first background check.
 const AUTO_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(20);
-const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// Short, so a release shows up almost at once: a check is about 14 KB.
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest wait between checks while they keep failing (offline, or GitHub down).
+const AUTO_CHECK_MAX_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// The updater plugin sets no limits of its own, so a dead connection would wait forever.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// A download is given up when nothing arrives for this long. Slow ones may take all they need.
@@ -354,22 +357,35 @@ pub async fn download_update(app: AppHandle) -> VeloxResult<DownloadUpdateResult
     stage_latest_update(&app).await
 }
 
+/// The wait before the next background check: doubles with each failure in a row, up to a limit.
+fn next_check_delay(failures: u32) -> Duration {
+    AUTO_CHECK_INTERVAL
+        .saturating_mul(2u32.saturating_pow(failures))
+        .min(AUTO_CHECK_MAX_INTERVAL)
+}
+
 /// Looks for a newer release shortly after launch and then periodically, and tells the window about
 /// it. Nothing is downloaded until the user asks. Copies built from source have no signing key and
 /// cannot update themselves: for them the button opens the download page.
 pub fn spawn_release_notice(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AUTO_CHECK_INITIAL_DELAY).await;
+        let mut failures = 0u32;
         loop {
             match newest_release(&app).await {
-                Ok(Some(version)) if record_available(&version) => {
-                    let _ = app.emit(EVT_UPDATER_RELEASE, version);
+                Ok(found) => {
+                    failures = 0;
+                    if let Some(version) = found.filter(|v| record_available(v)) {
+                        let _ = app.emit(EVT_UPDATER_RELEASE, version);
+                    }
                 }
-                Ok(_) => {}
-                // Being offline or GitHub failing is routine: just try again next time.
-                Err(err) => tracing::warn!(error = %err, "release check failed"),
+                // Being offline or GitHub failing is routine: just try again later.
+                Err(err) => {
+                    failures = failures.saturating_add(1);
+                    tracing::warn!(error = %err, failures, "release check failed");
+                }
             }
-            tokio::time::sleep(AUTO_CHECK_INTERVAL).await;
+            tokio::time::sleep(next_check_delay(failures)).await;
         }
     });
 }
@@ -466,6 +482,13 @@ mod tests {
         forget_available();
         assert_eq!(available_version(), None);
         assert!(record_available("0.4.2"));
+    }
+
+    #[test]
+    fn failed_checks_wait_longer_each_time_up_to_a_limit() {
+        let minutes = |failures| next_check_delay(failures).as_secs() / 60;
+        assert_eq!([0, 1, 2, 3, 4].map(minutes), [1, 2, 4, 8, 10]);
+        assert_eq!(next_check_delay(u32::MAX), AUTO_CHECK_MAX_INTERVAL);
     }
 
     #[tokio::test]
