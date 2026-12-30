@@ -160,6 +160,20 @@ export function offerAfterFailure(
   return { ...offer, version, failed: true };
 }
 
+/** `version` finished downloading. A newer offer stays, with the download beside it. */
+export function offerAfterDownload(current: UpdateNotice | null, version: string): UpdateNotice {
+  if (current?.kind === "available" && isNewerVersion(current.version, version)) {
+    return { ...current, staged: version };
+  }
+  return { kind: "ready", version };
+}
+
+/** The server has nothing newer: the offer goes, but what is already downloaded still installs. */
+export function withdrawOffer(current: UpdateNotice | null): UpdateNotice | null {
+  if (current?.kind !== "available") return current;
+  return current.staged ? { kind: "ready", version: current.staged } : null;
+}
+
 /** Compute clamped download progress percentage (0..100), or null when total size is unknown. */
 export function computeProgressPercent(downloaded: number, total: number | null | undefined): number | null {
   if (total === null || total === undefined || !Number.isFinite(total) || total <= 0) {

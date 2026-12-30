@@ -8,9 +8,11 @@ import {
   onReleaseAvailable,
   onUpdateReady,
   openReleasesPage,
+  offerAfterDownload,
   offerAfterFailure,
   offerUpdate,
   restartForUpdate,
+  withdrawOffer,
   type UpdateNotice,
 } from "./updater";
 
@@ -52,6 +54,11 @@ export function announceUpdate(version: string): void {
   setNotice(offerUpdate(notice, version, canInstall ?? false));
 }
 
+/** A check found nothing newer, so an earlier offer (a release since withdrawn) no longer stands. */
+export function withdrawUpdate(): void {
+  setNotice(withdrawOffer(notice));
+}
+
 async function readCanInstall(): Promise<boolean> {
   canInstall ??= (await getUpdaterStatus()).configured;
   return canInstall;
@@ -79,7 +86,10 @@ export function startUpdateNotices(): () => void {
         if (!stopped) announceUpdate(version);
       });
   });
-  const stopReady = onUpdateReady((version) => setNotice({ kind: "ready", version }));
+  const stopReady = onUpdateReady((version) =>
+    // It can arrive after the download call has already answered.
+    setNotice(offerAfterDownload(notice, version)),
+  );
   void getUpdaterStatus()
     .then((status) => {
       if (stopped) return;
@@ -134,9 +144,13 @@ export async function installUpdate(): Promise<"ready" | "current" | "elsewhere"
         total: progress.total,
       });
     });
-    setNotice(result.ready ? { kind: "ready", version: result.version } : null);
-    if (result.ready && announcedMeanwhile) announceUpdate(announcedMeanwhile);
-    return result.ready ? "ready" : "current";
+    if (!result.ready) {
+      setNotice(withdrawOffer(offer));
+      return "current";
+    }
+    setNotice(offerAfterDownload(notice, result.version));
+    if (announcedMeanwhile) announceUpdate(announcedMeanwhile);
+    return "ready";
   } catch (err) {
     setNotice(offerAfterFailure(offer, announcedMeanwhile));
     throw err;

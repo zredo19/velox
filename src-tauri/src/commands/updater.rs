@@ -58,6 +58,11 @@ fn record_available(version: &str) -> bool {
     true
 }
 
+/// The server has nothing newer. If a withdrawn release comes back, it is announced again.
+fn forget_available() {
+    *AVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Minimum delta in bytes between consecutive progress IPC events (64 KiB).
 const PROGRESS_EMIT_STEP_BYTES: u64 = 64 * 1024;
 
@@ -234,10 +239,14 @@ pub async fn check_for_update(app: AppHandle) -> VeloxResult<UpdateCheckResult> 
 }
 
 async fn check_release(updater: &Updater) -> Result<Option<Update>, String> {
-    match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
-        Ok(result) => result.map_err(|e| e.to_string()),
-        Err(_) => Err("the server did not answer in time".to_string()),
+    let update = match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
+        Ok(result) => result.map_err(|e| e.to_string())?,
+        Err(_) => return Err("the server did not answer in time".to_string()),
+    };
+    if update.is_none() {
+        forget_available();
     }
+    Ok(update)
 }
 
 /// Resolves once `received` has not grown for a whole `limit`.
@@ -454,6 +463,9 @@ mod tests {
         assert!(!record_available("0.4.1"));
         assert!(record_available("0.4.2"));
         assert_eq!(available_version().as_deref(), Some("0.4.2"));
+        forget_available();
+        assert_eq!(available_version(), None);
+        assert!(record_available("0.4.2"));
     }
 
     #[tokio::test]

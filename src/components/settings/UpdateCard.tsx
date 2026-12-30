@@ -19,7 +19,7 @@ import {
   summarizeReleaseNotes,
   type UpdaterUiState,
 } from "../../lib/updater";
-import { announceUpdate, installUpdate, requestRestart, useUpdateNotice } from "../../lib/updateNotice";
+import { announceUpdate, installUpdate, requestRestart, useUpdateNotice, withdrawUpdate } from "../../lib/updateNotice";
 import { Badge } from "../ui";
 import { SettingRow } from "./SettingRow";
 
@@ -143,6 +143,7 @@ export function UpdateCard({
           body: res.body,
         });
       } else {
+        withdrawUpdate();
         setLocal({ kind: "upToDate", checkedAt: new Date().toISOString() });
       }
     } catch (err) {
