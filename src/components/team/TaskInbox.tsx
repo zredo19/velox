@@ -114,6 +114,7 @@ export const TaskInbox = memo(function TaskInbox({
     <div
       aria-live="polite"
       style={{ right: "calc(var(--velox-right-dock, 0px) + 1rem)" }}
+      data-corner-notice
       className="fixed bottom-4 z-[var(--velox-z-toast)] flex flex-col gap-2.5 w-[368px] max-w-[calc(100vw-2rem)] pointer-events-none"
     >
       {extraCount > 0 && (

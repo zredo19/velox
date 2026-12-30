@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Download, RotateCcw, X } from "lucide-react";
 import { useT } from "../i18n";
-import { createDialogPressGuard, ignoreClicksIn } from "../lib/clickGuard";
+import { createCoveredPressGuard, ignoreClicksOn } from "../lib/clickGuard";
 import {
   closeUpdateCard,
   installUpdate,
@@ -33,24 +33,27 @@ export function UpdateNoticeCard({
 function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => void }) {
   const t = useT();
   const cardRef = useRef<HTMLElement>(null);
-  const [dialogPresses] = useState(createDialogPressGuard);
+  const [presses] = useState(createCoveredPressGuard);
 
   useLayoutEffect(() => {
     const card = cardRef.current;
     if (!card) return;
-    const onPress = (event: PointerEvent) =>
-      dialogPresses.press({
-        dialogOpen: document.querySelector('[aria-modal="true"]') !== null,
+    const onPress = (event: PointerEvent) => {
+      const { left, top, right, bottom } = card.getBoundingClientRect();
+      const { clientX: x, clientY: y } = event;
+      presses.press({
+        overCard: x >= left && x <= right && y >= top && y <= bottom,
         onCard: card.contains(event.target as Node),
         at: performance.now(),
       });
+    };
     window.addEventListener("pointerdown", onPress, true);
     return () => {
       window.removeEventListener("pointerdown", onPress, true);
       // A request can take this corner at any moment, with its Accept button right here.
-      ignoreClicksIn(card.getBoundingClientRect());
+      ignoreClicksOn("[data-corner-notice]");
     };
-  }, [dialogPresses]);
+  }, [presses]);
 
   const { version } = notice;
   const percent =
@@ -79,8 +82,8 @@ function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => vo
     <section
       ref={cardRef}
       onClickCapture={(event) => {
-        // A double click that closes a dialog must not restart Velox.
-        if (event.detail > 0 && dialogPresses.blocks(performance.now())) event.stopPropagation();
+        // A double click that closes what covered the card must not restart Velox.
+        if (event.detail > 0 && presses.blocked()) event.stopPropagation();
       }}
       aria-label={t("updater.title")}
       // Left of a docked right panel: the browser page covers any HTML.

@@ -64,6 +64,7 @@ import {
 } from "./lib/updateNotice";
 import { restartForUpdate } from "./lib/updater";
 import { UpdateNoticeCard } from "./components/UpdateNoticeCard";
+import { ignoreClicksOn } from "./lib/clickGuard";
 import { useAgentInstall } from "./lib/useAgentInstall";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
@@ -670,6 +671,8 @@ export function App() {
       void restartForUpdate();
       return;
     }
+    // The toast can open over the button just pressed: a double click is not the second yes.
+    ignoreClicksOn(".velox-toast");
     showToast(t("app.toast.restartWhileWorking", { count }), 12_000, {
       label: t("app.toast.restartAnyway"),
       run: () => void restartForUpdate(),

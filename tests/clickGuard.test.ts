@@ -1,55 +1,64 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CLICK_GUARD_MS, createDialogPressGuard, ignoreClicksIn } from "../src/lib/clickGuard.ts";
+import { CLICK_GUARD_MS, createCoveredPressGuard, ignoreClicksOn } from "../src/lib/clickGuard.ts";
 
-const RECT = { left: 100, top: 100, right: 200, bottom: 200 };
+/** Stands for the window, with the element under the pointer matching `selector`. */
+function pageWith(selector: string) {
+  const page = Object.assign(new EventTarget(), {
+    closest: (asked: string) => (asked === selector ? page : null),
+  });
+  return page;
+}
 
-function click(target: EventTarget, clientX: number, clientY: number): boolean {
+function click(page: EventTarget, detail = 1): boolean {
   let reached = false;
   const onClick = () => (reached = true);
-  target.addEventListener("click", onClick);
-  target.dispatchEvent(Object.assign(new Event("click"), { clientX, clientY }));
-  target.removeEventListener("click", onClick);
+  page.addEventListener("click", onClick);
+  page.dispatchEvent(Object.defineProperty(new Event("click"), "detail", { value: detail }));
+  page.removeEventListener("click", onClick);
   return reached;
 }
 
-test("a click meant for the card does not reach what took its place", (t) => {
+test("clicks on what has just appeared are ignored for a moment", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const page = new EventTarget();
-  ignoreClicksIn(RECT, page);
-  assert.equal(click(page, 150, 150), false);
-  assert.equal(click(page, 150, 150), false, "the second half of a double click is ignored too");
-  assert.equal(click(page, 50, 150), true, "the rest of the window keeps working");
+  const page = pageWith(".request");
+  ignoreClicksOn(".request", page);
+  assert.equal(click(page), false);
+  assert.equal(click(page), false, "the second half of a double click too");
   t.mock.timers.tick(CLICK_GUARD_MS);
-  assert.equal(click(page, 150, 150), true);
+  assert.equal(click(page), true);
+});
+
+test("the rest of the window keeps answering meanwhile", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = pageWith(".dialog");
+  ignoreClicksOn(".request", page);
+  assert.equal(click(page), true);
 });
 
 test("a button pressed with the keyboard is never ignored", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const page = new EventTarget();
-  ignoreClicksIn(RECT, page);
-  // Browsers send keyboard clicks at 0,0 or at the middle of the button, always with detail 0.
-  let reached = false;
-  page.addEventListener("click", () => (reached = true));
-  page.dispatchEvent(
-    Object.defineProperty(Object.assign(new Event("click"), { clientX: 150, clientY: 150 }), "detail", {
-      value: 0,
-    }),
-  );
-  assert.equal(reached, true);
+  const page = pageWith(".request");
+  ignoreClicksOn(".request", page);
+  assert.equal(click(page, 0), true);
 });
 
-test("the click that follows one on a dialog does not count for the card", () => {
-  const guard = createDialogPressGuard();
-  assert.equal(guard.blocks(1_000), false);
-  guard.press({ dialogOpen: true, onCard: false, at: 1_000 });
-  assert.equal(guard.blocks(1_200), true);
-  assert.equal(guard.blocks(1_000 + CLICK_GUARD_MS), false);
+test("a press on the card right after one on what covered it does not count", () => {
+  const guard = createCoveredPressGuard();
+  guard.press({ overCard: true, onCard: false, at: 1_000 });
+  guard.press({ overCard: true, onCard: true, at: 1_900 });
+  // Judged when pressed: holding the button does not let it through.
+  assert.equal(guard.blocked(), true);
+  guard.press({ overCard: true, onCard: true, at: 1_000 + CLICK_GUARD_MS });
+  assert.equal(guard.blocked(), false);
 });
 
-test("presses without a dialog, or on the card itself, do not hold the card", () => {
-  const guard = createDialogPressGuard();
-  guard.press({ dialogOpen: false, onCard: false, at: 1_000 });
-  guard.press({ dialogOpen: true, onCard: true, at: 1_000 });
-  assert.equal(guard.blocks(1_100), false);
+test("a press elsewhere, or an earlier one on the card, does not hold the card", () => {
+  const guard = createCoveredPressGuard();
+  assert.equal(guard.blocked(), false);
+  guard.press({ overCard: false, onCard: false, at: 1_000 });
+  guard.press({ overCard: true, onCard: true, at: 1_100 });
+  assert.equal(guard.blocked(), false);
+  guard.press({ overCard: true, onCard: true, at: 1_200 });
+  assert.equal(guard.blocked(), false);
 });

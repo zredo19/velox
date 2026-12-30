@@ -142,6 +142,7 @@ export function AgentInstallCards({ jobs, onOpenAgent, onCheckAgain }: AgentInst
     <div
       // Left of a docked right panel: over the browser page, a card would hide it.
       style={{ right: "calc(var(--velox-right-dock, 0px) + 1.25rem)" }}
+      data-corner-notice
       className="fixed bottom-5 z-[var(--velox-z-toast)] w-[340px] max-w-[calc(100vw-2.5rem)] space-y-2"
     >
       {jobs.map((job) => (

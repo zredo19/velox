@@ -176,6 +176,7 @@ export const SpawnInbox = memo(function SpawnInbox({
   return (
     <div
       aria-live="polite"
+      data-corner-notice
       className="fixed bottom-4 z-[var(--velox-z-toast)] flex flex-col gap-2.5 w-[392px] max-w-[calc(100vw-2rem)] pointer-events-none"
       style={{
         // == Lane T == stay left of a docked right panel (changes) and of the task inbox.
