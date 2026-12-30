@@ -48,7 +48,7 @@ export function createCardPressGuard() {
     },
     press({ overCard, onCard, at }: { overCard: boolean; onCard: boolean; at: number }): void {
       if (onCard) blocked = at - heldAt < CLICK_GUARD_MS;
-      else if (overCard) heldAt = at;
+      else if (overCard) heldAt = Math.max(heldAt, at);
     },
     blocked: (): boolean => blocked,
   };

@@ -62,6 +62,14 @@ test("buttons that have just appeared wait for a new press", () => {
   assert.equal(guard.blocked(), false);
 });
 
+test("a press handled late does not shorten the wait", () => {
+  const guard = createCardPressGuard();
+  guard.hold(5_000);
+  guard.press({ overCard: true, onCard: false, at: 4_000 });
+  guard.press({ overCard: true, onCard: true, at: 5_050 });
+  assert.equal(guard.blocked(), true);
+});
+
 test("a press elsewhere, or an earlier one on the card, does not hold the card", () => {
   const guard = createCardPressGuard();
   assert.equal(guard.blocked(), false);
