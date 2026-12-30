@@ -658,6 +658,18 @@ export const TitleBar = memo(function TitleBar({
                   <span className="velox-kbd shrink-0">Ctrl+Shift+F</span>
                 </button>
 
+                {team?.enabled && !showTeam && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runMoreAction(() => setTeamPopoverOpen(true))}
+                    className="w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
+                    <span className="flex-1 truncate">{t("titlebar.team.tooltip")}</span>
+                  </button>
+                )}
+
                 {onOpenUsage && (
                   <button
                     type="button"

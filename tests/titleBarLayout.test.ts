@@ -26,6 +26,11 @@ describe("agents in use", () => {
     }
   });
 
+  it("keeps a source the user set up, even at zero", () => {
+    const custom = { ...account("shell", 0), provider: "custom" } as UsageAccount;
+    assert.deepEqual(usageWorthShowing([custom], agentsInUse([session("claude")])), [custom]);
+  });
+
   it("drops the usage of an agent with no sessions only while it is at zero", () => {
     const used = agentsInUse([session("claude")]);
     const shown = usageWorthShowing([account("claude", 0), account("codex", 0), account("agy", 6)], used);
@@ -48,5 +53,7 @@ describe("title bar layout", () => {
 
   it("shows the team only when someone is online or something waits for an answer", () => {
     assert.match(titleBar, /onlinePeers > 0 \|\| pendingIncomingCount > 0/);
+    const menu = titleBar.slice(titleBar.indexOf('role="menu"'));
+    assert.match(menu, /team\?\.enabled && !showTeam[\s\S]*setTeamPopoverOpen\(true\)/, "the task list stays in the More menu");
   });
 });

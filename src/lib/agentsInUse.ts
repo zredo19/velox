@@ -17,13 +17,15 @@ export function isAgentInUse(kind: string, used: readonly AgentKind[]): boolean 
   return used.length === 0 || (used as readonly string[]).includes(kind);
 }
 
-/** An agent nobody opens here and that has spent nothing takes no room in the title bar. */
+/** An agent nobody opens here and that has spent nothing takes no room in the title bar. A source
+ *  the user set up always shows. */
 export function usageWorthShowing(
   accounts: UsageAccount[],
   used: readonly AgentKind[],
 ): UsageAccount[] {
   return accounts.filter(
     (account) =>
+      account.provider === "custom" ||
       isAgentInUse(account.icon, used) || account.windows.some((win) => win.usedPercent > 0),
   );
 }
