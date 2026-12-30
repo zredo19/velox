@@ -323,6 +323,7 @@ export const TitleBar = memo(function TitleBar({
         {!sidebarOpen && (
           <button
             type="button"
+            data-tour="new-session-titlebar"
             onClick={onOpenLauncher}
             title={t("titlebar.new.tooltip")}
             aria-label={t("titlebar.new.aria")}
@@ -335,6 +336,7 @@ export const TitleBar = memo(function TitleBar({
 
         <button
           type="button"
+          data-tour="command-palette"
           onClick={onOpenPalette}
           title={t("titlebar.palette.tooltip")}
           aria-label={t("titlebar.palette.aria")}
@@ -515,6 +517,7 @@ export const TitleBar = memo(function TitleBar({
           {/* Always-visible Light / Dark mode toggle (restored top-bar quick switch) */}
           <button
             type="button"
+            data-tour="themes"
             onClick={onToggleColorMode}
             title={
               colorMode === "dark" ? t("titlebar.toLight.tooltip") : t("titlebar.toDark.tooltip")

@@ -52,6 +52,7 @@ import { Coffee } from "lucide-react"; // == Lane S ==
 import { setKeepAwake } from "../lib/keepAwake"; // == Lane S ==
 // == Lane V2 ==
 import { openOnboarding } from "../lib/onboardingState";
+import { openTour } from "../lib/tourState";
 import {
   FIND_IN_TERMINAL_SHORTCUT,
   TOGGLE_BROWSER_SHORTCUT,
@@ -532,6 +533,15 @@ export function CommandPalette({
         keywords: "onboarding welcome guide start tour setup bienvenida guia inicio primer arranque",
         icon: <Sparkles className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
         run: openOnboarding,
+      },
+      {
+        id: "action:tour",
+        section: "preferences",
+        label: t("palette.action.tour"),
+        subtitle: t("palette.action.tour.sub"),
+        keywords: "tour tutorial walkthrough tips guide guia rapida recorrido",
+        icon: <Sparkles className="w-4 h-4 text-[var(--velox-accent-soft)]" />,
+        run: openTour,
       },
       {
         id: "action:themes",
