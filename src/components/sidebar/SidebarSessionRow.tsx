@@ -22,6 +22,7 @@ import {
 import { WorktreeBranchChip } from "../changes/WorktreeBranchChip";
 // == Lane T ==
 import { OverflowMark, ProfileMark } from "./RowMarks";
+import { iconMotionRefs } from "./iconMotion";
 import { KeepAwakeButton, KeepAwakeIndicator } from "./KeepAwakeButton"; // == Lane S ==
 
 const WORKING_ACCENT: Record<AgentKind, string> = {
@@ -271,13 +272,13 @@ export const SessionRow = memo(function SessionRow({
       >
         {isWorking && (
           <span aria-hidden="true" className="velox-comet">
-            <span data-anim="orbit" className="velox-comet-head" />
+            <span ref={iconMotionRefs.orbit} className="velox-comet-head" />
           </span>
         )}
         <span
           // Remounted on every state change, which also drops stale inline animation styles.
           key={displayState}
-          data-anim={animation}
+          ref={animation ? iconMotionRefs[animation] : undefined}
           className={`flex w-[17px] h-[17px] items-center justify-center ${
             animation ? "velox-anim-layer" : ""
           }`}

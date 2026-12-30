@@ -21,6 +21,8 @@ let notice: UpdateNotice | null = null;
 let canInstall: boolean | null = null;
 /** A release announced during a download. The backend announces each one once, so it is kept. */
 let announcedMeanwhile: string | null = null;
+/** The version whose corner card was closed: its next steps show in the title bar instead. */
+let closedVersion: string | null = null;
 let restartHandler: () => void = () => void restartForUpdate();
 const listeners = new Set<() => void>();
 
@@ -37,6 +39,20 @@ function subscribe(listener: () => void): () => void {
 
 export function useUpdateNotice(): UpdateNotice | null {
   return useSyncExternalStore(subscribe, () => notice);
+}
+
+/** Closing the card holds for that version: a newer one opens it again. */
+export function isUpdateCardOpen(): boolean {
+  return notice !== null && notice.version !== closedVersion;
+}
+
+export function useUpdateCardOpen(): boolean {
+  return useSyncExternalStore(subscribe, isUpdateCardOpen);
+}
+
+export function closeUpdateCard(): void {
+  closedVersion = notice?.version ?? null;
+  for (const listener of [...listeners]) listener();
 }
 
 /** Calls `onDownloaded` when a download that was on screen ends, not for one found already done. */

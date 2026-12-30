@@ -38,7 +38,7 @@ import {
   TeamSidebarSection,
   type SelectedRemoteTarget,
 } from "./team/TeamSidebarSection";
-import { useIconAnimation } from "./sidebar/useIconAnimation";
+import { iconMotionRefs } from "./sidebar/iconMotion";
 import { useSelectionPill } from "./sidebar/useSelectionPill";
 import { SessionRow } from "./sidebar/SidebarSessionRow";
 // == Lane T ==
@@ -221,23 +221,6 @@ export const Sidebar = memo(function Sidebar({
       pendingSleepSelectRef.current = undefined;
     }
   }, []);
-
-  const workingSignature = useMemo(() => {
-    const workingIds: string[] = [];
-    for (const s of sessions) {
-      if (s.status !== "sleeping" && s.status !== "exited" && activity[s.id] === "working") {
-        workingIds.push(`${s.id}:${s.activeAgent ?? s.agentKind}`);
-      }
-    }
-    if (workingIds.length === 0) return "";
-    const collapsedKey = Object.keys(collapsedWorkspaces)
-      .filter((k) => collapsedWorkspaces[k])
-      .sort()
-      .join(",");
-    return `${workingIds.join("|")}#${collapsedKey}#${filterQuery.trim().toLowerCase()}`;
-  }, [sessions, activity, collapsedWorkspaces, filterQuery]);
-  const anyWorking = workingSignature.length > 0;
-  useIconAnimation(asideRef, anyWorking, workingSignature);
 
   const hasWorkspaces = workspaces.length > 0;
   const trimmedFilter = filterQuery.trim().toLowerCase();
@@ -1105,7 +1088,7 @@ export const Sidebar = memo(function Sidebar({
                           {hasWorkingChild && (
                             <span
                               title={t("session.state.working")}
-                              data-anim="dot"
+                              ref={iconMotionRefs.dot}
                               className="velox-anim-layer w-1.5 h-1.5 rounded-full bg-[var(--velox-accent)]"
                             />
                           )}

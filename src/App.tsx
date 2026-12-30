@@ -56,8 +56,16 @@ import {
 import { useT } from "./i18n";
 import { getErrorMessage } from "./lib/errors";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
-import { onRestartRequested, onUpdateDownloaded, startUpdateNotices } from "./lib/updateNotice";
+import {
+  isUpdateCardOpen,
+  onRestartRequested,
+  onUpdateDownloaded,
+  startUpdateNotices,
+} from "./lib/updateNotice";
 import { restartForUpdate } from "./lib/updater";
+import { UpdateNoticeCard } from "./components/UpdateNoticeCard";
+import { ignoreClicksOn } from "./lib/clickGuard";
+import { useAgentInstall } from "./lib/useAgentInstall";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
@@ -663,6 +671,8 @@ export function App() {
       void restartForUpdate();
       return;
     }
+    // The toast can open over the button just pressed: a double click is not the second yes.
+    ignoreClicksOn(".velox-toast");
     showToast(t("app.toast.restartWhileWorking", { count }), 12_000, {
       label: t("app.toast.restartAnyway"),
       run: () => void restartForUpdate(),
@@ -671,14 +681,36 @@ export function App() {
 
   useEffect(() => onRestartRequested(handleRestartForUpdate), [handleRestartForUpdate]);
 
+  // Requests that wait for an answer and installs go first in the corner of the update card.
+  const { jobs: installJobs } = useAgentInstall();
+  const cornerTaken =
+    pendingIncoming.length > 0 || pendingSpawnRequests.length > 0 || installJobs.length > 0;
+  // The card waits a little before coming back: a double click that answers the last request must
+  // not land on its restart button.
+  const [cornerSettling, setCornerSettling] = useState(false);
+  useEffect(() => {
+    if (cornerTaken) {
+      setCornerSettling(true);
+      return;
+    }
+    const id = window.setTimeout(() => setCornerSettling(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [cornerTaken]);
+  const cornerBusy = cornerTaken || cornerSettling;
+  const cornerBusyRef = useRef(cornerBusy);
+  cornerBusyRef.current = cornerBusy;
+
   useEffect(
     () =>
-      onUpdateDownloaded((version) =>
+      onUpdateDownloaded((version) => {
+        // The card already says it, unless a dialog covers it.
+        const covered = document.querySelector('[aria-modal="true"]') !== null;
+        if (isUpdateCardOpen() && !cornerBusyRef.current && !covered) return;
         showToast(t("app.toast.updateReady", { version }), 60_000, {
           label: t("updater.action.restart"),
           run: handleRestartForUpdate,
-        }),
-      ),
+        });
+      }),
     [handleRestartForUpdate, showToast, t],
   );
 
@@ -1406,6 +1438,7 @@ export function App() {
         usageSnapshot={usageSnapshot}
         usedAgents={usedAgents}
         onOpenUsage={handleOpenUsage}
+        updateCornerBusy={cornerBusy}
         onRestartForUpdate={handleRestartForUpdate}
       />
 
@@ -1815,6 +1848,8 @@ export function App() {
           <TaskInbox pendingIncoming={pendingIncoming} onRespond={respond} />
         </Suspense>
       )}
+
+      <UpdateNoticeCard cornerBusy={cornerBusy} onRestart={handleRestartForUpdate} />
 
       <DailyStatsHost />
       {/* == Lane V2 == */}

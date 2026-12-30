@@ -283,12 +283,21 @@ describe("TitleBar top-level light/dark toggle & motion hygiene", () => {
 
 describe("Sidebar redesign & 144fps icon animation invariants", () => {
   it("plays working sidebar icons on the compositor and steps them at 12 fps when unfocused", () => {
-    const src = readFileSync(new URL("../src/components/sidebar/useIconAnimation.ts", import.meta.url), "utf8");
+    const src = readFileSync(new URL("../src/components/sidebar/iconMotion.ts", import.meta.url), "utf8");
     assert.match(src, /el\.animate\(/, "Web Animations keep running while the main thread is busy");
     assert.doesNotMatch(src, /requestAnimationFrame/, "no per-frame work on the main thread");
     assert.match(src, /SLOW_FRAME_MS\s*=\s*1000\s*\/\s*12/, "unfocused window should still drop to 12fps");
     const animated = [...src.matchAll(/^\s*(?:\{ )?(width|height|top|left|inset|filter|boxShadow):/gm)];
     assert.equal(animated.length, 0, "only transform and opacity are animated");
+  });
+
+  it("ties each icon animation to its element, so a row drawn again never stays still", () => {
+    const motion = readFileSync(new URL("../src/components/sidebar/iconMotion.ts", import.meta.url), "utf8");
+    const row = readFileSync(new URL("../src/components/sidebar/SidebarSessionRow.tsx", import.meta.url), "utf8");
+    assert.match(motion, /return \(\) => stop\(animation\)/, "the ref cleans up its own animation");
+    assert.match(row, /ref=\{iconMotionRefs\.orbit\}/, "the comet animates itself");
+    assert.match(row, /ref=\{animation \? iconMotionRefs\[animation\] : undefined\}/, "the mark animates itself");
+    assert.doesNotMatch(motion, /querySelector/, "nothing looks for icons that may be replaced later");
   });
 
   it("shows each awake session's RAM on the row itself, not only in the tooltip", () => {

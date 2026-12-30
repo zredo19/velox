@@ -80,6 +80,8 @@ export interface TitleBarProps {
   /** Agents that have a session; the usage of the others is left out while it is at zero. */
   usedAgents: readonly AgentKind[];
   onOpenUsage?: () => void;
+  /** Another notice has the corner of the update card, so the update shows here. */
+  updateCornerBusy: boolean;
   onRestartForUpdate: () => void;
 }
 
@@ -145,6 +147,7 @@ export const TitleBar = memo(function TitleBar({
   usageSnapshot = null,
   usedAgents,
   onOpenUsage,
+  updateCornerBusy,
   onRestartForUpdate,
 }: TitleBarProps) {
   const t = useT();
@@ -367,7 +370,7 @@ export const TitleBar = memo(function TitleBar({
 
       {/* Right essential pills, Ronda 3 slots, overflow menu & native Windows controls */}
       <div data-tauri-drag-region className="flex items-center h-full min-w-0">
-        <UpdateButton onRestart={onRestartForUpdate} />
+        <UpdateButton cornerBusy={updateCornerBusy} onRestart={onRestartForUpdate} />
 
         {/* Short of room, the first controls are clipped: never the window's own buttons. */}
         <div

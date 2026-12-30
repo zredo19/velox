@@ -1,17 +1,27 @@
 import { memo } from "react";
 import { Download, RotateCcw } from "lucide-react";
 import { useT } from "../i18n";
-import { installUpdate, useUpdateNotice } from "../lib/updateNotice";
+import { installUpdate, useUpdateCardOpen, useUpdateNotice } from "../lib/updateNotice";
 import { computeProgressPercent } from "../lib/updaterModel";
 
 const PILL =
   "velox-primary-pill h-8 pl-2.5 pr-3.5 mr-1.5 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-sm)] font-semibold active:scale-[0.97] cursor-pointer shrink-0";
 
-/** Update → download bar → restart, in one place of the title bar. Absent while Velox is current. */
-export const UpdateButton = memo(function UpdateButton({ onRestart }: { onRestart: () => void }) {
+/**
+ * Update → download bar → restart, in one place of the title bar. Absent while Velox is current and
+ * while the corner card (`UpdateNoticeCard`) shows the same.
+ */
+export const UpdateButton = memo(function UpdateButton({
+  cornerBusy,
+  onRestart,
+}: {
+  cornerBusy: boolean;
+  onRestart: () => void;
+}) {
   const t = useT();
   const notice = useUpdateNotice();
-  if (!notice) return null;
+  const cardOpen = useUpdateCardOpen();
+  if (!notice || (cardOpen && !cornerBusy)) return null;
   const { version } = notice;
 
   if (notice.kind === "downloading") {
