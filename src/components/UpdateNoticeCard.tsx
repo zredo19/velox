@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Download, RotateCcw, X } from "lucide-react";
 import { useT } from "../i18n";
-import { createCoveredPressGuard, ignoreClicksOn } from "../lib/clickGuard";
+import { createCardPressGuard, ignoreClicksOn } from "../lib/clickGuard";
 import {
   closeUpdateCard,
   installUpdate,
@@ -33,7 +33,7 @@ export function UpdateNoticeCard({
 function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => void }) {
   const t = useT();
   const cardRef = useRef<HTMLElement>(null);
-  const [presses] = useState(createCoveredPressGuard);
+  const [presses] = useState(createCardPressGuard);
 
   useLayoutEffect(() => {
     const card = cardRef.current;
@@ -54,6 +54,10 @@ function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => vo
       ignoreClicksOn("[data-corner-notice]");
     };
   }, [presses]);
+
+  // Restart can show up where Update was, or the whole card under a click already on its way.
+  const canRestart = notice.kind === "ready" || (notice.kind === "available" && !!notice.staged);
+  useLayoutEffect(() => presses.hold(performance.now()), [presses, canRestart]);
 
   const { version } = notice;
   const percent =
@@ -82,7 +86,7 @@ function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => vo
     <section
       ref={cardRef}
       onClickCapture={(event) => {
-        // A double click that closes what covered the card must not restart Velox.
+        // A click that was not meant for the card must not restart Velox.
         if (event.detail > 0 && presses.blocked()) event.stopPropagation();
       }}
       aria-label={t("updater.title")}
