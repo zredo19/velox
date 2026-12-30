@@ -45,7 +45,7 @@ Velox Online usa P2P nativo cifrado de extremo a extremo (**QUIC + TLS 1.3** con
     - Si la sesión compartida destino está dormida, Velox la despierta automáticamente antes de entregar la tarea.
   - **Límites estrictos:** solo aplica a sesiones que el dueño compartió con el botón de transmisión (lo no compartido sigue invisible e inaccesible). La identidad del compañero se verifica criptográficamente por su `EndpointId` (clave pública Ed25519 TLS 1.3), por lo que es imposible suplantar a otro compañero. Apagar el interruptor en **cualquiera** de los dos lados corta el acceso al instante (también en el backend), y borrar un compañero revoca su conexión QUIC inmediatamente.
 - **Mensajería directa entre sesiones del mismo PC (`velox list` / `velox msg` / `velox read`):**
-  Velox inyecta `velox` en el `PATH` de cada pestaña y registra el MCP `velox-team` (`session_list`, `session_send`, `team_list`, `team_send_task`, `team_task_status`, `team_read_session`) al arrancar. Los agentes locales pueden hablarse directo sin aprobación manual, despertando sesiones dormidas si hace falta.
+  Velox inyecta `velox` en el `PATH` de cada pestaña y registra el MCP `velox-team` (`session_list`, `session_send`, `session_graph`, `session_set_leader`, `session_spawn`, `session_spawn_result`, `session_sleep`, `session_remove`, `session_relay`, `session_progress`, `team_list`, `team_send_task`, `team_task_status`, `team_read_session`) al arrancar. Los agentes locales pueden hablarse directo sin aprobación manual, despertando sesiones dormidas si hace falta.
 
 ## Si algo no conecta
 
