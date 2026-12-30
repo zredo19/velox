@@ -1,12 +1,14 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { Download, RotateCcw, X } from "lucide-react";
 import { useT } from "../i18n";
+import { createDialogPressGuard, ignoreClicksIn } from "../lib/clickGuard";
 import {
   closeUpdateCard,
   installUpdate,
   useUpdateCardOpen,
   useUpdateNotice,
 } from "../lib/updateNotice";
-import { computeProgressPercent } from "../lib/updaterModel";
+import { computeProgressPercent, type UpdateNotice } from "../lib/updaterModel";
 
 const ACTION =
   "velox-primary-pill h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-sm)] font-semibold active:scale-[0.97] cursor-pointer";
@@ -22,10 +24,34 @@ export function UpdateNoticeCard({
   cornerBusy: boolean;
   onRestart: () => void;
 }) {
-  const t = useT();
   const notice = useUpdateNotice();
   const open = useUpdateCardOpen();
   if (!notice || !open || cornerBusy) return null;
+  return <Card notice={notice} onRestart={onRestart} />;
+}
+
+function Card({ notice, onRestart }: { notice: UpdateNotice; onRestart: () => void }) {
+  const t = useT();
+  const cardRef = useRef<HTMLElement>(null);
+  const [dialogPresses] = useState(createDialogPressGuard);
+
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    const onPress = (event: PointerEvent) =>
+      dialogPresses.press({
+        dialogOpen: document.querySelector('[aria-modal="true"]') !== null,
+        onCard: card.contains(event.target as Node),
+        at: performance.now(),
+      });
+    window.addEventListener("pointerdown", onPress, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPress, true);
+      // A request can take this corner at any moment, with its Accept button right here.
+      ignoreClicksIn(card.getBoundingClientRect());
+    };
+  }, [dialogPresses]);
+
   const { version } = notice;
   const percent =
     notice.kind === "downloading" ? computeProgressPercent(notice.downloaded, notice.total) : null;
@@ -51,6 +77,11 @@ export function UpdateNoticeCard({
 
   return (
     <section
+      ref={cardRef}
+      onClickCapture={(event) => {
+        // A double click that closes a dialog must not restart Velox.
+        if (event.detail > 0 && dialogPresses.blocks(performance.now())) event.stopPropagation();
+      }}
       aria-label={t("updater.title")}
       // Left of a docked right panel: the browser page covers any HTML.
       style={{ right: "calc(var(--velox-right-dock, 0px) + 1rem)" }}
