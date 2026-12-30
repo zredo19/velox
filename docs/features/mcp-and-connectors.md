@@ -51,7 +51,7 @@ Runs shared stdio MCP servers once behind an embedded scale-to-zero HTTP gateway
     - `codex` (`~/.codex/config.toml`): `[mcp_servers.<id>] url = ...`
     - `opencode` (`~/.config/opencode/opencode.json` or `.jsonc`): v2 `mcp.servers.<id> = {"type":"remote","url":...,"oauth":false}` or v1 `mcp.<id> = {"type":"remote","url":...,"enabled":true}`
   - Connector detail page has four tabs: Overview, Tools (playground), Logs, and Settings.
-  - Testing runs `tools/list`: with form `fields` it spawns a throwaway in-memory backend; without `fields` it calls the running gateway (330 s timeout).
+  - Testing runs `tools/list`: with form `fields` it spawns a throwaway in-memory backend (timeout `config.timeout_ms + 10_000`: 130 s default, 310 s OAuth); without `fields` it calls the running gateway (330 s timeout).
   - Links (`open_connector_link`) only open `https://` URLs from the catalog via `explorer.exe`.
   - Disabling removes only entries that still match what Velox wrote, deletes the backend if unchanged, and optionally deletes stored secrets.
 - **Code:** `src/components/connectors/ConnectorsHost.tsx`, `src/components/connectors/ConnectorsHub.tsx`, `src/components/connectors/ConnectorDetail.tsx`, `src/components/connectors/attentionStore.ts`, `src/lib/connectors.ts`, `src/lib/connectorsApi.ts`, `src/lib/connectorsTypes.ts`, `src-tauri/src/connectors/catalog.rs`, `src-tauri/src/connectors/catalog.json`, `src-tauri/src/connectors/manager.rs`, `src-tauri/src/connectors/targets.rs`, `src-tauri/src/commands/connectors.rs`.

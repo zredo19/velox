@@ -65,7 +65,7 @@ Visual themes, animated canvas backgrounds, light/dark color mode, decorative fr
 | `update_config` | Persists `VeloxConfig` atomically and live-applies `team` and `mobile` config changes. |
 | `get_telemetry` | Samples RAM for app, sessions, and MCP backends and updates session RAM telemetry. |
 | `telemetry-updated` | Emitted every 6 s when rounded RAM or session counts change. |
-| `mcp-updated` | Emitted on gateway start and every 6 s when MCP status or 10 s countdown bucket changes. |
+| `mcp-updated` | Emitted on gateway start, after MCP/connector mutations, and every 6 s when MCP status or 10 s countdown bucket changes. |
 | `setLocalePreference` | Hook/store helper updating `velox.locale` and re-rendering `useT()` subscribers. |
 | `useT` | React hook returning `t(key, vars)` subscribed to locale changes. |
 | `useLocalePreference` | React hook returning `"auto" \| "en" \| "es"`. |

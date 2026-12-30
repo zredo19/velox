@@ -16,7 +16,7 @@ Tracks per-day agent working time, peak concurrent working agents, unique sessio
     - `flowFocusMs`: time with an active Flow focus timer.
     - `musicMs`: time with Spotify or Flow music playing.
     - `blockedCount`: transitions into `"blocked"` (waiting on user).
-  - Persists to `localStorage` under `velox.dailyStats.v1` (`version: 1`) every `30 s` (`PERSIST_INTERVAL_MS`) and on unload.
+  - Persists to `localStorage` under `velox.dailyStats.v1` (`version: 1`) every `30 s` (`PERSIST_INTERVAL_MS`) and on unload; while open and visible, `DailyStatsModal` refreshes projected live counters every `15 s`.
   - Retention: `30` days (`DAILY_STATS_RETENTION_DAYS`).
   - Crash/sleep recovery: saves an `open` checkpoint (`at`, `workingCount`, `focusActive`, `musicPlaying`) while signals are active and clears it on clean close. Unclosed gaps are capped at `5 min` (`MAX_RECOVERY_GAP_MS`).
   - Bar chart Y-axis uses nice ceiling steps: `10m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h`, `16h`, `24h` (then multiples of `4h`).

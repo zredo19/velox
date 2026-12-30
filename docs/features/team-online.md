@@ -56,6 +56,7 @@ Peer-to-peer session sharing over native `iroh` QUIC (ALPN `velox-team/2`) with 
 | `team-pty-output` | Event: emits `TeamPtyOutputEvent` (live mirror bytes). |
 | `team-pty-resize` | Event: emits `TeamPtyResizeEvent` when a mirrored PTY resizes. |
 | `team-session-gone` | Event: emits `TeamSessionGoneEvent` when a shared session closes/sleeps/unshares. |
+| `team-local-message` | Event: emits `LocalMessageEvent` when a direct local inter-session message is queued, delivered, or fails. |
 | `team_list` | MCP tool: lists online peers and shared sessions. |
 | `team_send_task` | MCP tool: sends a task request to a teammate's shared session or local session. |
 | `team_task_status` | MCP tool: polls a task ticket state by `request_id`. |

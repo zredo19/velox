@@ -24,7 +24,7 @@ Automatic signed updates for installed copies, newer-release notices for source 
     - `frontend`: Node 24, pnpm 11, `pnpm install --frozen-lockfile`, `pnpm build`, `node --test tests/*.test.ts`.
     - `rust`: GNU toolchain (`stable-x86_64-pc-windows-gnu`), `pnpm build`, `cargo +stable-x86_64-pc-windows-gnu test --no-fail-fast` (`CARGO_PROFILE_DEV_DEBUG=0`).
     - `exe`: Builds release `velox.exe` (`--features custom-protocol`) with version derived from latest `v*` git tag via `TAURI_CONFIG`; uploads `velox-exe` artifact for `7 days`.
-  - `.github/workflows/release.yml` (on push to `main` ignoring docs/landing/deploy/mobile-deploy, plus `workflow_dispatch`):
+  - `.github/workflows/release.yml` (on push to `main` ignoring `**.md`, `docs/**`, `landing/**`, `deploy/**`, `.github/workflows/deploy-mobile.yml`, plus `workflow_dispatch`):
     - Guarded to `zredo19/velox` and `refs/heads/main`. Requires `TAURI_SIGNING_PRIVATE_KEY` secret.
     - Sets patch version to `github.run_number` (`<major>.<minor>.<run_number>`) and injects the minisign public key into `src-tauri/tauri.conf.json`.
     - Runs `tauri-apps/tauri-action@v0` (`--bundles nsis`, draft release, `includeUpdaterJson: true`), then promotes draft to `--latest` only after all files upload.
@@ -51,7 +51,7 @@ Automatic signed updates for installed copies, newer-release notices for source 
 
 | Name | Description |
 |---|---|
-| `get_updater_status` | Returns `configured`, `currentVersion`, `endpoint`, `configDir`, and `readyVersion`. |
+| `get_updater_status` | Returns `configured`, `currentVersion`, `endpoint`, `configDir`, `readyVersion`, and `availableVersion`. |
 | `check_for_update` | Checks the configured endpoint; returns `unconfigured`, `upToDate`, or `available`. |
 | `download_update` | Downloads and verifies the newest release into memory, staging it for install on exit. |
 | `restart_for_update` | Marks `RESTART_AFTER_INSTALL` and exits normally so the staged installer runs (or restarts directly if none). |
@@ -59,7 +59,7 @@ Automatic signed updates for installed copies, newer-release notices for source 
 | `open_releases_page` | Opens `https://github.com/zredo19/velox/releases/latest` in the default browser. |
 | `updater-progress` | Emitted during download (`phase`: `"downloading" \| "finished"`, `downloaded`, `total`). |
 | `updater-ready` | Emitted with the staged version string once download and verification complete. |
-| `updater-release` | Emitted with the newer version string on unconfigured non-debug (source) builds. |
+| `updater-release` | Emitted with the newer version string whenever a newer release is found on any build where the updater is configured or non-debug (`is_updater_configured` or `!cfg!(debug_assertions)`). |
 
 ## Limits and gotchas
 - `src-tauri/tauri.conf.json` intentionally ships with `"pubkey": ""`; only `.github/workflows/release.yml` injects the real minisign public key, so local/source builds never auto-replace themselves.

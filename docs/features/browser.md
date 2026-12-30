@@ -13,7 +13,7 @@ Displays an isolated in-app web page beside the active session terminal so the u
   - Allowed URLs: `http` and `https` only, without embedded username/password, max length `8192` bytes in Rust (`MAX_TYPED_URL` `2048` in frontend). Reserved hosts `tauri.localhost`, `ipc.localhost`, and `asset.localhost` are refused. Bare ports (e.g. `5173`) normalize to `http://localhost:5173`.
   - When no page is open, the start screen reads the last `256 KiB` (`SCROLLBACK_TAIL_BYTES`) of the session scrollback, strips ANSI escapes, ignores `/mcp` and `/sse` endpoints, and offers the last detected localhost URL as a one-click button.
   - Because the native WebView2 window draws above HTML, `useNativePage` measures the host div in physical pixels (rounding edges to prevent gaps at 125%/150% DPI), observes `ResizeObserver` and `MutationObserver` (throttled by `OVERLAY_CHECK_MS` `50` ms), and hides the native window when covered by any `OVERLAY_SELECTOR` element (with `OVERLAY_MARGIN` `12` px). When hidden (another tab, Changes panel, or minimized window), WebView2 `TrySuspend` freezes the page's scripts and timers.
-  - Pane width persists in `localStorage` key `velox.browser.width` (`DEFAULT_PANE_WIDTH` `560`, `MIN_PANE_WIDTH` `320`, `MIN_TERMINAL_WIDTH` `300`). Sets `--velox-right-dock` CSS variable so floating inboxes and toasts stay clear of the native page.
+  - Pane width persists in `localStorage` key `velox.browser.width` (`DEFAULT_PANE_WIDTH` `560`, `MIN_PANE_WIDTH` `320`, `MIN_TERMINAL_WIDTH` `300`; visually capped by `max-w-[65vw]`). Sets `--velox-right-dock` CSS variable so floating inboxes and toasts stay clear of the native page.
 - **Code:** `src/components/browser/BrowserPane.tsx`, `src/components/browser/useNativePage.ts`, `src/lib/browserApi.ts`, `src/lib/browserLayout.ts`, `src/lib/browserUrl.ts`, `src-tauri/src/browser/mod.rs`, `src-tauri/src/browser/host.rs`, `src-tauri/src/browser/url.rs`, `src-tauri/src/commands/browser.rs`.
 - **Tests:** `tests/browser.test.ts`; unit tests in `src-tauri/src/browser/mod.rs`, `src-tauri/src/browser/host.rs`, `src-tauri/src/browser/url.rs`, `src-tauri/src/browser/live_test.rs` (Windows).
 
@@ -46,7 +46,7 @@ Displays an isolated in-app web page beside the active session terminal so the u
 ## Limits and gotchas
 - Windows only: on non-Windows platforms, `src-tauri/src/browser/host.rs` returns `"The in-app browser is only available on Windows"`.
 - Only one native page webview exists at a time (owned by `browserOwnerId` in `src/App.tsx`); opening it for another session closes the previous one.
-- Opening the Changes panel (`Ctrl+Shift+D`) hides the browser pane (and vice versa).
+- Opening the Changes panel (`Ctrl+Shift+D`) hides the browser pane (keeping `browserOwnerId`). Opening the browser closes Changes and also clears `selectedRemote`, `graphOpen`, and turns off `hudOn`.
 - Outside Tauri (`pnpm dev`), every `browserApi` call is a no-op.
 - Plain `shell` sessions cannot receive picked elements (`browser_send_prompt` refuses them).
 - Isolation invariants (`capabilities/` restricted to `main`, no remote URLs, no `withGlobalTauri`, no `with_ipc_handler`) are enforced by `isolation_tests` in `src-tauri/src/browser/mod.rs`.
