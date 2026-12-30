@@ -22,6 +22,8 @@ export interface UpdaterStatusInfo {
   configDir: string;
   /** Version already downloaded and waiting for Velox to close. */
   readyVersion: string | null;
+  /** Newer version found by the background check. */
+  availableVersion: string | null;
 }
 
 export interface UpdateCheckResponse {
@@ -48,6 +50,19 @@ export type UpdaterUiState =
   | { kind: "downloading"; version: string; downloaded: number; total: number | null }
   | { kind: "ready"; version: string }
   | { kind: "error"; message: string };
+
+/** What the title bar offers. `canInstall` is false in copies built from source. */
+export type UpdateNotice =
+  | {
+      kind: "available";
+      version: string;
+      canInstall: boolean;
+      failed: boolean;
+      /** An older version already downloaded: it can be installed without waiting for this one. */
+      staged: string | null;
+    }
+  | { kind: "downloading"; version: string; downloaded: number; total: number | null }
+  | { kind: "ready"; version: string };
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -117,6 +132,32 @@ export function formatBytes(bytes: number): string {
   if (mb < 1024) return `${mb.toFixed(1)} MB`;
   const gb = mb / 1024;
   return `${gb.toFixed(2)} GB`;
+}
+
+/** A new offer never interrupts a download, nor hides a version that is already downloaded. */
+export function offerUpdate(
+  current: UpdateNotice | null,
+  version: string,
+  canInstall: boolean,
+): UpdateNotice {
+  if (current?.kind === "downloading") return current;
+  if (current?.kind === "ready" && !isNewerVersion(version, current.version)) return current;
+  const staged =
+    current?.kind === "ready"
+      ? current.version
+      : current?.kind === "available"
+        ? current.staged
+        : null;
+  return { kind: "available", version, canInstall, failed: false, staged };
+}
+
+/** The offer again, to retry a failed download. `announced` is a release that came out meanwhile. */
+export function offerAfterFailure(
+  offer: Extract<UpdateNotice, { kind: "available" }>,
+  announced: string | null,
+): UpdateNotice {
+  const version = announced && isNewerVersion(announced, offer.version) ? announced : offer.version;
+  return { ...offer, version, failed: true };
 }
 
 /** Compute clamped download progress percentage (0..100), or null when total size is unknown. */

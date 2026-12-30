@@ -9,11 +9,12 @@ Automatic signed updates for installed copies, newer-release notices for source 
 - **Works like this:**
   - Endpoint defaults to `https://github.com/zredo19/velox/releases/latest/download/latest.json` (`src-tauri/tauri.conf.json`, `plugins.updater.endpoints`).
   - Public key is resolved from `plugins.updater.pubkey` in `tauri.conf.json` or compile-time env `VELOX_UPDATER_PUBKEY`. `has_valid_pubkey` rejects blanks, whitespace, strings `< 32` chars, and placeholders containing `REPLACE`, `YOUR_`, or `TODO`.
-  - When configured (signed release builds), `spawn_auto_update` waits `20 s` after startup, then checks and downloads every `30 min` (`AUTO_CHECK_INTERVAL`). Progress events emit every `64 KiB` (`PROGRESS_EMIT_STEP_BYTES`).
+  - `spawn_release_notice` waits `20 s` after startup, then checks every `30 min` (`AUTO_CHECK_INTERVAL`) and emits `updater-release` once per newer version. It never downloads.
+  - The title bar then shows `UpdateButton`: **Update Velox** starts the download, turns into its progress bar, and ends as **Restart Velox** along with a toast. Restarting while agents are mid-task (at work or waiting for an answer) asks for a second yes, from any restart button. A download that receives nothing for 60 s fails (`DOWNLOAD_STALL_LIMIT`) and is offered again. `src/lib/updateNotice.ts` shares this state with the card in Settings. Progress events emit every `64 KiB` (`PROGRESS_EMIT_STEP_BYTES`).
   - Downloads are staged in memory (`STAGED`) and installed only on app exit (`install_staged_on_exit`) because Windows NSIS installation terminates the running process and all sessions. `restart_for_update` sets `RESTART_AFTER_INSTALL` and calls `app.exit(0)`.
-  - When unconfigured in non-debug builds (source builds), `spawn_release_notice` checks the same cadence and emits `updater-release` once per newer version without downloading anything; `open_releases_page` opens `https://github.com/zredo19/velox/releases/latest`.
+  - Source builds (unconfigured, non-debug) cannot replace themselves: there the button calls `open_releases_page`, which opens `https://github.com/zredo19/velox/releases/latest`.
   - Dev browser mode supports URL mocks: `?updateMock=available|upToDate|error|unconfigured|downloading|ready`.
-- **Code:** `src-tauri/src/commands/updater.rs`, `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json`, `src/lib/updater.ts`, `src/lib/updaterModel.ts`, `src/components/settings/UpdateCard.tsx`, `src/components/settings/AboutSettingsSection.tsx`.
+- **Code:** `src-tauri/src/commands/updater.rs`, `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json`, `src/lib/updater.ts`, `src/lib/updaterModel.ts`, `src/lib/updateNotice.ts`, `src/components/UpdateButton.tsx`, `src/components/settings/UpdateCard.tsx`, `src/components/settings/AboutSettingsSection.tsx`.
 - **Tests:** `tests/updater.test.ts`, Rust unit tests in `src-tauri/src/commands/updater.rs`.
 
 ### CI and release workflows

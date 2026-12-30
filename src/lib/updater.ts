@@ -46,6 +46,7 @@ export async function getUpdaterStatus(): Promise<UpdaterStatusInfo> {
     endpoint: DEFAULT_ENDPOINT,
     configDir: "C:\\Users\\dev\\AppData\\Roaming\\velox",
     readyVersion: mock === "ready" ? "0.2.0" : null,
+    availableVersion: mock === "available" || mock === "downloading" ? "0.2.0" : null,
   };
 }
 
@@ -98,7 +99,7 @@ export function onUpdateReady(onReady: (version: string) => void): () => void {
   };
 }
 
-/** Calls `onRelease` when a copy built from source is older than the newest published release. */
+/** Calls `onRelease` when the background check finds a newer published release. */
 export function onReleaseAvailable(onRelease: (version: string) => void): () => void {
   if (!isTauriRuntime()) return () => {};
   const unlisten = listen<string>(EVT_UPDATER_RELEASE, (event) => onRelease(event.payload));
@@ -128,7 +129,7 @@ export async function downloadUpdate(
 
   // Dev browser simulation: smooth progress across 18.4 MB.
   const totalBytes = Math.round(18.4 * 1024 * 1024);
-  const steps = 8;
+  const steps = 20;
   for (let i = 1; i <= steps; i++) {
     await new Promise((r) => setTimeout(r, 120));
     onProgress({

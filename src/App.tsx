@@ -56,12 +56,8 @@ import {
 import { useT } from "./i18n";
 import { getErrorMessage } from "./lib/errors";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
-import {
-  onReleaseAvailable,
-  onUpdateReady,
-  openReleasesPage,
-  restartForUpdate,
-} from "./lib/updater";
+import { onRestartRequested, onUpdateDownloaded, startUpdateNotices } from "./lib/updateNotice";
+import { restartForUpdate } from "./lib/updater";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
@@ -319,27 +315,7 @@ export function App() {
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
-  useEffect(
-    () =>
-      onUpdateReady((version) =>
-        showToast(t("app.toast.updateReady", { version }), 60_000, {
-          label: t("updater.action.restart"),
-          run: () => void restartForUpdate(),
-        }),
-      ),
-    [showToast, t],
-  );
-
-  useEffect(
-    () =>
-      onReleaseAvailable((version) =>
-        showToast(t("app.toast.releaseAvailable", { version }), 60_000, {
-          label: t("updater.action.install"),
-          run: () => void openReleasesPage(),
-        }),
-      ),
-    [showToast, t],
-  );
+  useEffect(() => startUpdateNotices(), []);
 
   const activityRef = useRef<Record<string, AgentActivity | null>>({});
   const sessionsLatestRef = useRef(sessions);
@@ -676,6 +652,35 @@ export function App() {
     }
     return { blockedCount: blocked, workingCount: working, completedCount: completed };
   }, [sessions, activity, completedSessions]);
+
+  // Restarting stops every agent: with some mid-task (at work or waiting for an answer), it takes
+  // a second yes.
+  const busyCountRef = useRef(0);
+  busyCountRef.current = workingCount + blockedCount;
+  const handleRestartForUpdate = useCallback(() => {
+    const count = busyCountRef.current;
+    if (count === 0) {
+      void restartForUpdate();
+      return;
+    }
+    showToast(t("app.toast.restartWhileWorking", { count }), 12_000, {
+      label: t("app.toast.restartAnyway"),
+      run: () => void restartForUpdate(),
+    });
+  }, [showToast, t]);
+
+  useEffect(() => onRestartRequested(handleRestartForUpdate), [handleRestartForUpdate]);
+
+  useEffect(
+    () =>
+      onUpdateDownloaded((version) =>
+        showToast(t("app.toast.updateReady", { version }), 60_000, {
+          label: t("updater.action.restart"),
+          run: handleRestartForUpdate,
+        }),
+      ),
+    [handleRestartForUpdate, showToast, t],
+  );
 
   // One shared canvas, only while an awake local terminal is on screen.
   const showBackground =
@@ -1401,6 +1406,7 @@ export function App() {
         usageSnapshot={usageSnapshot}
         usedAgents={usedAgents}
         onOpenUsage={handleOpenUsage}
+        onRestartForUpdate={handleRestartForUpdate}
       />
 
       {bannerError && (

@@ -13,15 +13,13 @@ import { getErrorMessage } from "../../lib/errors";
 import {
   checkForUpdate,
   computeProgressPercent,
-  downloadUpdate,
   formatBytes,
   getActiveUpdateMockMode,
   getUpdaterStatus,
-  onUpdateReady,
-  restartForUpdate,
   summarizeReleaseNotes,
   type UpdaterUiState,
 } from "../../lib/updater";
+import { announceUpdate, installUpdate, requestRestart, useUpdateNotice } from "../../lib/updateNotice";
 import { Badge } from "../ui";
 import { SettingRow } from "./SettingRow";
 
@@ -50,8 +48,24 @@ export function UpdateCard({
 }: UpdateCardProps) {
   const t = useT();
   const [currentVersion, setCurrentVersion] = useState<string>("0.1.0");
-  const [state, setState] = useState<UpdaterUiState>({ kind: "idle" });
+  const [local, setLocal] = useState<UpdaterUiState>({ kind: "idle" });
   const mountedRef = useRef(true);
+  // The title bar may be downloading it, or know of a version nobody asked for here yet.
+  const notice = useUpdateNotice();
+  // An offer replaces an older answer of this card, except the one that says why it failed.
+  const showsOffer =
+    notice?.kind === "available" &&
+    notice.canInstall &&
+    local.kind !== "checking" &&
+    local.kind !== "unconfigured" &&
+    !(local.kind === "available" && local.version === notice.version) &&
+    !(local.kind === "error" && notice.failed);
+  const state: UpdaterUiState =
+    notice?.kind === "downloading" || notice?.kind === "ready"
+      ? notice
+      : notice && showsOffer
+        ? { kind: "available", version: notice.version, date: null, body: null }
+        : local;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -68,13 +82,13 @@ export function UpdateCard({
 
         const mock = getActiveUpdateMockMode();
         if (!info.configured || mock === "unconfigured") {
-          setState({ kind: "unconfigured" });
+          setLocal({ kind: "unconfigured" });
           return;
         }
         if (info.readyVersion) {
-          setState({ kind: "ready", version: info.readyVersion });
+          setLocal({ kind: "ready", version: info.readyVersion });
         } else if (mock === "available") {
-          setState({
+          setLocal({
             kind: "available",
             version: "0.2.0",
             date: "2026-12-13",
@@ -85,14 +99,14 @@ export function UpdateCard({
             ].join("\n"),
           });
         } else if (mock === "upToDate") {
-          setState({ kind: "upToDate", checkedAt: new Date().toISOString() });
+          setLocal({ kind: "upToDate", checkedAt: new Date().toISOString() });
         } else if (mock === "error") {
-          setState({
+          setLocal({
             kind: "error",
             message: "Could not reach github.com (simulated network timeout)",
           });
         } else if (mock === "downloading") {
-          setState({
+          setLocal({
             kind: "downloading",
             version: "0.2.0",
             downloaded: Math.round(7.8 * 1024 * 1024),
@@ -109,11 +123,8 @@ export function UpdateCard({
     };
   }, [onConfigDirResolved, onVersionResolved]);
 
-  // The background download can finish while this card is open.
-  useEffect(() => onUpdateReady((version) => setState({ kind: "ready", version })), []);
-
   const handleCheck = useCallback(async () => {
-    setState({ kind: "checking" });
+    setLocal({ kind: "checking" });
     try {
       const res = await checkForUpdate();
       if (!mountedRef.current) return;
@@ -122,20 +133,21 @@ export function UpdateCard({
         onVersionResolved?.(res.currentVersion);
       }
       if (res.status === "unconfigured") {
-        setState({ kind: "unconfigured" });
+        setLocal({ kind: "unconfigured" });
       } else if (res.status === "available" && res.version) {
-        setState({
+        announceUpdate(res.version);
+        setLocal({
           kind: "available",
           version: res.version,
           date: res.date,
           body: res.body,
         });
       } else {
-        setState({ kind: "upToDate", checkedAt: new Date().toISOString() });
+        setLocal({ kind: "upToDate", checkedAt: new Date().toISOString() });
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setState({
+      setLocal({
         kind: "error",
         message: getErrorMessage(err, t("updater.err.generic")),
       });
@@ -144,28 +156,18 @@ export function UpdateCard({
 
   const handleDownload = useCallback(
     async (version: string) => {
-      setState({ kind: "downloading", version, downloaded: 0, total: null });
+      announceUpdate(version);
       try {
-        const res = await downloadUpdate((ev) => {
-          if (!mountedRef.current) return;
-          if (ev.phase === "downloading") {
-            setState({
-              kind: "downloading",
-              version,
-              downloaded: ev.downloaded,
-              total: ev.total,
-            });
-          }
-        });
+        const outcome = await installUpdate();
         if (!mountedRef.current) return;
-        if (res.ready) {
-          setState({ kind: "ready", version: res.version });
-        } else {
-          setState({ kind: "upToDate", checkedAt: new Date().toISOString() });
-        }
+        setLocal(
+          outcome === "current"
+            ? { kind: "upToDate", checkedAt: new Date().toISOString() }
+            : { kind: "idle" },
+        );
       } catch (err) {
         if (!mountedRef.current) return;
-        setState({
+        setLocal({
           kind: "error",
           message: getErrorMessage(err, t("updater.err.download")),
         });
@@ -260,7 +262,7 @@ export function UpdateCard({
     ) : state.kind === "downloading" ? null : state.kind === "ready" ? (
       <button
         type="button"
-        onClick={() => void restartForUpdate()}
+        onClick={requestRestart}
         className="h-8 px-3 rounded-[var(--velox-radius-md)] bg-[var(--velox-accent)] hover:opacity-90 text-[length:var(--velox-text-xs)] font-medium text-white inline-flex items-center gap-1.5 transition-opacity duration-[var(--velox-dur-fast)] cursor-pointer"
       >
         <RotateCcw className="w-3.5 h-3.5" />
