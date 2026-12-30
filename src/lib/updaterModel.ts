@@ -58,7 +58,7 @@ export type UpdateNotice =
       version: string;
       canInstall: boolean;
       failed: boolean;
-      /** An older version already downloaded: it still installs if this one cannot be fetched. */
+      /** An older version already downloaded: it can be installed without waiting for this one. */
       staged: string | null;
     }
   | { kind: "downloading"; version: string; downloaded: number; total: number | null }
@@ -151,15 +151,11 @@ export function offerUpdate(
   return { kind: "available", version, canInstall, failed: false, staged };
 }
 
-/**
- * What to show after a failed download: the version that was already downloaded, if any, or the
- * offer again. `announced` is a release that came out meanwhile.
- */
+/** The offer again, to retry a failed download. `announced` is a release that came out meanwhile. */
 export function offerAfterFailure(
   offer: Extract<UpdateNotice, { kind: "available" }>,
   announced: string | null,
 ): UpdateNotice {
-  if (offer.staged) return { kind: "ready", version: offer.staged };
   const version = announced && isNewerVersion(announced, offer.version) ? announced : offer.version;
   return { ...offer, version, failed: true };
 }

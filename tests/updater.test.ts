@@ -107,13 +107,15 @@ test("offerUpdate shows a new version without touching a download or an older of
   });
 });
 
-test("offerAfterFailure goes back to what can still be installed, or offers the newest again", () => {
+test("offerAfterFailure offers the newest again and keeps what is already downloaded", () => {
   const offer = { kind: "available", version: "0.4.2", canInstall: true, failed: false, staged: null } as const;
   assert.deepEqual(offerAfterFailure(offer, null), { ...offer, failed: true });
   assert.deepEqual(offerAfterFailure(offer, "0.4.3"), { ...offer, version: "0.4.3", failed: true });
   assert.deepEqual(offerAfterFailure({ ...offer, staged: "0.4.1" }, "0.4.3"), {
-    kind: "ready",
-    version: "0.4.1",
+    ...offer,
+    version: "0.4.3",
+    failed: true,
+    staged: "0.4.1",
   });
 });
 

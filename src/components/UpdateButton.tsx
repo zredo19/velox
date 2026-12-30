@@ -39,21 +39,22 @@ export const UpdateButton = memo(function UpdateButton({ onRestart }: { onRestar
     );
   }
 
-  if (notice.kind === "ready") {
-    return (
-      <button
-        type="button"
-        onClick={onRestart}
-        title={t("updater.button.restartTooltip", { version })}
-        className={PILL}
-      >
-        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-        <span>{t("updater.action.restart")}</span>
-      </button>
-    );
-  }
+  // Also beside a newer offer: what is already downloaded can be installed without waiting for it.
+  const downloaded = notice.kind === "ready" ? version : notice.staged;
+  const restart = downloaded && (
+    <button
+      type="button"
+      onClick={onRestart}
+      title={t("updater.button.restartTooltip", { version: downloaded })}
+      className={PILL}
+    >
+      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+      <span>{t("updater.action.restart")}</span>
+    </button>
+  );
+  if (notice.kind === "ready") return restart;
 
-  return (
+  const update = (
     <button
       type="button"
       onClick={() => {
@@ -72,5 +73,11 @@ export const UpdateButton = memo(function UpdateButton({ onRestart }: { onRestar
       <Download className="w-3.5 h-3.5" aria-hidden="true" />
       <span>{notice.failed ? t("updater.button.retry") : t("updater.button.update")}</span>
     </button>
+  );
+  return (
+    <>
+      {update}
+      {restart}
+    </>
   );
 });
