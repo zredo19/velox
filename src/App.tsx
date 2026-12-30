@@ -680,16 +680,29 @@ export function App() {
 
   // Requests that wait for an answer and installs go first in the corner of the update card.
   const { jobs: installJobs } = useAgentInstall();
-  const cornerBusy =
+  const cornerTaken =
     pendingIncoming.length > 0 || pendingSpawnRequests.length > 0 || installJobs.length > 0;
+  // The card waits a little before coming back: a double click that answers the last request must
+  // not land on its restart button.
+  const [cornerSettling, setCornerSettling] = useState(false);
+  useEffect(() => {
+    if (cornerTaken) {
+      setCornerSettling(true);
+      return;
+    }
+    const id = window.setTimeout(() => setCornerSettling(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [cornerTaken]);
+  const cornerBusy = cornerTaken || cornerSettling;
   const cornerBusyRef = useRef(cornerBusy);
   cornerBusyRef.current = cornerBusy;
 
   useEffect(
     () =>
       onUpdateDownloaded((version) => {
-        // The card already says it.
-        if (isUpdateCardOpen() && !cornerBusyRef.current) return;
+        // The card already says it, unless a dialog covers it.
+        const covered = document.querySelector('[aria-modal="true"]') !== null;
+        if (isUpdateCardOpen() && !cornerBusyRef.current && !covered) return;
         showToast(t("app.toast.updateReady", { version }), 60_000, {
           label: t("updater.action.restart"),
           run: handleRestartForUpdate,
