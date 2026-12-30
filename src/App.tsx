@@ -56,8 +56,15 @@ import {
 import { useT } from "./i18n";
 import { getErrorMessage } from "./lib/errors";
 import { DEFAULT_USAGE_CONFIG, veloxApi } from "./lib/tauri";
-import { onRestartRequested, onUpdateDownloaded, startUpdateNotices } from "./lib/updateNotice";
+import {
+  isUpdateCardOpen,
+  onRestartRequested,
+  onUpdateDownloaded,
+  startUpdateNotices,
+} from "./lib/updateNotice";
 import { restartForUpdate } from "./lib/updater";
+import { UpdateNoticeCard } from "./components/UpdateNoticeCard";
+import { useAgentInstall } from "./lib/useAgentInstall";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
@@ -671,14 +678,23 @@ export function App() {
 
   useEffect(() => onRestartRequested(handleRestartForUpdate), [handleRestartForUpdate]);
 
+  // Requests that wait for an answer and installs go first in the corner of the update card.
+  const { jobs: installJobs } = useAgentInstall();
+  const cornerBusy =
+    pendingIncoming.length > 0 || pendingSpawnRequests.length > 0 || installJobs.length > 0;
+  const cornerBusyRef = useRef(cornerBusy);
+  cornerBusyRef.current = cornerBusy;
+
   useEffect(
     () =>
-      onUpdateDownloaded((version) =>
+      onUpdateDownloaded((version) => {
+        // The card already says it.
+        if (isUpdateCardOpen() && !cornerBusyRef.current) return;
         showToast(t("app.toast.updateReady", { version }), 60_000, {
           label: t("updater.action.restart"),
           run: handleRestartForUpdate,
-        }),
-      ),
+        });
+      }),
     [handleRestartForUpdate, showToast, t],
   );
 
@@ -1406,6 +1422,7 @@ export function App() {
         usageSnapshot={usageSnapshot}
         usedAgents={usedAgents}
         onOpenUsage={handleOpenUsage}
+        updateCornerBusy={cornerBusy}
         onRestartForUpdate={handleRestartForUpdate}
       />
 
@@ -1815,6 +1832,8 @@ export function App() {
           <TaskInbox pendingIncoming={pendingIncoming} onRespond={respond} />
         </Suspense>
       )}
+
+      <UpdateNoticeCard cornerBusy={cornerBusy} onRestart={handleRestartForUpdate} />
 
       <DailyStatsHost />
       {/* == Lane V2 == */}
