@@ -7,10 +7,10 @@ burst, hovering with thrust trails, and a floating bot instead of the crab.
 
 ## 1. Reference analysis
 
-### 1.1 The owner's portfolio (animation STYLE to copy)
-Read these two files, they are the style source of truth:
-- `D:\Workspace\portafolio\src\components\canvas\DitherSky.tsx`
-- `D:\Workspace\portafolio\src\lib\dither.ts`
+### 1.1 The owner's portfolio (historical reference, not in this repo)
+Historical design reference files from the owner's separate portfolio project:
+- `D:\Workspace\portafolio\src\components\canvas\DitherSky.tsx` (local path, not shipped with Velox)
+- `D:\Workspace\portafolio\src\lib\dither.ts` (local path, not shipped with Velox)
 
 Technique: plain Canvas 2D, no libraries. A coarse cell grid; every "on" cell is a small
 square dot; soft fields (sun halo, clouds) are thresholded with a 4x4 Bayer matrix.
@@ -48,27 +48,29 @@ stars twinkle with per-star phase/speed, deterministic PRNG `mulberry32`,
   Bobs 2 px, blinks every ~4 s, shifts legs, and slowly strolls +-40 px.
 - Narrow canvases (< 640 px wide): radius 70, hide clouds.
 
-## 3. Performance and accessibility (hard requirements)
+## 3. Performance and accessibility (current implementation notes)
 
-- Velox is a low-RAM app. Only the active session has a background: one static CSS glow
-  plus one canvas per layer (sky 4 fps, star 15 fps, mascot 7.5 fps), each only as big as
-  what moves in it. A timer drives them, never requestAnimationFrame.
-- Max 15 fps (5 when the window is not focused). No frames while `document.hidden`. Cancel the rAF loop on unmount.
-- DPR capped at 1.5.
-- Never call `fillText` per cell per frame: pre-render glyph blocks once into an offscreen
-  sprite atlas and use `drawImage`. Allocate nothing per cell inside `draw`.
-- `prefers-reduced-motion` is deliberately ignored (Windows reports it when "animation effects"
-  are off for performance); the "Animated backgrounds" setting is the switch.
-- The canvas is `aria-hidden` and `pointer-events: none`.
+> **Note:** Sections 1–2 capture the original design spec. The current implementation evolved as follows:
+> - **Frame loop:** `src/themes/shared/sceneLoop.ts` drives layers with `requestAnimationFrame` aligned to an integer vsync stride (default target `60` fps, up to `240` fps) while focused (`live`). When unfocused (`slow`), it ticks at `2` fps for `15` s (`UNFOCUSED_PAUSE_MS = 15_000`) and then pauses (`0%` CPU/GPU). Hidden, minimised, or scrim-covered windows stay paused.
+> - **Offscreen worker:** `src/themes/ThemeBackground.tsx` runs the loop inside `src/themes/sceneWorker.ts` (`OffscreenCanvas`) when available, falling back to the main thread otherwise.
+> - **DPR cap:** `MAX_DPR = 1.25` (was `1.5`).
+> - **Claude scene (`src/themes/claude/claudeScene.ts`):** `BURST_ALPHA = 0.86` (was `0.75`), `BURST_TURN_SECONDS = 90` (was 3 minutes), `BREATH = 0.16`, and the mascot is the vector Claude logo mark (`makeLogoMascot`, 40 px) rather than a pixel crab.
+
+Original hard requirements that still hold:
+- Only the active session has a background: one static CSS glow plus one canvas per layer (4 layers for sprite scenes: starfield, sky, emblem, mascot).
+- `prefers-reduced-motion` is deliberately ignored (Windows reports it when "animation effects" are off for performance); the "Animated backgrounds" setting is the switch.
+- Never call `fillText` per cell per frame: pre-render glyph blocks once into an offscreen sprite atlas and use `drawImage`. Allocate nothing per cell inside `draw`.
+- The canvas container is `aria-hidden` and `pointer-events: none`.
 - No new npm dependencies.
 
 ## 4. Where it lives
 
 - `src/themes/types.ts` — `Scene` and `AgentTheme`.
 - `src/themes/registry.ts` — `getAgentTheme(kind, animated)`; add new agent themes here.
-- `src/themes/ThemeBackground.tsx` — the single canvas and its frame loop (15 fps focused, 5 fps unfocused).
-- `src/themes/shared/` — the scene engine every agent uses (sky, halo, layers, mascot walk).
-- `src/themes/claude/`, `src/themes/agy/` — each agent's emblem, mascot and colours.
+- `src/themes/ThemeBackground.tsx` — canvas host, worker bridge and mode handling.
+- `src/themes/sceneWorker.ts`, `src/themes/sceneWorkerProtocol.ts`, `src/themes/sceneFactories.ts`, `src/themes/sceneIntensity.ts`, `src/themes/ambientBridge.ts`, `src/themes/contrast.ts` — worker loop, theme factories, intensity, ambient signals, and contrast helpers.
+- `src/themes/shared/` — scene engine every agent uses (`canvas.ts`, `color.ts`, `dither.ts`, `glyphs.ts`, `nightSky.ts`, `scene.ts`, `sceneLoop.ts`, `skyDrift.ts`, `tileEmblem.ts`, `veloxLogo.ts`).
+- `src/themes/claude/`, `src/themes/agy/`, `src/themes/codex/`, `src/themes/opencode/`, `src/themes/custom/` — agent and custom scenes.
 - `src/lib/agentActivity.ts` — sidebar icon states (rules ported from herdr).
 - Chrome colours: `--velox-*` variables in `src/index.css`, overridden by `[data-agent-theme="claude"]`.
 - Setting: `animatedBackgrounds` (`animated_backgrounds` in `config.toml`).

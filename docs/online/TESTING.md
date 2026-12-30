@@ -1,6 +1,6 @@
 # Velox Online — End-to-End Testing Checklist
 
-This checklist verifies Velox Online first on a **single PC** (using `127.0.0.1` and an isolated `VELOX_CONFIG_DIR` test instance) and then across **two PCs over Tailscale**.
+This checklist verifies Velox Online first on a **single PC** (using an isolated `VELOX_CONFIG_DIR` test instance with its own `team.key`) and then across **two PCs over native P2P (`iroh` 1.6)** — no Tailscale, tokens, or forwarded ports required.
 
 ---
 
@@ -9,54 +9,42 @@ This checklist verifies Velox Online first on a **single PC** (using `127.0.0.1`
 ### Prerequisites
 
 - Release or debug `velox.exe` built.
-- A shared 64-hex test token (generate in Velox Settings → Team, or use a test string such as `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`).
-- Register the MCP server once if testing agent-to-agent calls:
+- Register the MCP server once if testing agent-to-agent calls (Velox also auto-registers it on startup):
   ```powershell
   .\scripts\register-velox-team-mcp.ps1
   ```
 
-### Step 1 — Configure Main Instance & Launch `TestB`
+### Step 1 — Launch Isolated `TestB` & Pair via `velox://`
 
-1. In your main `%APPDATA%\velox\config.toml`, configure `[team]`:
-   ```toml
-   [team]
-   enabled = true
-   displayName = "Main"
-   listenPort = 43120
-   bindHost = "127.0.0.1"
-   token = "<SHARED_TOKEN>"
-
-   [[team.peers]]
-   name = "TestB"
-   host = "127.0.0.1"
-   port = 43220
-   ```
-2. Launch the main `velox.exe`.
-3. Launch the second isolated instance:
+1. Launch your main `velox.exe`.
+2. Launch the second isolated instance:
    ```powershell
-   .\scripts\velox-test-instance.ps1 -Exe <path-to-velox.exe> -Token "<SHARED_TOKEN>" -Reset
+   .\scripts\velox-test-instance.ps1 -Exe <path-to-velox.exe> -Name TestB -Reset
    ```
-   `TestB` starts with `VELOX_CONFIG_DIR=$env:TEMP\velox-test-b`, MCP gateway on `43211`, and team server on `127.0.0.1:43220`.
+   `TestB` starts with `VELOX_CONFIG_DIR=$env:TEMP\velox-test-b`, MCP gateway on `43211`, `[team].enabled = true`, and its own Ed25519 identity in `team.key`.
+3. Open **Settings (`Ctrl+,`) → Team (Velox Online)** in **both** windows.
+4. Click **Copy invite** in one window (`velox://<endpointId>?name=<displayName>`), click **Add peer** in the other, and paste it. Repeat in reverse so both instances allowlist each other, then click **Save changes**.
+5. **Expected**: Both peers appear **Online** (typically **`Direct`** over LAN mDNS).
 
 ### Step 2 — Share a Session & Verify Sidebar Discovery
 
 1. In `TestB`, start a Claude or PowerShell session.
 2. Verify it does **not** appear in `Main`'s sidebar yet (sharing is opt-in, off by default).
 3. In `TestB`, toggle **Share** (`shared = true`) on that session.
-4. **Expected**: Within ~1 second, `TestB` shows as `online` in `Main`'s sidebar and lists the shared session with its title, agent badge, status, folder basename, and latest-action summary.
+4. **Expected**: Shortly after, `TestB` lists the shared session in `Main`'s sidebar with its title, agent badge, status, folder basename, and latest-action summary.
 
 ### Step 3 — Live Read-Only Mirror & Resize
 
 1. In `Main`, click `TestB`'s shared session to open the remote mirror.
 2. **Expected**: Existing scrollback loads via `team-pty-snapshot`, and new terminal output in `TestB` streams live to `Main`.
 3. Try typing or pasting inside the mirror terminal on `Main`.
-4. **Expected**: Input is ignored (remote control is strictly disabled).
+4. **Expected**: Input is ignored while mutual **Control total** is off.
 5. Resize the `TestB` window / terminal pane so its PTY `cols`/`rows` change.
 6. **Expected**: `Main`'s mirror resizes (`team-pty-resize`) to match the source's exact `cols` and `rows`, scaled to fit.
 
 ### Step 4 — Send Task from UI (Accept & Reject)
 
-1. From `Main`, use **Send Task** on `TestB`'s shared session with a safe multi-line prompt or command (e.g., `echo hello from Main`).
+1. From `Main`, use **Send Task** on `TestB`'s shared session with a safe prompt or command (e.g., `echo hello from Main`).
 2. **Expected**: Nothing runs automatically on `TestB`. `Main` shows the outgoing ticket as `Pending`; `TestB` shows an incoming **Accept / Reject** card.
 3. Click **Reject** on `TestB`.
 4. **Expected**: Both instances update the ticket to `Rejected`, and nothing is typed into `TestB`'s terminal.
@@ -71,7 +59,7 @@ This checklist verifies Velox Online first on a **single PC** (using `127.0.0.1`
 3. Ask the agent to call `team_read_session` for `peer: "TestB"`.
    - **Expected**: Returns ANSI-stripped tail lines of `TestB`'s shared session.
 4. Ask the agent to call `team_send_task` targeting `peer: "TestB"`.
-   - **Expected**: Returns `request_id` with state `pending` and a message stating it is waiting for `TestB` to accept in Velox.
+   - **Expected**: Returns `request_id` with state `pending` and a message stating it is waiting for `TestB` to accept in Velox (or auto-delivering if mutual Control total is active).
 5. Poll `team_task_status` while pending, then click **Accept** in `TestB`, and poll `team_task_status` again.
    - **Expected**: State transitions from `pending` to `delivered`.
 
@@ -80,24 +68,22 @@ This checklist verifies Velox Online first on a **single PC** (using `127.0.0.1`
 1. While `Main` has the remote mirror open for `TestB`'s session, toggle **Share** off (`shared = false`) in `TestB`.
 2. **Expected**: `Main` receives `team-session-gone`, closes the mirror cleanly, and removes the session from `TestB`'s peer list. Subsequent `team_read_session` or `team_send_task` calls targeting that session fail with an unshared/not-found error.
 
-### Step 7 — Wrong Token Is Refused
+### Step 7 — Mutual Allowlist & Revocation
 
-1. In `TestB`, change `[team].token` to a different value (or restart `TestB` with `-Token "wrong-token" -Reset`).
+1. Remove `Main` from `TestB`'s **Teammate peers** list and save.
 2. **Expected**:
-   - WebSocket upgrade returns HTTP `401 Unauthorized`.
-   - `Main` marks `TestB` as `offline` with a clear `lastError`, and exposes zero sessions from `TestB`.
-   - Empty token prevents the team server from starting and prevents clients from dialing.
+   - `TestB` immediately revokes the active inbound QUIC connection (close code `403`).
+   - Subsequent reconnect attempts from `Main` are rejected before any stream is accepted (close code `401`).
+   - `Main` marks `TestB` as `offline` and exposes zero sessions from `TestB`.
 
 ---
 
-## Part 2: Two-PC Verification Over Tailscale
+## Part 2: Two-PC Verification Over Native P2P (`iroh`)
 
-1. Ensure both PCs (e.g., Rodolfo and Benjamin) are on the same Tailscale tailnet and the Tailscale ACL permits TCP port `43120` between them.
-2. On both PCs, configure `%APPDATA%\velox\config.toml`:
-   - Leave `bindHost = ""` (auto-detects the `100.64.0.0/10` Tailscale IPv4; never binds `0.0.0.0`).
-   - Set the identical 64-hex `token` on both PCs.
-   - Set each PC's `[[team.peers]]` to the teammate's Tailscale MagicDNS name (e.g., `host = "benjamin"`) or `100.x.y.z` IP on port `43120`.
+1. On both PCs (e.g., Rodolfo and Benjamin), open **Settings (`Ctrl+,`) → Team (Velox Online)** and enable team sharing.
+2. Exchange `velox://<endpointId>?name=<displayName>` invite links, add each other under **Teammate peers**, and save. Allow UDP access if Windows Firewall prompts.
 3. Repeat Steps 2–7 across both physical machines:
-   - Verify `listenAddr` displays `<tailscale-ip>:43120`.
+   - Verify each peer shows **Online** with **`Direct · X ms`** (or **`Relay · X ms`** behind strict NAT/CGNAT).
    - Share a Claude Code session on PC A; verify PC B sees its live one-line `summary` in the sidebar.
-   - Open the mirror on PC B, resize PC A, send a task via MCP from PC B, accept on PC A, unshare, and verify wrong-token rejection.
+   - Open the mirror on PC B, resize PC A, send a task via MCP from PC B, accept on PC A, unshare, and verify allowlist revocation.
+   - Optional: enable **Control total** on **both** PCs and verify interactive keyboard input, auto-delivered tasks, and waking a sleeping shared session; turning it off on either side must cut off remote input immediately.

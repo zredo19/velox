@@ -61,7 +61,7 @@ https://velox-mobile.pages.dev
 ### Con GitHub Actions (recomendado)
 
 1. En tu repositorio de GitHub ve a **Settings → Pages** y en **Source** elige **GitHub Actions**.
-2. Crea `.github/workflows/deploy-mobile.yml` (en tu repositorio o fork):
+2. Crea `.github/workflows/deploy-mobile.yml` en tu fork (nota: en este repositorio ya existe un `.github/workflows/deploy-mobile.yml` con un *placeholder* sin terminar que apunta a Cloudflare Workers `velox-mobile`, no a GitHub Pages):
 
 ```yaml
 name: Deploy Velox Mobile PWA
