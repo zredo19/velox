@@ -17,7 +17,8 @@ Después: "si, tmb guarda todo lo otro q me dijiste para hacerlo dsp, otra cosa 
 
 ## Antes de publicar la licencia
 
-- [ ] Pedir el acuerdo de srdip12 para usar MIT: tiene unos 160 commits en `main`.
+- [x] srdip12 aceptó usar MIT el 2026-12-30, por mensaje directo.
+- [ ] Dejar constancia pública: que srdip12 comente su acuerdo en el PR.
 - [ ] Revisar las licencias de las dependencias y de los skills copiados en `.agents/`.
 
 ## Después: descarga confiable
