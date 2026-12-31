@@ -292,6 +292,8 @@ export interface UsageAccount {
   /** 1-based position among accounts sharing this icon. */
   index: number;
   groupSize: number;
+  /** Ids of other profiles signed in to this same account. */
+  aliases?: string[];
   windows: UsageWindow[];
   status: UsageStatus;
   message: string | null;

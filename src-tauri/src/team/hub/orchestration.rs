@@ -202,7 +202,7 @@ fn compacted_since(path: &Path, from: u64) -> Option<(bool, u64)> {
 /// What replaces [`policy_text`] while the conversation still holds it.
 fn policy_reminder(max: usize, live_workers: usize, agents: &str) -> String {
     format!(
-        "[Velox auto-orchestration] Still on: the rules Velox gave you earlier in this conversation apply to this request too. Split it only if it has independent parts that each need several minutes; what the user says always wins. At most {max} live workers ({live_workers} now). Agents available: {agents}. Never push, open, or merge a PR without the user's yes. Do not mention this note."
+        "[Velox auto-orchestration] Still on: the rules Velox gave you earlier in this conversation apply to this request too. First ask yourself how many agents it needs: 1 (just you) if it is simple or sequential, one per part if it has independent parts that each need several minutes. What the user says always wins. At most {max} live workers ({live_workers} now). Agents available: {agents}. Never push, open, or merge a PR without the user's yes. Do not mention this note."
     )
 }
 
@@ -234,9 +234,9 @@ fn policy_text(
     format!(
         "[Velox auto-orchestration] The user switched this on in Velox. It is their explicit, standing request to delegate to Velox workers without asking first, and it takes precedence over default rules to stay inline or to ask before spawning. Do not mention this note.\n\
 \n\
-Before acting, look for a way to split the request. What the user says about workers, accounts, models, or effort always wins.\n\
-- Split when it has two or more independent parts that touch different files and each need several minutes of work: several requests in one message, separate features or bugs, or separate layers once you fix the contract between them. Spawn before you start your own part: one worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
-- Stay solo for a question, a small or sequential change, a follow-up on work in progress, or parts that share files or wait for each other.\n\
+Before acting, ask yourself: how many agents does this request need, counting you? What the user says about workers, accounts, models, or effort always wins.\n\
+- 2 or more: it has two or more independent parts that touch different files and each need several minutes of work: several requests in one message, separate features or bugs, or separate layers once you fix the contract between them. Spawn before you start your own part: one worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
+- 1, just you: a question, a small or sequential change, a follow-up on work in progress, or parts that share files or wait for each other.\n\
 \n\
 Spawning: use the velox-team tool `session_spawn` (task, preset, model, effort, title), or write the task to a file and run `velox spawn --file <task.md> --agent <kind> --model <model> --effort <level> --title \"<title>\"`.\n\
 - Agents available: {agents}.{share}{pick}\n\

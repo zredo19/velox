@@ -70,7 +70,7 @@ import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
 import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
-import { useAgentsInUse } from "./hooks/useAgentsInUse";
+import { useOpenAccounts } from "./hooks/useAgentsInUse";
 import type { SettingsSectionId } from "./components/SettingsModal"; // == Lane J ==
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
@@ -1398,7 +1398,7 @@ export function App() {
   ]);
 
   const bannerError = error ?? teamError;
-  const usedAgents = useAgentsInUse(sessions);
+  const openAccounts = useOpenAccounts(sessions);
 
   return (
     <div
@@ -1436,7 +1436,7 @@ export function App() {
         pendingIncomingCount={pendingIncoming.length}
         usageConfig={usageConfig}
         usageSnapshot={usageSnapshot}
-        usedAgents={usedAgents}
+        openAccounts={openAccounts}
         onOpenUsage={handleOpenUsage}
         updateCornerBusy={cornerBusy}
         onRestartForUpdate={handleRestartForUpdate}

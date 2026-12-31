@@ -17,15 +17,32 @@ export function isAgentInUse(kind: string, used: readonly AgentKind[]): boolean 
   return used.length === 0 || (used as readonly string[]).includes(kind);
 }
 
-/** An agent nobody opens here and that has spent nothing takes no room in the title bar. A source
- *  the user set up always shows. */
-export function usageWorthShowing(
+/** The accounts with an awake session, as usage meter ids ("claude:trabajo", "agy:default"). */
+export function openAccounts(
+  sessions: readonly Pick<SessionRecord, "agentKind" | "activeAgent" | "profile" | "status">[],
+): readonly string[] {
+  const open = new Set<string>();
+  for (const { agentKind, activeAgent, profile, status } of sessions) {
+    if (status === "sleeping" || status === "exited") continue;
+    const kind = activeAgent && activeAgent !== "shell" ? activeAgent : agentKind;
+    if (kind !== "shell") open.add(`${kind}:${profile ?? "default"}`);
+  }
+  return [...open].sort();
+}
+
+/** Only the accounts that are open. A source the user set up always shows. */
+export function usageOfOpenAccounts(
   accounts: UsageAccount[],
-  used: readonly AgentKind[],
+  open: readonly string[],
 ): UsageAccount[] {
+  const ids = (account: UsageAccount) => [account.id, ...(account.aliases ?? [])];
+  const known = new Set(accounts.flatMap(ids));
+  // The account of a session can be unknown: then every one of its agent may be the open one.
+  const unknownKinds = new Set(open.filter((id) => !known.has(id)).map((id) => id.split(":")[0]));
   return accounts.filter(
     (account) =>
       account.provider === "custom" ||
-      isAgentInUse(account.icon, used) || account.windows.some((win) => win.usedPercent > 0),
+      ids(account).some((id) => open.includes(id)) ||
+      unknownKinds.has(account.provider),
   );
 }

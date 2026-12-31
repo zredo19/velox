@@ -36,8 +36,8 @@ Visual themes, animated canvas backgrounds, light/dark color mode, decorative fr
 - **Tests:** `tests/aurora.test.ts`, `tests/daySky.test.ts`, `tests/decorClock.test.ts`, `tests/skyDrift.test.ts`, `tests/quietMascots.test.ts`, `tests/visualOverhaul.test.ts`.
 
 ### Title bar
-- **What it does:** Frameless custom window chrome (`decorations: false` in `src-tauri/tauri.conf.json`) with drag region, double-click maximize, active session breadcrumb (with copy-path button and task title), RAM+MCP pill, usage meters, Flow/Spotify triggers, Changes/Browser/Connectors/Mobile slots (collapsing into the "More" menu below `1024px`), Team status badge when enabled, Auto-orchestrate toggle, Light/Dark toggle, HUD toggle, Settings button, and native minimize/maximize/close buttons.
-- **Works like this:** Tracks maximized state via `getCurrentWindow().isMaximized()` and debounces resize updates by `100 ms`. Shows a warning pill whenever any peer has mutual `fullControlPeers` enabled.
+- **What it does:** Frameless custom window chrome (`decorations: false` in `src-tauri/tauri.conf.json`) with drag region, double-click maximize, active session breadcrumb (with copy-path button and task title), RAM+MCP pill, usage meters, Flow/Spotify triggers, Changes/Browser/Connectors/Mobile slots (collapsing into the "More" menu below `1024px`), Team status badge when enabled, Auto orchestrator toggle, Light/Dark toggle, HUD toggle, Settings button, and native minimize/maximize/close buttons.
+- **Works like this:** Tracks maximized state via `getCurrentWindow().isMaximized()` and debounces resize updates by `100 ms`. Shows a warning pill whenever any peer has mutual `fullControlPeers` enabled; short of room, it shrinks to its icon before anything is clipped.
 - **Code:** `src/components/TitleBar.tsx`, `src/components/Sidebar.tsx`.
 - **Tests:** `tests/sidebarFooterState.test.ts`, `tests/sidebarRowLayout.test.ts`.
 
