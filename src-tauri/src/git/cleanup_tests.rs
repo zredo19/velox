@@ -280,6 +280,35 @@ fn ignored_files_that_cannot_be_rebuilt_keep_it() {
 }
 
 #[test]
+fn ignored_atl_allows_only_the_two_registry_files() {
+    let f = Fixture::new();
+    git(&f.repo, &["rm", "-q", "-r", "--cached", ".atl"]);
+    std::fs::write(f.repo.join(".gitignore"), ".atl/\n").unwrap();
+    git(&f.repo, &["add", ".gitignore"]);
+    git(&f.repo, &["commit", "-q", "-m", "ignore .atl"]);
+    git(f.folder(), &["merge", "-q", "--ff-only", "main"]);
+    let write = |path: &str| {
+        let path = f.folder().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    };
+    for file in DISPOSABLE_FILES {
+        write(file);
+    }
+    f.check().expect("ignored registry files are disposable");
+
+    // Any other file or subfolder inside ignored .atl/ keeps the worktree.
+    write(".atl/notes.md");
+    f.assert_kept("ignored files");
+    std::fs::remove_file(f.folder().join(".atl/notes.md")).unwrap();
+
+    write(".atl/extra/notes.md");
+    f.assert_kept("ignored files");
+    std::fs::remove_dir_all(f.folder().join(".atl/extra")).unwrap();
+    f.check().expect("only disposable files remain");
+}
+
+#[test]
 fn finds_worktree_folders_and_their_repository() {
     let f = Fixture::new();
     let root = f.dir.join("worktrees");

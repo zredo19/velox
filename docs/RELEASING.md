@@ -15,7 +15,7 @@ Cada merge a `main` publica una versión firmada, y las copias instaladas de Vel
 3. Compila y firma el instalador NSIS, y lo sube con `latest.json` a un borrador.
 4. Publica el borrador cuando todos los archivos están subidos.
 
-Los cambios que solo tocan documentación, `landing/` o `deploy/` no publican versión. También se puede lanzar a mano desde **Actions → Release Velox → Run workflow**.
+Los cambios que solo tocan `**.md`, `docs/`, `landing/`, `deploy/` o `.github/workflows/deploy-mobile.yml` no publican versión. El job solo corre en `zredo19/velox` sobre `refs/heads/main` (no en forks). También se puede lanzar a mano desde **Actions → Release Velox → Run workflow**.
 
 ## Qué hace la app
 

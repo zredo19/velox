@@ -4,6 +4,7 @@
 name = "velox-mobile-iroh"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 rust-version = "1.91"
 publish = false
 description = "Browser-side iroh QUIC client compiled to WebAssembly for Velox Mobile"
