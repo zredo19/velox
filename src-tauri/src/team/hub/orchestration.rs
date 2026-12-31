@@ -957,7 +957,22 @@ impl TeamHub {
         prompt: &str,
     ) -> VeloxResult<()> {
         for attempt in 1..=HANDOFF_ATTEMPTS {
-            self.type_handoff(new, kind, prompt.to_string()).await?;
+            let ready = self.wait_for_the_user(&new.id).await;
+            // While the user wrote there, the agent may have shown that an earlier attempt arrived.
+            if self.handoff_received(&new.id) {
+                return Ok(());
+            }
+            let typed = match ready {
+                Ok(()) => self.type_handoff(new, kind, prompt.to_string()).await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = typed {
+                if attempt == 1 {
+                    return Err(err);
+                }
+                tracing::warn!(session_id = %new.id, attempt, %err, "Could not type the relay handoff again");
+                break;
+            }
             let deadline = Instant::now() + HANDOFF_RECEIPT_TIMEOUT;
             while Instant::now() < deadline {
                 if self.handoff_received(&new.id) {

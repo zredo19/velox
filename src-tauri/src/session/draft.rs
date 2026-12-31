@@ -43,6 +43,8 @@ pub struct Draft {
     pieces: Vec<Piece>,
     /// There may be more text than `pieces`: part was erased, or a key brought some in.
     maybe_text: bool,
+    /// The cursor may not be at the end, so nobody knows which piece a key deletes.
+    moved: bool,
     paste: Paste,
     after_backslash: bool,
     last_key: Option<Instant>,
@@ -86,11 +88,15 @@ impl Draft {
                     self.last_key = Some(now);
                 }
                 match key {
-                    EscapeKey::Report | EscapeKey::Other => {}
+                    EscapeKey::Report => {}
+                    EscapeKey::Other => self.move_cursor(),
                     EscapeKey::NewLine => self.type_char('\n'),
                     EscapeKey::Erases => self.erase_some(),
                     EscapeKey::Deletes => self.delete_one(),
-                    EscapeKey::BringsText => self.maybe_text = true,
+                    EscapeKey::BringsText => {
+                        self.maybe_text = true;
+                        self.move_cursor();
+                    }
                 }
                 rest = &rest[len..];
                 continue;
@@ -117,8 +123,11 @@ impl Draft {
                 '\x04' if !self.pieces.is_empty() || self.maybe_text => self.delete_one(),
                 // Enter sends the text; Ctrl+C drops it.
                 '\r' | '\x03' | '\x04' => *self = Self::default(),
+                '\x7f' if self.moved => self.delete_one(),
                 // Some agents show a long paste as plain text, so there may be some left of it.
                 '\x7f' => self.maybe_text |= self.pieces.pop() == Some(Piece::Block),
+                // Ctrl+A and Ctrl+B move the cursor back.
+                '\x01' | '\x02' => self.move_cursor(),
                 // Ctrl+Backspace, Ctrl+U, Ctrl+K and Ctrl+W delete an unknown amount.
                 '\x08' | '\x15' | '\x0b' | '\x17' => self.erase_some(),
                 // Tab, Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y complete, recall or paste back a text.
@@ -153,8 +162,15 @@ impl Draft {
         self.pieces.len() >= MIN_DRAFT_CHARS || self.pieces.contains(&Piece::Block)
     }
 
-    /// Whether the last word starts with `@`.
+    fn move_cursor(&mut self) {
+        self.moved = !self.pieces.is_empty();
+    }
+
+    /// Whether the word being written starts with `@`, or may do so when the cursor moved.
     fn in_mention(&self) -> bool {
+        if self.moved {
+            return self.pieces.contains(&Piece::At);
+        }
         self.pieces
             .rsplit(|piece| matches!(piece, Piece::Space | Piece::Block))
             .next()
@@ -165,12 +181,16 @@ impl Draft {
     fn erase_some(&mut self) {
         self.maybe_text |= self.has_draft();
         self.pieces.clear();
+        self.moved = false;
     }
 
-    /// Deletes the letter after the cursor, if there is one.
+    /// Deletes a letter that is not the last one. It counts as a plain one, so that a mention or
+    /// a long paste somewhere else is not forgotten.
     fn delete_one(&mut self) {
         self.maybe_text |= self.has_draft();
-        if let Some(i) = self.pieces.iter().rposition(|p| *p != Piece::Block) {
+        self.move_cursor();
+        let plain = |piece: &Piece| !matches!(piece, Piece::At | Piece::Block);
+        if let Some(i) = self.pieces.iter().rposition(plain) {
             self.pieces.remove(i);
         }
     }
@@ -367,6 +387,15 @@ mod tests {
         assert!(held_after(&["revisa @src/ma ", "\x7f", "\r"], 59));
         assert!(held_after(&["revisa\\", "\r", "@src/ma", "\r"], 59));
         assert!(!held_after(&["revisa @", "\x7f", "src", "\r"], 0));
+    }
+
+    #[test]
+    fn a_mention_is_not_forgotten_when_an_earlier_word_is_deleted() {
+        for back in ["\x1b[D", "\x1b[H", "\x01"] {
+            let inputs = ["arregla todo @s", back, "\x7f\x7f\x7f\x7f\x7f\x7f\x7f", "\x1b[C", "\r"];
+            assert!(held_after(&inputs, 59), "{back:?}");
+        }
+        assert!(!held_after(&["arregla todo", "\x1b[D", "\x7f", "\r"], 0));
     }
 
     #[test]

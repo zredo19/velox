@@ -443,6 +443,31 @@ async fn a_handoff_the_agent_dropped_is_typed_again() {
 }
 
 #[tokio::test]
+async fn a_handoff_confirmed_late_is_not_typed_again() {
+    let (fake, hub) = setup();
+    *fake.dropped_pastes.lock().unwrap() = 5;
+    hub.handle_hook_event("boss", "claude", &prompt_event("sigue"));
+    hub.start_relay("boss", "resumen").expect("relay");
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("first attempt", || *fake.dropped_pastes.lock().unwrap() < 5).await;
+    fake.typing.lock().unwrap().insert("fresh-1".to_string());
+    tokio::time::sleep(HANDOFF_RECEIPT_TIMEOUT + Duration::from_millis(300)).await;
+    let typed = *fake.dropped_pastes.lock().unwrap();
+
+    let handoff = std::fs::read_dir(&fake.dir)
+        .unwrap()
+        .flatten()
+        .map(|f| f.file_name().to_string_lossy().into_owned())
+        .find(|name| name.ends_with(".md"))
+        .expect("handoff file");
+    hub.handle_hook_event("fresh-1", "claude", &prompt_event(&handoff));
+    fake.typing.lock().unwrap().clear();
+    wait_for("old session closed", || !is_open(&fake, "boss")).await;
+    assert_eq!(*fake.dropped_pastes.lock().unwrap(), typed);
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
 async fn a_handoff_that_never_arrives_keeps_the_old_session() {
     let (fake, hub) = setup();
     *fake.dropped_pastes.lock().unwrap() = usize::MAX;
