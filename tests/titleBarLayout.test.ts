@@ -1,8 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentsInUse, isAgentInUse, usageWorthShowing } from "../src/lib/agentsInUse.ts";
-import type { AgentKind, UsageAccount } from "../src/types/ipc.ts";
+import { agentsInUse, isAgentInUse, openAccounts, usageOfOpenAccounts } from "../src/lib/agentsInUse.ts";
+import type { AgentKind, SessionStatus, UsageAccount } from "../src/types/ipc.ts";
 
 const titleBar = readFileSync(new URL("../src/components/TitleBar.tsx", import.meta.url), "utf8");
 const settings = readFileSync(new URL("../src/components/SettingsModal.tsx", import.meta.url), "utf8");
@@ -28,13 +28,42 @@ describe("agents in use", () => {
 
   it("keeps a source the user set up, even at zero", () => {
     const custom = { ...account("shell", 0), provider: "custom" } as UsageAccount;
-    assert.deepEqual(usageWorthShowing([custom], agentsInUse([session("claude")])), [custom]);
+    assert.deepEqual(usageOfOpenAccounts([custom], ["claude:default"]), [custom]);
   });
 
-  it("drops the usage of an agent with no sessions only while it is at zero", () => {
-    const used = agentsInUse([session("claude")]);
-    const shown = usageWorthShowing([account("claude", 0), account("codex", 0), account("agy", 6)], used);
-    assert.deepEqual(shown.map((a) => a.icon), ["claude", "agy"]);
+  const tab = (agentKind: AgentKind, profile: string | null, status: SessionStatus = "idle", activeAgent: AgentKind | null = null) =>
+    ({ agentKind, activeAgent, profile, status });
+  const meter = (id: string, aliases: string[] = []) =>
+    ({ id, provider: id.split(":")[0], aliases, windows: [] }) as unknown as UsageAccount;
+  const meters = ["claude:personal", "claude:trabajo", "agy:personal", "agy:trabajo"].map((id) => meter(id));
+  const shownFor = (...tabs: ReturnType<typeof tab>[]) =>
+    usageOfOpenAccounts(meters, openAccounts(tabs)).map((a) => a.id);
+
+  it("shows the usage of the accounts with an open session, and no other", () => {
+    assert.deepEqual(shownFor(tab("claude", "personal")), ["claude:personal"]);
+    assert.deepEqual(
+      shownFor(tab("claude", "personal"), tab("claude", "trabajo"), tab("claude", "trabajo"), tab("agy", "trabajo", "running", "agy")),
+      ["claude:personal", "claude:trabajo", "agy:trabajo"],
+    );
+    assert.deepEqual(shownFor(tab("claude", "personal"), tab("agy", "trabajo", "sleeping"), tab("agy", "personal", "exited")), ["claude:personal"]);
+    assert.deepEqual(shownFor(tab("shell", null)), []);
+  });
+
+  it("finds an account through another profile signed in to it", () => {
+    assert.equal(usageOfOpenAccounts([meter("claude:default", ["claude:trabajo"])], ["claude:trabajo"]).length, 1);
+  });
+
+  it("shows every account of the agent when the one of the session is unknown", () => {
+    assert.deepEqual(shownFor(tab("agy", null)), ["agy:personal", "agy:trabajo"]);
+  });
+
+  it("does not take the account of the tab for another agent running in it", () => {
+    assert.deepEqual(shownFor(tab("claude", "trabajo", "running", "agy")), ["agy:personal", "agy:trabajo"]);
+    const withDefault = [meter("claude:default"), meter("claude:trabajo")];
+    assert.deepEqual(
+      usageOfOpenAccounts(withDefault, openAccounts([tab("shell", null, "running", "claude")])).map((a) => a.id),
+      ["claude:default", "claude:trabajo"],
+    );
   });
 });
 
@@ -49,6 +78,12 @@ describe("title bar layout", () => {
   it("leaves out the open session, the MCP counter and the connectors button", () => {
     assert.doesNotMatch(titleBar, /velox-titlebar-crumb|activeSession|useMcpSnapshot|onOpenConnectors/);
     assert.match(settings, /openConnectorsPanel\(\)/, "Settings opens the connectors instead");
+  });
+
+  it("shrinks the full control notice instead of cutting it", () => {
+    const chip = titleBar.slice(titleBar.indexOf("{fullControlLabel && ("), titleBar.indexOf("<FlowActiveChip"));
+    assert.match(chip, /min-w-\[38px\] shrink!/);
+    assert.match(chip, /min-w-0 max-w-\[180px\] truncate/);
   });
 
   it("shows the team only when someone is online or something waits for an answer", () => {

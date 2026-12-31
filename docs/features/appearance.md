@@ -36,8 +36,8 @@ Visual themes, animated canvas backgrounds, light/dark color mode, decorative fr
 - **Tests:** `tests/aurora.test.ts`, `tests/daySky.test.ts`, `tests/decorClock.test.ts`, `tests/skyDrift.test.ts`, `tests/quietMascots.test.ts`, `tests/visualOverhaul.test.ts`.
 
 ### Title bar
-- **What it does:** Frameless custom window chrome (`decorations: false` in `src-tauri/tauri.conf.json`) with drag region, double-click maximize, active session breadcrumb (with copy-path button and task title), RAM+MCP pill, usage meters, Flow/Spotify triggers, Changes/Browser/Connectors/Mobile slots (collapsing into the "More" menu below `1024px`), Team status badge when enabled, Auto-orchestrate toggle, Light/Dark toggle, HUD toggle, Settings button, and native minimize/maximize/close buttons.
-- **Works like this:** Tracks maximized state via `getCurrentWindow().isMaximized()` and debounces resize updates by `100 ms`. Shows a warning pill whenever any peer has mutual `fullControlPeers` enabled.
+- **What it does:** Frameless custom window chrome (`decorations: false` in `src-tauri/tauri.conf.json`) with drag region, double-click maximize, active session breadcrumb (with copy-path button and task title), RAM+MCP pill, usage meters, Flow/Spotify triggers, Changes/Browser/Connectors/Mobile slots (collapsing into the "More" menu below `1024px`), Team status badge when enabled, Auto orchestrator toggle, Light/Dark toggle, HUD toggle, Settings button, and native minimize/maximize/close buttons.
+- **Works like this:** Tracks maximized state via `getCurrentWindow().isMaximized()` and debounces resize updates by `100 ms`. Shows a warning pill whenever any peer has mutual `fullControlPeers` enabled; short of room, it shrinks to its icon before anything is clipped.
 - **Code:** `src/components/TitleBar.tsx`, `src/components/Sidebar.tsx`.
 - **Tests:** `tests/sidebarFooterState.test.ts`, `tests/sidebarRowLayout.test.ts`.
 
@@ -76,4 +76,4 @@ Visual themes, animated canvas backgrounds, light/dark color mode, decorative fr
 - In `ThemePickerModal`, `auto` previews using whatever resolved theme is currently on the root element (falling back to `claude`).
 - `SettingsModal` only lists 9 sections; there is a placeholder comment for a Connectors nav item, which is not mounted there.
 - `update_config` persists TOML atomically via a temp file and rename; corrupt `config.toml` files return in-memory defaults without overwriting the file on disk.
-- Config keys for appearance in `VeloxConfig` (`src-tauri/src/domain/config.rs`): `animatedBackgrounds`, `fontFamily`, `fontSize`, `completionSound`, `notifications`, `defaultCwd`. Theme, color mode, scene intensity, locale, favorite themes, and Agent Crew live in `localStorage` instead of `config.toml`.
+- Config keys for appearance and general settings in `VeloxConfig` (`src-tauri/src/domain/config.rs`): `animatedBackgrounds`, `fontFamily`, `fontSize`, `completionSound`, `completionSoundId`, `completionSoundVolume`, `customCompletionSoundName`, `notifications`, `defaultCwd`. Theme, color mode, scene intensity, locale, favorite themes, and Agent Crew live in `localStorage` instead of `config.toml`.

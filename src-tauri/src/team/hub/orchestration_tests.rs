@@ -737,8 +737,8 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     for part in [
         agents,
         "always wins",
-        "Before acting, look for a way to split the request",
-        "Stay solo for a question",
+        "how many agents does this request need, counting you?",
+        "1, just you: a question",
         "never invent parts to fill it",
         "Effort, per part: low",
         "Model, per part:",
@@ -753,7 +753,8 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     // AGY pays it on every prompt: keep it short.
     assert!(text.len() < 3_600, "{} bytes", text.len());
     let short = policy_reminder(cfg.max_workers_per_task, 1, agents);
-    assert!(short.contains(agents) && short.len() < 600, "{} bytes", short.len());
+    assert!(short.contains("how many agents it needs: 1 (just you)"));
+    assert!(short.contains(agents) && short.len() < 700, "{} bytes", short.len());
 
     cfg.balance_accounts = false;
     let off = policy_text(&cfg, 0, agents, &["claude", "agy"], Some("claude-personal"));

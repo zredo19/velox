@@ -5,7 +5,7 @@ Shows plan quota usage meters per agent account (plus custom command sources) in
 ## Features
 
 ### Built-in account usage meters
-- **What it does:** Displays compact rings or percentages in the title bar (`UsageMeters`) for each detected Claude, Codex, and Antigravity account. Hovering opens a popover with bars and reset times; clicking opens `UsageModal` to customize visibility, order, labels, thresholds, and custom sources.
+- **What it does:** Displays compact rings or percentages in the title bar (`UsageMeters`) for each Claude, Codex, and Antigravity account with an awake session (custom sources always show; when the account of a session is unknown, all of its agent show). Hovering opens a popover with bars and reset times; clicking opens `UsageModal` to customize visibility, order, labels, thresholds, and custom sources.
 - **Works like this:** The UI polls `get_usage` every `POLL_MS` (60s) only while the window is visible, while the backend caches snapshots for `refreshMinutes` (minimum 1 min; forced refresh throttled by `MIN_FORCED_REFRESH`, 30s). Narrow viewports show the fullest account first; up to `MEDIUM_WIDTH_METERS` (4) appear at `xl` width. Each provider reads its own source:
   - **Claude:** Calls `https://api.anthropic.com/api/oauth/usage` with the OAuth token from `~/.claude/.credentials.json` and each `~/.claude-<profile>/.credentials.json` (never rotates refresh tokens; expired tokens show stale last-good numbers).
   - **Codex:** Reads the newest `rate_limits` snapshot from the `RECENT_LOGS` (12) latest `*.jsonl` logs under `$CODEX_HOME/sessions` and `~/.codex-<profile>/sessions` (offline, nothing leaves the machine).

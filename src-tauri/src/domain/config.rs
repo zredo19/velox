@@ -56,6 +56,18 @@ pub struct VeloxConfig {
     #[serde(default = "default_true")]
     pub completion_sound: bool,
 
+    /// Built-in completion sound id (or `"custom"` to play the user's uploaded audio file).
+    #[serde(default = "default_completion_sound_id")]
+    pub completion_sound_id: String,
+
+    /// Completion sound volume from 0 to 100.
+    #[serde(default = "default_completion_sound_volume")]
+    pub completion_sound_volume: u8,
+
+    /// Original display filename of the user's custom completion audio (never a filesystem path).
+    #[serde(default)]
+    pub custom_completion_sound_name: Option<String>,
+
     /// Native Windows notification + taskbar flash when an agent needs input or finishes a turn
     /// while Velox is unfocused or the session is not on screen.
     #[serde(default = "default_true")]
@@ -277,6 +289,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_completion_sound_id() -> String {
+    "soft-chime".to_string()
+}
+
+fn default_completion_sound_volume() -> u8 {
+    70
+}
+
 fn default_mcp_port() -> u16 {
     43111
 }
@@ -326,6 +346,9 @@ impl Default for VeloxConfig {
             font_size: default_font_size(),
             animated_backgrounds: true,
             completion_sound: true,
+            completion_sound_id: default_completion_sound_id(),
+            completion_sound_volume: default_completion_sound_volume(),
+            custom_completion_sound_name: None,
             notifications: true,
             recent_dirs: vec![default_cwd()],
             workspaces: Vec::new(),
@@ -670,13 +693,26 @@ fullControl = true
         let legacy = VeloxConfig::load_or_default_from(&path);
         assert!(legacy.notifications);
         assert!(!legacy.completion_sound);
+        assert_eq!(legacy.completion_sound_id, "soft-chime");
+        assert_eq!(legacy.completion_sound_volume, 70);
+        assert_eq!(legacy.custom_completion_sound_name, None);
 
         let cfg = VeloxConfig {
             notifications: false,
+            completion_sound_id: "kalimba".to_string(),
+            completion_sound_volume: 42,
+            custom_completion_sound_name: Some("ping.wav".to_string()),
             ..VeloxConfig::default()
         };
         cfg.save_to(&path).unwrap();
-        assert!(!VeloxConfig::load_or_default_from(&path).notifications);
+        let reloaded = VeloxConfig::load_or_default_from(&path);
+        assert!(!reloaded.notifications);
+        assert_eq!(reloaded.completion_sound_id, "kalimba");
+        assert_eq!(reloaded.completion_sound_volume, 42);
+        assert_eq!(
+            reloaded.custom_completion_sound_name.as_deref(),
+            Some("ping.wav")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

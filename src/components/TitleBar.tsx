@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  AppWindow,
+  Chrome,
   Copy,
   FileDiff,
   Gauge,
@@ -29,7 +29,6 @@ import { useSystemTelemetrySnapshot } from "../hooks/useSystemTelemetry";
 import { useT } from "../i18n";
 import type { ColorMode } from "../themes/types";
 import type {
-  AgentKind,
   TaskTicket,
   TeamSnapshot,
   UsageConfig,
@@ -77,8 +76,8 @@ export interface TitleBarProps {
   pendingIncomingCount?: number;
   usageConfig?: UsageConfig | null;
   usageSnapshot?: UsageSnapshot | null;
-  /** Agents that have a session; the usage of the others is left out while it is at zero. */
-  usedAgents: readonly AgentKind[];
+  /** Accounts with an awake session: only their usage shows. */
+  openAccounts: readonly string[];
   onOpenUsage?: () => void;
   /** Another notice has the corner of the update card, so the update shows here. */
   updateCornerBusy: boolean;
@@ -145,7 +144,7 @@ export const TitleBar = memo(function TitleBar({
   pendingIncomingCount = 0,
   usageConfig = null,
   usageSnapshot = null,
-  usedAgents,
+  openAccounts,
   onOpenUsage,
   updateCornerBusy,
   onRestartForUpdate,
@@ -377,17 +376,17 @@ export const TitleBar = memo(function TitleBar({
           data-tauri-drag-region
           className="flex items-center justify-end gap-1.5 pr-2 h-full min-w-0 overflow-hidden *:shrink-0"
         >
+          {/* The one control that shrinks, down to its icon, before anything is clipped. */}
           {fullControlLabel && (
             <button
               type="button"
               onClick={onOpenSettings}
               title={t("titlebar.fullControl.tooltip", { label: fullControlLabel })}
               aria-label={fullControlLabel}
-              className="h-8 px-3 flex items-center gap-1.5 rounded-full bg-[var(--velox-warning-bg)] hover:brightness-110 border border-[var(--velox-warning-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-warning-text-strong)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer shrink-0"
+              className="h-8 px-3 flex items-center gap-1.5 rounded-full bg-[var(--velox-warning-bg)] hover:brightness-110 border border-[var(--velox-warning-border)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-warning-text-strong)] transition-colors duration-[var(--velox-dur-fast)] cursor-pointer min-w-[38px] shrink!"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--velox-warning)] animate-pulse motion-reduce:animate-none shrink-0" />
               <ShieldAlert className="w-3 h-3 text-[var(--velox-warning-text)] shrink-0" />
-              <span className="max-w-[180px] truncate">{fullControlLabel}</span>
+              <span className="min-w-0 max-w-[180px] truncate">{fullControlLabel}</span>
             </button>
           )}
 
@@ -413,7 +412,7 @@ export const TitleBar = memo(function TitleBar({
             <UsageMeters
               snapshot={usageSnapshot}
               config={usageConfig}
-              usedAgents={usedAgents}
+              openAccounts={openAccounts}
               onOpen={onOpenUsage}
             />
           )}
@@ -432,7 +431,7 @@ export const TitleBar = memo(function TitleBar({
               aria-pressed={browserOpen}
               className="velox-round h-7 w-7 flex items-center justify-center rounded-full active:scale-90 cursor-pointer"
             >
-              <AppWindow className="w-3.5 h-3.5" />
+              <Chrome className="w-3.5 h-3.5" />
             </button>
           )}
           {onOpenMobileSettings && (
@@ -466,17 +465,12 @@ export const TitleBar = memo(function TitleBar({
                 }
                 aria-label={t("titlebar.team.aria")}
                 aria-expanded={teamPopoverOpen}
-                className="velox-capsule velox-round h-8 px-3 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-xs)] font-mono tabular-nums cursor-pointer"
+                className="velox-capsule velox-round h-8 px-2.5 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-xs)] font-mono tabular-nums cursor-pointer"
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>
                   {onlinePeers}/{team.peers.length}
                 </span>
-                {team.watchers.length > 0 && (
-                  <span className="hidden 2xl:inline text-[var(--velox-ink-muted)]">
-                    {t("titlebar.team.watching", { count: team.watchers.length })}
-                  </span>
-                )}
                 {pendingIncomingCount > 0 && (
                   <span className="px-1.5 py-0 rounded-full bg-[var(--velox-warning-bg)] border border-[var(--velox-warning-border)] text-[var(--velox-warning-text)] text-[10px] leading-[15px]">
                     {pendingIncomingCount}
@@ -508,7 +502,7 @@ export const TitleBar = memo(function TitleBar({
               className="velox-round h-8 px-3 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-sm)] font-medium active:scale-95 cursor-pointer"
             >
               <Workflow className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden lg:inline">{t("titlebar.auto.label")}</span>
+              <span className="hidden xl:inline">{t("titlebar.auto.label")}</span>
             </button>
           )}
 
@@ -638,7 +632,7 @@ export const TitleBar = memo(function TitleBar({
                     onClick={() => runMoreAction(onToggleBrowser)}
                     className="lg:hidden w-full px-3 py-1.5 text-left text-[length:var(--velox-text-sm)] text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] flex items-center gap-2.5 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
                   >
-                    <AppWindow className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
+                    <Chrome className="w-3.5 h-3.5 text-[var(--velox-ink-secondary)] shrink-0" />
                     <span className="flex-1 truncate">{t("titlebar.browser.aria")}</span>
                     <span className="velox-kbd shrink-0">Ctrl+Shift+O</span>
                   </button>

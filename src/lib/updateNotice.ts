@@ -2,6 +2,7 @@
 // download, both show the same progress.
 import { useSyncExternalStore } from "react";
 import {
+  closedCardAfter,
   downloadUpdate,
   getActiveUpdateMockMode,
   getUpdaterStatus,
@@ -21,13 +22,14 @@ let notice: UpdateNotice | null = null;
 let canInstall: boolean | null = null;
 /** A release announced during a download. The backend announces each one once, so it is kept. */
 let announcedMeanwhile: string | null = null;
-/** The version whose corner card was closed: its next steps show in the title bar instead. */
+/** The version whose corner card was closed: it shows in the title bar instead. */
 let closedVersion: string | null = null;
 let restartHandler: () => void = () => void restartForUpdate();
 const listeners = new Set<() => void>();
 
 function setNotice(next: UpdateNotice | null): void {
   if (next === notice) return;
+  closedVersion = closedCardAfter(closedVersion, notice, next);
   notice = next;
   for (const listener of [...listeners]) listener();
 }
@@ -41,7 +43,7 @@ export function useUpdateNotice(): UpdateNotice | null {
   return useSyncExternalStore(subscribe, () => notice);
 }
 
-/** Closing the card holds for that version: a newer one opens it again. */
+/** Closing the card holds for that version until it is downloaded; a newer one opens it again. */
 export function isUpdateCardOpen(): boolean {
   return notice !== null && notice.version !== closedVersion;
 }

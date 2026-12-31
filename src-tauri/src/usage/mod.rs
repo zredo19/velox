@@ -83,7 +83,6 @@ pub struct UsageAccount {
     /// When `windows` were measured (RFC 3339).
     pub updated_at: Option<String>,
     /// Ids of other profiles on this machine signed in to this same account.
-    #[serde(skip)]
     pub aliases: Vec<String>,
     /// Set by [`UsageService::recent`]: the numbers are too old to compare accounts with.
     #[serde(skip)]

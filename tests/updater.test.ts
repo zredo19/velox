@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  closedCardAfter,
   compareVersions,
   computeProgressPercent,
   formatBytes,
@@ -145,4 +146,16 @@ test("parseUpdateMockMode parses supported query values and ignores unknown ones
   assert.equal(parseUpdateMockMode("?updateMock=ready"), "ready");
   assert.equal(parseUpdateMockMode("?updateMock=bogus"), null);
   assert.equal(parseUpdateMockMode(""), null);
+});
+
+test("a card closed during the download opens again to offer the restart", () => {
+  const downloading = { kind: "downloading", version: "1.1.0", downloaded: 1, total: 2 } as const;
+  const ready = { kind: "ready", version: "1.1.0" } as const;
+  const newer = { kind: "available", version: "1.2.0", canInstall: true, failed: false, staged: "1.1.0" } as const;
+  const failed = { ...newer, version: "1.1.0", failed: true, staged: null };
+  assert.equal(closedCardAfter("1.1.0", downloading, ready), null);
+  assert.equal(closedCardAfter("1.1.0", downloading, newer), null);
+  // Closed again, or after a failed download, it stays closed.
+  assert.equal(closedCardAfter("1.1.0", ready, ready), "1.1.0");
+  assert.equal(closedCardAfter("1.1.0", downloading, failed), "1.1.0");
 });
