@@ -40,7 +40,7 @@ export const SETTINGS_INDEX: readonly SettingIndexEntry[] = [
     section: "general",
     titleKey: "settings.sound.title",
     descKey: "settings.sound.onDesc",
-    keywords: "sound audio chime bell sonido aviso terminar volumen",
+    keywords: "sound audio chime bell marimba kalimba droplet chord ping custom file tone volume sonido aviso terminar volumen tono timbre archivo propio mp3 wav ogg m4a",
   },
   {
     id: "general-notifications",
@@ -352,6 +352,8 @@ export interface PortableVeloxSettings {
   fontSize: number;
   animatedBackgrounds: boolean;
   completionSound: boolean;
+  completionSoundId?: string;
+  completionSoundVolume?: number;
   notifications: boolean;
   usage: PortableUsageSettings;
   orchestration?: {
@@ -403,6 +405,8 @@ export function buildSettingsExport(
     fontSize: config.fontSize,
     animatedBackgrounds: config.animatedBackgrounds,
     completionSound: config.completionSound,
+    completionSoundId: config.completionSoundId,
+    completionSoundVolume: config.completionSoundVolume,
     notifications: config.notifications,
     usage: {
       enabled: config.usage.enabled,
@@ -532,6 +536,19 @@ export function parseSettingsImport(rawJson: string): SettingsImportResult {
   }
   if (typeof s.completionSound === "boolean") {
     configPatch.completionSound = s.completionSound;
+    appliedCount++;
+  }
+  if (typeof s.completionSoundId === "string" && s.completionSoundId.trim().length > 0 && s.completionSoundId.length <= 40) {
+    configPatch.completionSoundId = s.completionSoundId.trim();
+    appliedCount++;
+  }
+  if (
+    typeof s.completionSoundVolume === "number" &&
+    Number.isInteger(s.completionSoundVolume) &&
+    s.completionSoundVolume >= 0 &&
+    s.completionSoundVolume <= 100
+  ) {
+    configPatch.completionSoundVolume = s.completionSoundVolume;
     appliedCount++;
   }
   if (typeof s.notifications === "boolean") {

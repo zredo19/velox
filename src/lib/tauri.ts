@@ -212,6 +212,9 @@ function createDevMockApi() {
     fontSize: 13,
     animatedBackgrounds: true,
     completionSound: true,
+    completionSoundId: "soft-chime",
+    completionSoundVolume: 70,
+    customCompletionSoundName: null,
     notifications: true,
     recentDirs: [
       "C:\\Users\\dev\\Projects\\velox",
@@ -719,6 +722,11 @@ function createDevMockApi() {
       config = { ...next };
       return { ...config };
     },
+    saveCustomCompletionSound: async (filename: string, _bytes: Uint8Array) => {
+      return filename.split(/[/\\]/).pop() || filename;
+    },
+    readCustomCompletionSound: async (): Promise<ArrayBuffer | null> => null,
+    deleteCustomCompletionSound: async () => {},
     getTeamStatus: async (): Promise<TeamSnapshot> => {
       const mockId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
       const dn = config.team.displayName.trim();
@@ -1226,6 +1234,18 @@ const tauriApi = {
   getConfig: () => invoke<VeloxConfig>("get_config"),
   updateConfig: (config: VeloxConfig) =>
     invoke<VeloxConfig>("update_config", { config }),
+  saveCustomCompletionSound: (filename: string, bytes: Uint8Array) =>
+    invoke<string>("save_custom_completion_sound", {
+      filename,
+      bytes: Array.from(bytes),
+    }),
+  readCustomCompletionSound: async (): Promise<ArrayBuffer | null> => {
+    const raw = await invoke<number[] | null>("read_custom_completion_sound");
+    if (!raw || raw.length === 0) return null;
+    return new Uint8Array(raw).buffer;
+  },
+  deleteCustomCompletionSound: () =>
+    invoke<void>("delete_custom_completion_sound"),
 
   // Velox Online (team)
   getTeamStatus: () => invoke<TeamSnapshot>("get_team_status"),

@@ -38,6 +38,7 @@ import { closeAllSessions, summarizeCloseAll } from "./lib/closeAllSessions";
 import type { AgentActivity } from "./lib/agentActivity";
 import { setSessionWorking } from "./lib/sessionProgressStore";
 import {
+  configureCompletionSound,
   playCompletionSound,
   shouldMarkSessionCompleted,
   shouldPlayCompletionSound,
@@ -409,6 +410,14 @@ export function App() {
   });
 
   useEffect(() => unlockCompletionSound(), []);
+
+  useEffect(() => {
+    configureCompletionSound({
+      soundId: config?.completionSoundId,
+      volume: config?.completionSoundVolume,
+      loadCustomBytes: veloxApi.readCustomCompletionSound,
+    });
+  }, [config?.completionSoundId, config?.completionSoundVolume]);
 
   // A session whose context filled up now continues in a fresh one: follow it if it was on screen.
   const relayStateRef = useRef({ activeSessionId, sessions, selectSession });

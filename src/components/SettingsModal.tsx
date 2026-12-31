@@ -26,8 +26,6 @@ import {
   Sparkles,
   Type,
   Users,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -38,7 +36,6 @@ import {
   type LocalePreference,
   type MessageKey,
 } from "../i18n";
-import { playCompletionSound } from "../lib/completionSound";
 import { openConnectorsPanel } from "../lib/connectors";
 import { getErrorMessage } from "../lib/errors";
 import { setShowAgentCrew, useShowAgentCrew } from "../lib/agentCrewPref";
@@ -71,6 +68,7 @@ import {
 } from "../lib/settingsSearch";
 import { Badge, IconButton, ModalShell } from "./ui";
 import { AboutSettingsSection } from "./settings/AboutSettingsSection";
+import { CompletionSoundSettings } from "./settings/CompletionSoundSettings";
 import { KeepAwakeSettings } from "./settings/KeepAwakeSettings";
 import { VeloxLogo } from "./icons/AgentIcons";
 import {
@@ -685,32 +683,17 @@ export function SettingsModal({
                 />
 
                 {/* Sound */}
-                <SettingRow
+                <CompletionSoundSettings
                   settingId="general-sound"
                   highlighted={highlightedId === "general-sound"}
-                  icon={soundEnabled ? <Volume2 /> : <VolumeX />}
-                  iconTone={soundEnabled ? "accent" : "muted"}
-                  title={t("settings.sound.title")}
-                  description={
-                    soundEnabled ? t("settings.sound.onDesc") : t("settings.sound.offDesc")
-                  }
-                  control={
-                    <div className="flex items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => playCompletionSound(true)}
-                        title={t("settings.sound.testTooltip")}
-                        className="h-7 px-2.5 rounded-[var(--velox-radius-sm)] velox-settings-btn border text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
-                      >
-                        <Volume2 className="w-3 h-3" />
-                        <span>{t("settings.sound.test")}</span>
-                      </button>
-                      <ToggleSwitch
-                        checked={soundEnabled}
-                        ariaLabel={t("settings.sound.title")}
-                        onChange={(next) => void handleToggleSound(next)}
-                      />
-                    </div>
+                  enabled={soundEnabled}
+                  soundId={draft.completionSoundId}
+                  volume={draft.completionSoundVolume}
+                  customSoundName={draft.customCompletionSoundName}
+                  onToggleEnabled={(next) => void handleToggleSound(next)}
+                  onChangeSound={(patch) => updateImmediate(patch)}
+                  onChangeVolumeDebounced={(vol) =>
+                    updateDebounced({ completionSoundVolume: vol })
                   }
                 />
 

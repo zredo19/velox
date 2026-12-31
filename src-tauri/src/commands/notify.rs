@@ -23,6 +23,12 @@ pub const ACTIVATED_EVENT: &str = "velox://notification-activated";
 const DISPLAY_NAME: &str = "Velox";
 const ICON_FILE: &str = "notification-icon.png";
 const ICON_PNG: &[u8] = include_bytes!("../../icons/128x128.png");
+const CUSTOM_SOUND_DIR: &str = "sounds";
+const CUSTOM_SOUND_STEM: &str = "completion-sound";
+const CUSTOM_SOUND_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "m4a"];
+/// Maximum accepted custom completion sound size (5 MB).
+pub const CUSTOM_SOUND_MAX_BYTES: usize = 5 * 1024 * 1024;
+const CUSTOM_SOUND_MAX_NAME_CHARS: usize = 120;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,6 +191,118 @@ pub fn notify_attention(
     }
 }
 
+fn custom_sound_dir() -> std::path::PathBuf {
+    crate::domain::config::velox_config_dir().join(CUSTOM_SOUND_DIR)
+}
+
+/// Validates extension and size, returning the canonical lowercase extension and a sanitized
+/// display filename (basename only, never a filesystem path).
+pub fn validate_custom_sound(
+    filename: &str,
+    bytes_len: usize,
+) -> Result<(&'static str, String), String> {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(CUSTOM_SOUND_MAX_NAME_CHARS)
+        .collect();
+    let ext = clean
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let canonical_ext = CUSTOM_SOUND_EXTENSIONS
+        .iter()
+        .copied()
+        .find(|allowed| *allowed == ext)
+        .ok_or_else(|| "Unsupported audio format. Use mp3, wav, ogg, or m4a.".to_string())?;
+    if bytes_len == 0 {
+        return Err("Audio file is empty.".to_string());
+    }
+    if bytes_len > CUSTOM_SOUND_MAX_BYTES {
+        return Err("Audio file is too large (max 5 MB).".to_string());
+    }
+    Ok((canonical_ext, clean))
+}
+
+fn save_custom_sound_to(
+    dir: &std::path::Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let (ext, display_name) = validate_custom_sound(filename, bytes.len())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let target = dir.join(format!("{CUSTOM_SOUND_STEM}.{ext}"));
+    let tmp = dir.join(format!("{CUSTOM_SOUND_STEM}.{ext}.tmp"));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &target)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    for other_ext in CUSTOM_SOUND_EXTENSIONS {
+        if *other_ext != ext {
+            let old = dir.join(format!("{CUSTOM_SOUND_STEM}.{other_ext}"));
+            if old.exists() {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+    }
+    Ok(display_name)
+}
+
+fn read_custom_sound_from(dir: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    for ext in CUSTOM_SOUND_EXTENSIONS {
+        let path = dir.join(format!("{CUSTOM_SOUND_STEM}.{ext}"));
+        if path.is_file() {
+            let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            if len == 0 || len > CUSTOM_SOUND_MAX_BYTES as u64 {
+                return Err("Stored custom sound file exceeds size limits.".to_string());
+            }
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+fn delete_custom_sound_from(dir: &std::path::Path) -> Result<(), String> {
+    for ext in CUSTOM_SOUND_EXTENSIONS {
+        let path = dir.join(format!("{CUSTOM_SOUND_STEM}.{ext}"));
+        if path.exists() {
+            std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Validates and stores the user's custom completion audio inside Velox's app data folder.
+/// Never reads an arbitrary path; receives file bytes directly from the UI picker.
+#[tauri::command]
+pub fn save_custom_completion_sound(filename: String, bytes: Vec<u8>) -> Result<String, String> {
+    save_custom_sound_to(&custom_sound_dir(), &filename, &bytes)
+}
+
+/// Reads the stored custom completion audio bytes from Velox's app data folder.
+/// Takes no path argument so arbitrary filesystem reads are impossible.
+#[tauri::command]
+pub fn read_custom_completion_sound() -> Result<Option<Vec<u8>>, String> {
+    read_custom_sound_from(&custom_sound_dir())
+}
+
+/// Deletes any stored custom completion audio from Velox's app data folder.
+#[tauri::command]
+pub fn delete_custom_completion_sound() -> Result<(), String> {
+    delete_custom_sound_from(&custom_sound_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +342,55 @@ mod tests {
             file_uri(std::path::Path::new(r"C:\Users\x\AppData\Local\dev.velox.ade\i.png")),
             "file:///C:/Users/x/AppData/Local/dev.velox.ade/i.png"
         );
+    }
+
+    #[test]
+    fn validate_custom_sound_accepts_allowed_extensions_and_strips_paths() {
+        let (ext, name) = validate_custom_sound(r"C:\fakepath\My Chime.WAV", 1024).unwrap();
+        assert_eq!(ext, "wav");
+        assert_eq!(name, "My Chime.WAV");
+
+        let (ext2, name2) =
+            validate_custom_sound("/tmp/sub/alert.mp3", CUSTOM_SOUND_MAX_BYTES).unwrap();
+        assert_eq!(ext2, "mp3");
+        assert_eq!(name2, "alert.mp3");
+
+        assert!(validate_custom_sound("note.ogg", 42).is_ok());
+        assert!(validate_custom_sound("tone.m4a", 42).is_ok());
+    }
+
+    #[test]
+    fn validate_custom_sound_rejects_bad_format_empty_and_oversize() {
+        assert!(validate_custom_sound("malware.exe", 100).is_err());
+        assert!(validate_custom_sound("noext", 100).is_err());
+        assert!(validate_custom_sound("empty.wav", 0).is_err());
+        assert!(validate_custom_sound("huge.mp3", CUSTOM_SOUND_MAX_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn custom_sound_save_replace_read_and_delete_round_trip() {
+        let dir = std::env::temp_dir().join(format!("velox-sound-test-{}", uuid::Uuid::new_v4()));
+        assert_eq!(read_custom_sound_from(&dir).unwrap(), None);
+
+        let name1 = save_custom_sound_to(&dir, "first.wav", b"RIFFfake").unwrap();
+        assert_eq!(name1, "first.wav");
+        assert_eq!(
+            read_custom_sound_from(&dir).unwrap().as_deref(),
+            Some(&b"RIFFfake"[..])
+        );
+
+        // Replacing with a different extension removes the previous file.
+        let name2 = save_custom_sound_to(&dir, r"D:\audio\second.mp3", b"ID3fake").unwrap();
+        assert_eq!(name2, "second.mp3");
+        assert!(!dir.join("completion-sound.wav").exists());
+        assert!(dir.join("completion-sound.mp3").exists());
+        assert_eq!(
+            read_custom_sound_from(&dir).unwrap().as_deref(),
+            Some(&b"ID3fake"[..])
+        );
+
+        delete_custom_sound_from(&dir).unwrap();
+        assert_eq!(read_custom_sound_from(&dir).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
