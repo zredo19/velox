@@ -199,6 +199,7 @@ export function SettingsModal({
   const pendingConfigRef = useRef<VeloxConfig | null>(null);
   const latestConfigRef = useRef(config);
   latestConfigRef.current = config;
+  const mountedRef = useRef(true);
   // What the panel shows now, for updates that end after an await (a file upload, a dialog).
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -210,11 +211,6 @@ export function SettingsModal({
 
       const teamCfg = next.team ?? DEFAULT_TEAM_CONFIG;
       const teamCheck = validateTeamConfig(teamCfg);
-      if (!teamCheck.valid) {
-        setSaveError(teamCheck.summaryError);
-        return;
-      }
-
       const normalizedTeam = {
         ...teamCfg,
         displayName: teamCfg.displayName.trim(),
@@ -231,11 +227,12 @@ export function SettingsModal({
         ...next,
         recentDirs: stored?.recentDirs ?? next.recentDirs,
         workspaces: stored?.workspaces ?? next.workspaces,
-        team: normalizedTeam,
+        // An unfinished team entry waits in the panel; it does not hold back the other settings.
+        team: teamCheck.valid ? normalizedTeam : (stored?.team ?? DEFAULT_TEAM_CONFIG),
       };
 
       setSaveState("saving");
-      setSaveError(null);
+      setSaveError(teamCheck.valid ? null : teamCheck.summaryError);
       try {
         await onSave(payload);
         setSaveState("saved");
@@ -273,7 +270,9 @@ export function SettingsModal({
   }, [onClose, persistNow]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       window.clearTimeout(debounceTimerRef.current);
       window.clearTimeout(savedBadgeTimerRef.current);
       window.clearTimeout(highlightTimerRef.current);
@@ -428,8 +427,18 @@ export function SettingsModal({
     return next;
   };
 
+  /** The panel closed before the change was ready, so its draft is old: change only this. */
+  const saveAfterClose = async (patch: Partial<VeloxConfig>) => {
+    try {
+      await onSave({ ...(await veloxApi.getConfig()), ...patch });
+    } catch (err) {
+      console.error("Could not save a setting after closing the panel", err);
+    }
+  };
+
   const updateImmediate = (patch: Partial<VeloxConfig>) => {
-    void persistNow(applyPatch(patch));
+    if (mountedRef.current) void persistNow(applyPatch(patch));
+    else void saveAfterClose(patch);
   };
 
   const updateDebounced = (patch: Partial<VeloxConfig>) => {

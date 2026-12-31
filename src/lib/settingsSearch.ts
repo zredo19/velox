@@ -1,6 +1,7 @@
 // == Lane S == Pure search model, keyboard nav helper, and secret-free JSON export/import
 // for SettingsModal. Zero Tauri/React imports so `node --test` can run directly.
 import type { UsageDisplay, VeloxConfig } from "../types/ipc";
+import { CUSTOM_SOUND_ID, isBuiltinSoundId } from "./completionSound.ts";
 
 export type SettingsSectionId =
   | "general"
@@ -405,7 +406,9 @@ export function buildSettingsExport(
     fontSize: config.fontSize,
     animatedBackgrounds: config.animatedBackgrounds,
     completionSound: config.completionSound,
-    completionSoundId: config.completionSoundId,
+    // The user's own audio stays on this PC, so another one could not play it.
+    completionSoundId:
+      config.completionSoundId === CUSTOM_SOUND_ID ? undefined : config.completionSoundId,
     completionSoundVolume: config.completionSoundVolume,
     notifications: config.notifications,
     usage: {
@@ -538,8 +541,8 @@ export function parseSettingsImport(rawJson: string): SettingsImportResult {
     configPatch.completionSound = s.completionSound;
     appliedCount++;
   }
-  if (typeof s.completionSoundId === "string" && s.completionSoundId.trim().length > 0 && s.completionSoundId.length <= 40) {
-    configPatch.completionSoundId = s.completionSoundId.trim();
+  if (typeof s.completionSoundId === "string" && isBuiltinSoundId(s.completionSoundId)) {
+    configPatch.completionSoundId = s.completionSoundId;
     appliedCount++;
   }
   if (

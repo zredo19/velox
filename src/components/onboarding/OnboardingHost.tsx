@@ -118,7 +118,8 @@ export const OnboardingHost = memo(function OnboardingHost({
     setOpen(false);
   }, [startedCount, open]);
 
-  // Start the pending tour once the agent installer finishes.
+  // Start the pending tour once the agent installer finishes. A very short install ends before it
+  // counts as started, so that count matters here too.
   useEffect(() => {
     if (!isTourPendingAfterInstall()) return;
     const hasRunning = jobs.some((j) => j.phase === "running");
@@ -128,7 +129,7 @@ export const OnboardingHost = memo(function OnboardingHost({
     if (!isTourCompleted()) {
       setTourPending(true);
     }
-  }, [jobs]);
+  }, [jobs, startedCount]);
 
   // Start a queued tour only when no modal/scrim is open.
   useEffect(() => {

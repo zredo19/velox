@@ -198,6 +198,17 @@ test("buildSettingsExport strips secrets, peers, mobile config, custom commands,
   assert.equal(payload.settings.completionSoundVolume, 65);
 });
 
+test("a custom completion sound is not carried to another PC", () => {
+  const payload = buildSettingsExport({ ...sampleConfig(), completionSoundId: "custom" });
+  assert.equal(payload.settings.completionSoundId, undefined);
+  for (const completionSoundId of ["custom", "unknown-sound", ""]) {
+    const res = parseSettingsImport(
+      JSON.stringify({ ...payload, settings: { ...payload.settings, completionSoundId } }),
+    );
+    assert.equal(res.ok && "completionSoundId" in res.configPatch, false, completionSoundId);
+  }
+});
+
 test("parseSettingsImport round-trips valid exports and rejects invalid or out-of-range inputs", () => {
   const payload = buildSettingsExport(sampleConfig(), {
     language: "en",

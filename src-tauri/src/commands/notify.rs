@@ -204,12 +204,7 @@ pub fn validate_custom_sound(
     bytes_len: usize,
 ) -> Result<(&'static str, String), String> {
     let base = filename.rsplit(['/', '\\']).next().unwrap_or("").trim();
-    let clean: String = base
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(CUSTOM_SOUND_MAX_NAME_CHARS)
-        .collect();
-    let ext = clean
+    let ext = base
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
@@ -224,7 +219,12 @@ pub fn validate_custom_sound(
     if bytes_len > CUSTOM_SOUND_MAX_BYTES {
         return Err("Audio file is too large (max 5 MB).".to_string());
     }
-    Ok((canonical_ext, clean))
+    let display_name = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(CUSTOM_SOUND_MAX_NAME_CHARS)
+        .collect();
+    Ok((canonical_ext, display_name))
 }
 
 fn save_custom_sound_to(
@@ -260,19 +260,24 @@ fn save_custom_sound_to(
     Ok(display_name)
 }
 
+/// The newest one: a replaced sound of another format stays there if it could not be deleted.
+fn stored_custom_sound(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    CUSTOM_SOUND_EXTENSIONS
+        .iter()
+        .map(|ext| dir.join(format!("{CUSTOM_SOUND_STEM}.{ext}")))
+        .filter(|path| path.is_file())
+        .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
+}
+
 fn read_custom_sound_from(dir: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
-    for ext in CUSTOM_SOUND_EXTENSIONS {
-        let path = dir.join(format!("{CUSTOM_SOUND_STEM}.{ext}"));
-        if path.is_file() {
-            let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            if len == 0 || len > CUSTOM_SOUND_MAX_BYTES as u64 {
-                return Err("Stored custom sound file exceeds size limits.".to_string());
-            }
-            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            return Ok(Some(bytes));
-        }
+    let Some(path) = stored_custom_sound(dir) else {
+        return Ok(None);
+    };
+    let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    if len == 0 || len > CUSTOM_SOUND_MAX_BYTES as u64 {
+        return Err("Stored custom sound file exceeds size limits.".to_string());
     }
-    Ok(None)
+    std::fs::read(&path).map(Some).map_err(|e| e.to_string())
 }
 
 fn delete_custom_sound_from(dir: &std::path::Path) -> Result<(), String> {
@@ -382,6 +387,27 @@ mod tests {
 
         assert!(validate_custom_sound("note.ogg", 42).is_ok());
         assert!(validate_custom_sound("tone.m4a", 42).is_ok());
+    }
+
+    #[test]
+    fn validate_custom_sound_shortens_a_long_name_without_losing_its_format() {
+        let (ext, name) =
+            validate_custom_sound(&format!("{}.mp3", "a".repeat(200)), 1024).unwrap();
+        assert_eq!(ext, "mp3");
+        assert_eq!(name.chars().count(), CUSTOM_SOUND_MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn a_replaced_sound_that_could_not_be_deleted_does_not_come_back() {
+        let dir = std::env::temp_dir().join(format!("velox-sound-test-{}", uuid::Uuid::new_v4()));
+        save_custom_sound_to(&dir, "new.wav", b"new").unwrap();
+        let old = dir.join("completion-sound.mp3");
+        std::fs::write(&old, b"old").unwrap();
+        let years_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let file = std::fs::File::options().write(true).open(&old).unwrap();
+        file.set_modified(years_ago).unwrap();
+        assert_eq!(read_custom_sound_from(&dir).unwrap().as_deref(), Some(&b"new"[..]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

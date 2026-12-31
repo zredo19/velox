@@ -42,10 +42,14 @@ export const BUILTIN_SOUNDS: readonly BuiltinSoundMeta[] = [
 const BUILTIN_ID_SET = new Set<string>(BUILTIN_SOUNDS.map((s) => s.id));
 const CUSTOM_EXT_SET = new Set<string>(CUSTOM_SOUND_EXTENSIONS);
 
+export function isBuiltinSoundId(id: string): id is BuiltinSoundId {
+  return BUILTIN_ID_SET.has(id);
+}
+
 export function resolveCompletionSoundId(id?: string | null): CompletionSoundId {
   if (!id) return DEFAULT_COMPLETION_SOUND_ID;
   if (id === CUSTOM_SOUND_ID) return CUSTOM_SOUND_ID;
-  if (BUILTIN_ID_SET.has(id)) return id as BuiltinSoundId;
+  if (isBuiltinSoundId(id)) return id;
   return DEFAULT_COMPLETION_SOUND_ID;
 }
 

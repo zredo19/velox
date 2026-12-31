@@ -283,7 +283,8 @@ export function CompletionSoundSettings({
                 role="radio"
                 aria-checked={isSelected}
                 tabIndex={enabled ? tabIndex : -1}
-                disabled={!enabled}
+                // While a file is saved or removed, that change decides the selected sound.
+                disabled={!enabled || busy}
                 onClick={() => selectBuiltin(sound.id)}
                 onKeyDown={(e) => handleRadioKeyDown(e, idx)}
                 className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-[var(--velox-radius-md)] border text-left motion-safe:transition-colors motion-safe:duration-[var(--velox-dur-fast)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--velox-accent)]/60 ${
