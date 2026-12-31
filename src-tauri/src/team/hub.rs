@@ -2296,7 +2296,7 @@ impl TeamHub {
         }
 
         // Always verify readiness before writing (covers freshly woken, Starting, and Blocked tabs).
-        let started_wait = Instant::now();
+        let mut started_wait = Instant::now();
         loop {
             if self.shutting_down.load(Ordering::SeqCst) {
                 let msg = "Velox is shutting down".to_string();
@@ -2364,6 +2364,10 @@ impl TeamHub {
                                 &preview,
                                 true,
                             );
+                        }
+                        if self.sessions.user_is_typing(&session.id) {
+                            // However long the user takes to write, the task is not lost.
+                            started_wait = Instant::now();
                         }
                         if started_wait.elapsed() >= LOCAL_QUEUE_TIMEOUT {
                             self.fail_remote_task_delivery(
@@ -3356,13 +3360,13 @@ impl TeamHub {
                             _ => "The agent is not running in this tab".to_string(),
                         };
                         if self.sessions.user_is_typing(&s.id) {
-                            // However long the user takes to write, the message is not lost.
+                            // However long the user takes to write, no message is lost.
                             let mut queues =
                                 self.local_queues.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(front) =
-                                queues.get_mut(&target_id).and_then(|q| q.pending.front_mut())
-                            {
-                                front.enqueued_at = Instant::now();
+                            if let Some(queue) = queues.get_mut(&target_id) {
+                                for waiting in &mut queue.pending {
+                                    waiting.enqueued_at = Instant::now();
+                                }
                             }
                             None
                         } else if enqueued_at.elapsed() >= LOCAL_QUEUE_TIMEOUT {

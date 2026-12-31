@@ -548,35 +548,40 @@ async fn a_message_waits_while_the_user_writes_and_never_times_out() {
     fake.typing.lock().unwrap().insert("boss".to_string());
     let (done_tx, done_rx) = oneshot::channel();
     let expired = Instant::now().checked_sub(LOCAL_QUEUE_TIMEOUT).unwrap();
-    let waiting = QueuedLocalMessage {
-        message_id: "m1".to_string(),
+    let waiting = |id: &str, done_tx| QueuedLocalMessage {
+        message_id: id.to_string(),
         from_session_id: Some("w1".to_string()),
         from_title: "Worker".to_string(),
         to_session_id: "boss".to_string(),
         to_title: "Boss".to_string(),
-        payload: "avance importante".to_string(),
+        payload: format!("avance {id}"),
         preview: "avance".to_string(),
         woke_up: false,
         waiting_after_wake: false,
         enqueued_at: expired,
         agent_only: false,
-        done_tx: Some(done_tx),
+        done_tx,
     };
     hub.local_queues.lock().unwrap().insert(
         "boss".to_string(),
         TargetLocalQueue {
-            pending: VecDeque::from([waiting]),
+            pending: VecDeque::from([waiting("m1", None), waiting("m2", Some(done_tx))]),
             worker_running: true,
         },
     );
     let drain = tokio::spawn(Arc::clone(&hub).drain_local_queue("boss".to_string()));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(written(&fake, "boss"), "", "nothing is typed over the user's text");
+    let recent = hub.local_queues.lock().unwrap()["boss"]
+        .pending
+        .iter()
+        .all(|m| m.enqueued_at.elapsed() < LOCAL_QUEUE_TIMEOUT);
+    assert!(recent, "the ones behind the first do not time out either");
 
     fake.typing.lock().unwrap().clear();
     done_rx.await.unwrap().unwrap();
     drain.await.unwrap();
-    assert!(written(&fake, "boss").contains("avance importante"));
+    assert!(written(&fake, "boss").contains("avance m1"));
 }
 
 #[tokio::test]

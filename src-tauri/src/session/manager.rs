@@ -1766,7 +1766,24 @@ impl SessionManager {
         Ok(updated)
     }
 
+    /// Input that does not come from the user's own pane: what Velox types, a phone, a teammate.
     pub fn write_pty_bytes(&self, session_id: &str, data: &[u8]) -> VeloxResult<()> {
+        self.write_pty_raw(session_id, data)?;
+        // Its Enter or Ctrl+C empties the prompt, with whatever the user had there.
+        if data.ends_with(b"\r") || data == b"\x03" {
+            self.forget_draft(session_id);
+        }
+        Ok(())
+    }
+
+    fn forget_draft(&self, session_id: &str) {
+        self.drafts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    fn write_pty_raw(&self, session_id: &str, data: &[u8]) -> VeloxResult<()> {
         self.touch_activity(session_id);
         if data.contains(&b'\r') || data.contains(&b'\n') {
             let now_ms = Utc::now().timestamp_millis();
@@ -1787,15 +1804,27 @@ impl SessionManager {
         self.pty.write(session_id, data)
     }
 
-    /// Input from the user's own terminal pane. What Velox types goes through `write_pty_bytes`.
+    /// Input from the user's own terminal pane. Anything else goes through `write_pty_bytes`.
     pub fn write_pty(&self, session_id: &str, data: &str) -> VeloxResult<()> {
+        let shell = self
+            .sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.id == session_id)
+            .is_some_and(|s| s.active_agent.unwrap_or(s.agent_kind) == AgentKind::Shell);
         self.drafts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(session_id.to_string())
             .or_default()
-            .on_input(data, Instant::now());
-        self.write_pty_bytes(session_id, data.as_bytes())
+            .on_input(data, shell, Instant::now());
+        let written = self.write_pty_raw(session_id, data.as_bytes());
+        if written.is_err() {
+            // The text never reached the terminal.
+            self.forget_draft(session_id);
+        }
+        written
     }
 
     /// The user is writing there: typing a message now would mix both texts and send them.
