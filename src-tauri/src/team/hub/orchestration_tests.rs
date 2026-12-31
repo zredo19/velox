@@ -10,6 +10,8 @@ struct FakeSessions {
     writes: Mutex<HashMap<String, Vec<u8>>>,
     /// Sessions whose terminal takes no input.
     broken: Mutex<HashSet<String>>,
+    /// Sessions where the user has unsent text.
+    typing: Mutex<HashSet<String>>,
     /// Pastes into the fresh session that its agent, still loading, will drop.
     dropped_pastes: Mutex<usize>,
     cfg: Mutex<OrchestrationConfig>,
@@ -57,6 +59,9 @@ impl LocalSessions for FakeSessions {
     }
     fn is_pty_alive(&self, _: &str) -> bool {
         true
+    }
+    fn user_is_typing(&self, id: &str) -> bool {
+        self.typing.lock().unwrap().contains(id)
     }
     fn wake_session(&self, id: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
         Err(VeloxError::SessionNotFound(id.to_string()))
@@ -116,6 +121,7 @@ fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
         sessions: Mutex::new(vec![record("boss", "Boss"), worker]),
         writes: Mutex::new(HashMap::new()),
         broken: Mutex::new(HashSet::new()),
+        typing: Mutex::new(HashSet::new()),
         dropped_pastes: Mutex::new(0),
         cfg: Mutex::new(OrchestrationConfig {
             auto_orchestrate: true,
@@ -534,6 +540,48 @@ async fn messages_already_waiting_for_the_old_session_reach_the_fresh_one() {
     done_rx.await.unwrap().unwrap();
     drain.await.unwrap();
     assert!(written(&fake, "fresh-1").contains("avance importante"));
+}
+
+#[tokio::test]
+async fn a_message_waits_while_the_user_writes_and_never_times_out() {
+    let (fake, hub) = setup();
+    fake.typing.lock().unwrap().insert("boss".to_string());
+    let (done_tx, done_rx) = oneshot::channel();
+    let expired = Instant::now().checked_sub(LOCAL_QUEUE_TIMEOUT).unwrap();
+    let waiting = |id: &str, done_tx| QueuedLocalMessage {
+        message_id: id.to_string(),
+        from_session_id: Some("w1".to_string()),
+        from_title: "Worker".to_string(),
+        to_session_id: "boss".to_string(),
+        to_title: "Boss".to_string(),
+        payload: format!("avance {id}"),
+        preview: "avance".to_string(),
+        woke_up: false,
+        waiting_after_wake: false,
+        enqueued_at: expired,
+        agent_only: false,
+        done_tx,
+    };
+    hub.local_queues.lock().unwrap().insert(
+        "boss".to_string(),
+        TargetLocalQueue {
+            pending: VecDeque::from([waiting("m1", None), waiting("m2", Some(done_tx))]),
+            worker_running: true,
+        },
+    );
+    let drain = tokio::spawn(Arc::clone(&hub).drain_local_queue("boss".to_string()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(written(&fake, "boss"), "", "nothing is typed over the user's text");
+    let recent = hub.local_queues.lock().unwrap()["boss"]
+        .pending
+        .iter()
+        .all(|m| m.enqueued_at.elapsed() < LOCAL_QUEUE_TIMEOUT);
+    assert!(recent, "the ones behind the first do not time out either");
+
+    fake.typing.lock().unwrap().clear();
+    done_rx.await.unwrap().unwrap();
+    drain.await.unwrap();
+    assert!(written(&fake, "boss").contains("avance m1"));
 }
 
 #[tokio::test]

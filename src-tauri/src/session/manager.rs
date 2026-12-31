@@ -13,6 +13,7 @@ use crate::domain::session::{
 use crate::mcp::gateway::McpGatewayManager;
 use crate::pty::manager::{ExitCallback, OutputCallback, PtyManager, StreamPos};
 use crate::session::bootstrap::velox_cli_bin_dir;
+use crate::session::draft::Draft;
 use crate::session::detector::{
     agent_session_belongs_to_cwd, agy_conversation_exists, check_agent_session_resumable,
     claude_profile_from_transcript_path, detect_status_from_output,
@@ -55,6 +56,8 @@ pub struct SessionManager {
     last_activity: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
     started_at: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
     enter_timestamps: Arc<Mutex<HashMap<String, VecDeque<i64>>>>,
+    /// What the user is writing in each terminal; see [`Self::user_is_typing`].
+    drafts: Mutex<HashMap<String, Draft>>,
     shutting_down: Arc<AtomicBool>,
     /// Guards against overwriting disk state with an empty list if startup load failed.
     persistence_blocked: Arc<AtomicBool>,
@@ -173,6 +176,7 @@ impl SessionManager {
             last_activity: Arc::new(RwLock::new(HashMap::new())),
             started_at: Arc::new(Mutex::new(HashMap::new())),
             enter_timestamps: Arc::new(Mutex::new(HashMap::new())),
+            drafts: Mutex::new(HashMap::new()),
             shutting_down: Arc::new(AtomicBool::new(false)),
             persistence_blocked: Arc::new(AtomicBool::new(persistence_blocked)),
             sessions_restored,
@@ -997,6 +1001,10 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&session_id);
+        self.drafts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&session_id);
         remove_agent_link(&session_id);
 
         let launch = match record.agent_session_id.as_deref() {
@@ -1367,6 +1375,10 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
+        self.drafts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
         remove_agent_link(session_id);
 
         let spec = self.prepare_spawn_spec(
@@ -1609,6 +1621,10 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
+        self.drafts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
         remove_session_files(session_id);
         self.persist_current_sessions();
         Ok(())
@@ -1750,7 +1766,24 @@ impl SessionManager {
         Ok(updated)
     }
 
+    /// Input that does not come from the user's own pane: what Velox types, a phone, a teammate.
     pub fn write_pty_bytes(&self, session_id: &str, data: &[u8]) -> VeloxResult<()> {
+        self.write_pty_raw(session_id, data)?;
+        // Its Enter or Ctrl+C empties the prompt, with whatever the user had there.
+        if data.ends_with(b"\r") || data == b"\x03" {
+            self.forget_draft(session_id);
+        }
+        Ok(())
+    }
+
+    fn forget_draft(&self, session_id: &str) {
+        self.drafts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    fn write_pty_raw(&self, session_id: &str, data: &[u8]) -> VeloxResult<()> {
         self.touch_activity(session_id);
         if data.contains(&b'\r') || data.contains(&b'\n') {
             let now_ms = Utc::now().timestamp_millis();
@@ -1771,8 +1804,36 @@ impl SessionManager {
         self.pty.write(session_id, data)
     }
 
+    /// Input from the user's own terminal pane. Anything else goes through `write_pty_bytes`.
     pub fn write_pty(&self, session_id: &str, data: &str) -> VeloxResult<()> {
-        self.write_pty_bytes(session_id, data.as_bytes())
+        let shell = self
+            .sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.id == session_id)
+            .is_some_and(|s| s.active_agent.unwrap_or(s.agent_kind) == AgentKind::Shell);
+        self.drafts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(session_id.to_string())
+            .or_default()
+            .on_input(data, shell, Instant::now());
+        let written = self.write_pty_raw(session_id, data.as_bytes());
+        if written.is_err() {
+            // The text never reached the terminal.
+            self.forget_draft(session_id);
+        }
+        written
+    }
+
+    /// The user is writing there: typing a message now would mix both texts and send them.
+    pub fn user_is_typing(&self, session_id: &str) -> bool {
+        self.drafts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .is_some_and(|draft| draft.holds_messages(Instant::now()))
     }
 
     pub fn resize_pty(&self, session_id: &str, cols: u16, rows: u16) -> VeloxResult<()> {

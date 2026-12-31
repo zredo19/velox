@@ -13,6 +13,8 @@ pub const EVT_SESSION_RELAYED: &str = "session-relayed";
 const MAX_HANDOFF_BYTES: usize = 64 * 1024;
 const TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const RELAY_READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// What a queued handoff allows for the user writing in the fresh session.
+const HANDOFF_TYPING_WAIT: Duration = Duration::from_secs(60 * 60);
 const RELAY_HOLD_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a fresh session has to show it received the handoff before it is typed again.
 const HANDOFF_RECEIPT_TIMEOUT: Duration = if cfg!(test) {
@@ -821,8 +823,11 @@ impl TeamHub {
         handoff: PathBuf,
         account: Option<AccountMove>,
     ) {
-        let deadline = Instant::now() + RELAY_READY_TIMEOUT;
+        let mut deadline = Instant::now() + RELAY_READY_TIMEOUT;
         let kind = loop {
+            if self.sessions.user_is_typing(&new.id) {
+                deadline = Instant::now() + RELAY_READY_TIMEOUT;
+            }
             let current = self
                 .sessions
                 .list_sessions()
@@ -991,6 +996,9 @@ impl TeamHub {
         kind: AgentKind,
         prompt: String,
     ) -> VeloxResult<()> {
+        while self.sessions.user_is_typing(&new.id) {
+            tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
+        }
         let Err(err) = self.write_prompt_to_pty(&new.id, kind, &prompt).await else {
             return Ok(());
         };
@@ -1001,8 +1009,9 @@ impl TeamHub {
             from_session_id: None,
             from_session_query: None,
         };
-        // Longer than the queue itself keeps trying, so it always says how it went.
-        let max_wait = LOCAL_QUEUE_TIMEOUT + LOCAL_SEND_WAIT_TIMEOUT;
+        // Longer than the queue itself keeps trying, so it always says how it went. The queue also
+        // waits for a user who is writing there.
+        let max_wait = LOCAL_QUEUE_TIMEOUT + LOCAL_SEND_WAIT_TIMEOUT + HANDOFF_TYPING_WAIT;
         let receipt = self.send_local_message_waiting(retry, max_wait).await?;
         if receipt.status != LocalMessageStatus::Delivered {
             return Err(VeloxError::InvalidInput(
