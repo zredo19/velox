@@ -17,7 +17,10 @@ export function isAgentInUse(kind: string, used: readonly AgentKind[]): boolean 
   return used.length === 0 || (used as readonly string[]).includes(kind);
 }
 
-/** The accounts with an awake session, as usage meter ids ("claude:trabajo", "agy:default"). */
+/**
+ * The accounts with an awake session, as usage meter ids ("claude:trabajo", "agy:default").
+ * An id with no account ("agy:") means the agent is open and its account is unknown.
+ */
 export function openAccounts(
   sessions: readonly Pick<SessionRecord, "agentKind" | "activeAgent" | "profile" | "status">[],
 ): readonly string[] {
@@ -25,7 +28,9 @@ export function openAccounts(
   for (const { agentKind, activeAgent, profile, status } of sessions) {
     if (status === "sleeping" || status === "exited") continue;
     const kind = activeAgent && activeAgent !== "shell" ? activeAgent : agentKind;
-    if (kind !== "shell") open.add(`${kind}:${profile ?? "default"}`);
+    if (kind === "shell") continue;
+    // The profile is the one of `agentKind`: it says nothing about another agent run in the tab.
+    open.add(`${kind}:${kind === agentKind ? (profile ?? "default") : ""}`);
   }
   return [...open].sort();
 }

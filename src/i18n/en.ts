@@ -421,7 +421,6 @@ export const en = {
   "settings.appliesLive": "Applies live",
   "settings.err.mcpPort": "MCP Gateway port must be between 1024 and 65535.",
   "settings.err.save": "Failed to save settings",
-  "settings.err.sound": "Failed to update sound setting",
   "settings.err.notifications": "Failed to update notification setting",
   "settings.section.sound": "Sound & notifications",
   "settings.sound.title": "Completion sound",

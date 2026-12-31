@@ -42,7 +42,7 @@ describe("agents in use", () => {
   it("shows the usage of the accounts with an open session, and no other", () => {
     assert.deepEqual(shownFor(tab("claude", "personal")), ["claude:personal"]);
     assert.deepEqual(
-      shownFor(tab("claude", "personal"), tab("claude", "trabajo"), tab("claude", "trabajo"), tab("shell", "trabajo", "running", "agy")),
+      shownFor(tab("claude", "personal"), tab("claude", "trabajo"), tab("claude", "trabajo"), tab("agy", "trabajo", "running", "agy")),
       ["claude:personal", "claude:trabajo", "agy:trabajo"],
     );
     assert.deepEqual(shownFor(tab("claude", "personal"), tab("agy", "trabajo", "sleeping"), tab("agy", "personal", "exited")), ["claude:personal"]);
@@ -55,6 +55,15 @@ describe("agents in use", () => {
 
   it("shows every account of the agent when the one of the session is unknown", () => {
     assert.deepEqual(shownFor(tab("agy", null)), ["agy:personal", "agy:trabajo"]);
+  });
+
+  it("does not take the account of the tab for another agent running in it", () => {
+    assert.deepEqual(shownFor(tab("claude", "trabajo", "running", "agy")), ["agy:personal", "agy:trabajo"]);
+    const withDefault = [meter("claude:default"), meter("claude:trabajo")];
+    assert.deepEqual(
+      usageOfOpenAccounts(withDefault, openAccounts([tab("shell", null, "running", "claude")])).map((a) => a.id),
+      ["claude:default", "claude:trabajo"],
+    );
   });
 });
 

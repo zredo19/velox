@@ -419,7 +419,6 @@ export const es: Record<MessageKey, string> = {
   "settings.appliesLive": "Se aplica al instante",
   "settings.err.mcpPort": "El puerto del gateway MCP debe estar entre 1024 y 65535.",
   "settings.err.save": "No se pudieron guardar los ajustes",
-  "settings.err.sound": "No se pudo cambiar el ajuste de sonido",
   "settings.err.notifications": "No se pudo cambiar el ajuste de notificaciones",
   "settings.section.sound": "Sonido y notificaciones",
   "settings.sound.title": "Sonido al terminar",

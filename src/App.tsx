@@ -1160,19 +1160,12 @@ export function App() {
     showToast(next ? t("app.toast.autoOn") : t("app.toast.autoOff"));
   }, [config, recentDirs, updateConfig, showToast, t]);
 
-  const handleSetCompletionSound = useCallback(
-    async (enabled: boolean) => {
-      if (!config) return;
-      await updateConfig({ ...config, recentDirs, completionSound: enabled });
-      showToast(enabled ? t("app.toast.soundOn") : t("app.toast.soundOff"));
-    },
-    [config, recentDirs, updateConfig, showToast, t],
-  );
-
-  const handleToggleCompletionSound = useCallback(() => {
-    const current = config?.completionSound ?? true;
-    void handleSetCompletionSound(!current);
-  }, [config?.completionSound, handleSetCompletionSound]);
+  const handleToggleCompletionSound = useCallback(async () => {
+    if (!config) return;
+    const enabled = !(config.completionSound ?? true);
+    await updateConfig({ ...config, recentDirs, completionSound: enabled });
+    showToast(enabled ? t("app.toast.soundOn") : t("app.toast.soundOff"));
+  }, [config, recentDirs, updateConfig, showToast, t]);
 
   const handleClearTerminal = useCallback(() => {
     if (!activeSessionId || selectedRemote) return;
@@ -1729,7 +1722,6 @@ export function App() {
             onSelectTheme={handleSelectTheme}
             onChangeColorMode={handleChangeColorMode}
             onTogglePeerFullControl={handleTogglePeerFullControl}
-            onToggleCompletionSound={handleSetCompletionSound}
             onSave={handleSaveConfig}
             // == Lane J ==
             sceneIntensity={sceneIntensity}

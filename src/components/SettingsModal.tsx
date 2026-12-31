@@ -92,7 +92,6 @@ export interface SettingsModalProps {
   onSelectTheme: (pref: ThemePreference) => void;
   onChangeColorMode: (mode: ColorMode) => void;
   onTogglePeerFullControl?: (peerName: string, enabled: boolean) => Promise<void>;
-  onToggleCompletionSound?: (enabled: boolean) => Promise<void>;
   onSave: (next: VeloxConfig) => Promise<void>;
   sceneIntensity?: SceneIntensity;
   onChangeSceneIntensity?: (value: SceneIntensity) => void;
@@ -169,7 +168,6 @@ export function SettingsModal({
   onSelectTheme,
   onChangeColorMode,
   onTogglePeerFullControl,
-  onToggleCompletionSound,
   onSave,
   sceneIntensity = "balanced",
   onChangeSceneIntensity,
@@ -201,6 +199,9 @@ export function SettingsModal({
   const pendingConfigRef = useRef<VeloxConfig | null>(null);
   const latestConfigRef = useRef(config);
   latestConfigRef.current = config;
+  // What the panel shows now, for updates that end after an await (a file upload, a dialog).
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const persistNow = useCallback(
     async (next: VeloxConfig) => {
@@ -420,37 +421,19 @@ export function SettingsModal({
   const soundEnabled = draft.completionSound ?? true;
   const notificationsEnabled = draft.notifications ?? true;
 
-  const updateImmediate = (patch: Partial<VeloxConfig>) => {
-    const next = { ...draft, ...patch };
+  const applyPatch = (patch: Partial<VeloxConfig>): VeloxConfig => {
+    const next = { ...(draftRef.current ?? draft), ...patch };
+    draftRef.current = next;
     setDraft(next);
-    void persistNow(next);
+    return next;
+  };
+
+  const updateImmediate = (patch: Partial<VeloxConfig>) => {
+    void persistNow(applyPatch(patch));
   };
 
   const updateDebounced = (patch: Partial<VeloxConfig>) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
-    schedulePersist(next);
-  };
-
-  const handleToggleSound = async (nextEnabled: boolean) => {
-    setSaveError(null);
-    const next = { ...draft, completionSound: nextEnabled };
-    setDraft(next);
-    if (onToggleCompletionSound) {
-      setSaveState("saving");
-      try {
-        await onToggleCompletionSound(nextEnabled);
-        setSaveState("saved");
-        window.clearTimeout(savedBadgeTimerRef.current);
-        savedBadgeTimerRef.current = window.setTimeout(() => setSaveState("idle"), 1800);
-      } catch (err) {
-        setDraft((prev) => (prev ? { ...prev, completionSound: !nextEnabled } : prev));
-        setSaveState("idle");
-        setSaveError(getErrorMessage(err, t("settings.err.sound")));
-      }
-    } else {
-      void persistNow(next);
-    }
+    schedulePersist(applyPatch(patch));
   };
 
   const handlePickDefaultCwd = async () => {
@@ -690,7 +673,7 @@ export function SettingsModal({
                   soundId={draft.completionSoundId}
                   volume={draft.completionSoundVolume}
                   customSoundName={draft.customCompletionSoundName}
-                  onToggleEnabled={(next) => void handleToggleSound(next)}
+                  onToggleEnabled={(next) => updateImmediate({ completionSound: next })}
                   onChangeSound={(patch) => updateImmediate(patch)}
                   onChangeVolumeDebounced={(vol) =>
                     updateDebounced({ completionSoundVolume: vol })

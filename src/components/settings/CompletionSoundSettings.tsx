@@ -20,7 +20,9 @@ import { useT, type MessageKey } from "../../i18n";
 import {
   BUILTIN_SOUNDS,
   CUSTOM_SOUND_ID,
+  cacheCustomSound,
   clampSoundVolume,
+  decodeCustomSound,
   invalidateCustomSoundCache,
   playCompletionSound,
   resolveCompletionSoundId,
@@ -167,11 +169,14 @@ export function CompletionSoundSettings({
     setMessage(null);
     try {
       const buffer = await file.arrayBuffer();
-      const savedName = await veloxApi.saveCustomCompletionSound(
-        file.name,
-        new Uint8Array(buffer),
-      );
-      invalidateCustomSoundCache();
+      // Saving replaces the previous sound, so check first that this one plays.
+      const sound = await decodeCustomSound(buffer);
+      if (!sound) {
+        setMessage({ kind: "error", text: t("settings.sound.custom.errDecode") });
+        return;
+      }
+      const savedName = await veloxApi.saveCustomCompletionSound(file.name, buffer);
+      cacheCustomSound(sound);
       onChangeSound({
         completionSoundId: CUSTOM_SOUND_ID,
         customCompletionSoundName: savedName,

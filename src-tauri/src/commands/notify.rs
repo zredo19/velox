@@ -14,6 +14,8 @@
 //! The toast background follows the Windows theme; an app cannot change it.
 
 use serde::Serialize;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use tauri::ipc::{InvokeBody, Request, Response};
 
 /// Must match `identifier` in `tauri.conf.json`, so the installed app (whose Start menu shortcut
 /// carries the same AUMID) and the dev/release exe share one notification identity.
@@ -283,23 +285,46 @@ fn delete_custom_sound_from(dir: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates and stores the user's custom completion audio inside Velox's app data folder.
-/// Never reads an arbitrary path; receives file bytes directly from the UI picker.
-#[tauri::command]
-pub fn save_custom_completion_sound(filename: String, bytes: Vec<u8>) -> Result<String, String> {
-    save_custom_sound_to(&custom_sound_dir(), &filename, &bytes)
+// The three commands are `async` so Tauri runs them on its worker pool instead of the main
+// thread, and the lock keeps them one at a time.
+static CUSTOM_SOUND_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_custom_sound() -> MutexGuard<'static, ()> {
+    CUSTOM_SOUND_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Reads the stored custom completion audio bytes from Velox's app data folder.
-/// Takes no path argument so arbitrary filesystem reads are impossible.
-#[tauri::command]
-pub fn read_custom_completion_sound() -> Result<Option<Vec<u8>>, String> {
-    read_custom_sound_from(&custom_sound_dir())
+/// Validates and stores the user's custom completion audio inside Velox's app data folder.
+/// Never reads an arbitrary path; receives file bytes directly from the UI picker, as the raw
+/// request body. The file name comes in the `x-velox-filename` header as an ASCII JSON string.
+#[tauri::command(async)]
+pub fn save_custom_completion_sound(request: Request<'_>) -> Result<String, String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the audio as raw bytes.".to_string());
+    };
+    let filename: String = request
+        .headers()
+        .get("x-velox-filename")
+        .and_then(|value| serde_json::from_slice(value.as_bytes()).ok())
+        .ok_or_else(|| "Missing audio file name.".to_string())?;
+    let _guard = lock_custom_sound();
+    save_custom_sound_to(&custom_sound_dir(), &filename, bytes)
+}
+
+/// Reads the stored custom completion audio from Velox's app data folder as raw bytes, empty
+/// when there is none. Takes no path argument so arbitrary filesystem reads are impossible.
+#[tauri::command(async)]
+pub fn read_custom_completion_sound() -> Result<Response, String> {
+    let _guard = lock_custom_sound();
+    let bytes = read_custom_sound_from(&custom_sound_dir())?;
+    Ok(Response::new(bytes.unwrap_or_default()))
 }
 
 /// Deletes any stored custom completion audio from Velox's app data folder.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_custom_completion_sound() -> Result<(), String> {
+    let _guard = lock_custom_sound();
     delete_custom_sound_from(&custom_sound_dir())
 }
 

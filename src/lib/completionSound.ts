@@ -106,6 +106,8 @@ export interface CompletionSoundOptions extends CompletionSoundConfig {
 let audioCtx: AudioContext | null = null;
 let lastPlayedAt = 0;
 let suspendTimer: number | undefined;
+/** When the last sound still playing ends, on the clock of the audio context. */
+let soundsEndAt = 0;
 let activeConfig: CompletionSoundConfig = {
   soundId: DEFAULT_COMPLETION_SOUND_ID,
   volume: DEFAULT_COMPLETION_SOUND_VOLUME,
@@ -124,6 +126,12 @@ export function invalidateCustomSoundCache(): void {
   customCacheValid = false;
 }
 
+/** Use an already decoded sound for the next plays, so the file just saved is not read back. */
+export function cacheCustomSound(sound: AudioBuffer): void {
+  cachedCustomBuffer = sound;
+  customCacheValid = true;
+}
+
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
   const Ctor = window.AudioContext;
@@ -133,6 +141,7 @@ function getAudioContext(): AudioContext | null {
     // AudioBuffers belong to their creating context; clear cache if recreated.
     cachedCustomBuffer = null;
     customCacheValid = false;
+    soundsEndAt = 0;
   }
   return audioCtx;
 }
@@ -392,9 +401,11 @@ function scheduleBuiltinSound(
   }
 }
 
+/** Suspend the context when every sound is over, not only the one that starts now. */
 function scheduleSuspend(ctx: AudioContext, durationSec: number): void {
   window.clearTimeout(suspendTimer);
-  const delayMs = Math.ceil(durationSec * 1000) + 180;
+  soundsEndAt = Math.max(soundsEndAt, ctx.currentTime + durationSec);
+  const delayMs = Math.ceil((soundsEndAt - ctx.currentTime) * 1000) + 180;
   suspendTimer = window.setTimeout(() => {
     suspendTimer = undefined;
     if (ctx.state === "running") {
@@ -403,8 +414,31 @@ function scheduleSuspend(ctx: AudioContext, durationSec: number): void {
   }, delayMs);
 }
 
+/** A decoded minute takes about 20 MB, so keep only the seconds that can play. */
+function keepPlayablePart(ctx: AudioContext, decoded: AudioBuffer): AudioBuffer {
+  const frames = Math.ceil(CUSTOM_SOUND_MAX_SECONDS * decoded.sampleRate);
+  if (decoded.length <= frames) return decoded;
+  const kept = ctx.createBuffer(decoded.numberOfChannels, frames, decoded.sampleRate);
+  for (let channel = 0; channel < decoded.numberOfChannels; channel += 1) {
+    kept.copyToChannel(decoded.getChannelData(channel).subarray(0, frames), channel);
+  }
+  return kept;
+}
+
+/** Decode a sound file. Null when it cannot be played. */
+export async function decodeCustomSound(bytes: ArrayBuffer): Promise<AudioBuffer | null> {
+  const ctx = getAudioContext();
+  if (!ctx) return null;
+  try {
+    // Decoding takes the buffer away from the caller, so give it a copy.
+    const decoded = await ctx.decodeAudioData(bytes.slice(0));
+    return getPlaybackDurationSec(decoded.duration) > 0 ? keepPlayablePart(ctx, decoded) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveCustomBuffer(
-  ctx: AudioContext,
   loader?: () => Promise<ArrayBuffer | null>,
 ): Promise<{ buffer: AudioBuffer } | { error: CustomSoundErrorReason }> {
   if (customCacheValid && cachedCustomBuffer) {
@@ -421,14 +455,10 @@ async function resolveCustomBuffer(
   if (!bytes || bytes.byteLength === 0) {
     return { error: "missing" };
   }
-  try {
-    const decoded = await ctx.decodeAudioData(bytes.slice(0));
-    cachedCustomBuffer = decoded;
-    customCacheValid = true;
-    return { buffer: decoded };
-  } catch {
-    return { error: "decode" };
-  }
+  const sound = await decodeCustomSound(bytes);
+  if (!sound) return { error: "decode" };
+  cacheCustomSound(sound);
+  return { buffer: sound };
 }
 
 function scheduleAudioBuffer(
@@ -437,8 +467,6 @@ function scheduleAudioBuffer(
   gainScale: number,
 ): number {
   const playSec = getPlaybackDurationSec(buffer.duration);
-  if (playSec <= 0) return 0;
-
   const t0 = ctx.currentTime + 0.01;
   const source = ctx.createBufferSource();
   source.buffer = buffer;
@@ -487,20 +515,13 @@ export function playCompletionSound(
   const trigger = () => {
     lastPlayedAt = Date.now();
     if (soundId === CUSTOM_SOUND_ID) {
-      void resolveCustomBuffer(ctx, opts.loadCustomBytes).then((res) => {
+      void resolveCustomBuffer(opts.loadCustomBytes).then((res) => {
         if ("error" in res) {
           (opts.onCustomError ?? activeConfig.onCustomError)?.(res.error);
           const fallbackDur = scheduleBuiltinSound(ctx, DEFAULT_COMPLETION_SOUND_ID, gainScale);
           scheduleSuspend(ctx, fallbackDur);
         } else {
-          const dur = scheduleAudioBuffer(ctx, res.buffer, gainScale);
-          if (dur > 0) {
-            scheduleSuspend(ctx, dur);
-          } else {
-            (opts.onCustomError ?? activeConfig.onCustomError)?.("decode");
-            const fallbackDur = scheduleBuiltinSound(ctx, DEFAULT_COMPLETION_SOUND_ID, gainScale);
-            scheduleSuspend(ctx, fallbackDur);
-          }
+          scheduleSuspend(ctx, scheduleAudioBuffer(ctx, res.buffer, gainScale));
         }
       });
       return;

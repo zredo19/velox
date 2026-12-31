@@ -8,6 +8,7 @@ import type {
 } from "../types/github";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { asciiJson } from "./asciiJson.ts";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import type {
   CiRef,
@@ -722,7 +723,7 @@ function createDevMockApi() {
       config = { ...next };
       return { ...config };
     },
-    saveCustomCompletionSound: async (filename: string, _bytes: Uint8Array) => {
+    saveCustomCompletionSound: async (filename: string, _bytes: ArrayBuffer) => {
       return filename.split(/[/\\]/).pop() || filename;
     },
     readCustomCompletionSound: async (): Promise<ArrayBuffer | null> => null,
@@ -1234,15 +1235,14 @@ const tauriApi = {
   getConfig: () => invoke<VeloxConfig>("get_config"),
   updateConfig: (config: VeloxConfig) =>
     invoke<VeloxConfig>("update_config", { config }),
-  saveCustomCompletionSound: (filename: string, bytes: Uint8Array) =>
-    invoke<string>("save_custom_completion_sound", {
-      filename,
-      bytes: Array.from(bytes),
+  /** The audio travels as the raw body, so the name goes in a header (see `asciiJson`). */
+  saveCustomCompletionSound: (filename: string, bytes: ArrayBuffer) =>
+    invoke<string>("save_custom_completion_sound", bytes, {
+      headers: { "x-velox-filename": asciiJson(filename) },
     }),
   readCustomCompletionSound: async (): Promise<ArrayBuffer | null> => {
-    const raw = await invoke<number[] | null>("read_custom_completion_sound");
-    if (!raw || raw.length === 0) return null;
-    return new Uint8Array(raw).buffer;
+    const raw = await invoke<ArrayBuffer>("read_custom_completion_sound");
+    return raw.byteLength > 0 ? raw : null;
   },
   deleteCustomCompletionSound: () =>
     invoke<void>("delete_custom_completion_sound"),
