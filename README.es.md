@@ -26,7 +26,7 @@
 
 El instalador aún no tiene firma de código, así que Windows puede mostrar el aviso "Windows protegió su PC". Continúa solo si lo descargaste desde este repositorio: elige **Más información → Ejecutar de todas formas**.
 
-Velox se actualiza solo: descarga las versiones nuevas en segundo plano y las instala cuando lo cierras o reinicias. Necesitas tu propia cuenta para cada agente.
+Velox se actualiza solo: busca versiones nuevas en segundo plano y te avisa cuando hay una disponible; la descarga cuando haces clic en Actualizar Velox y la instala al cerrarlo o reiniciarlo. Necesitas tu propia cuenta para cada agente.
 
 ## Atajos
 

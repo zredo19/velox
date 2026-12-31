@@ -26,7 +26,7 @@
 
 The installer is not code-signed yet, so Windows may show a "Windows protected your PC" warning. Only continue if you downloaded it from this repository: choose **More info → Run anyway**.
 
-Velox updates itself: it downloads new versions in the background and installs them when you close or restart it. You need your own account for each agent.
+Velox updates itself: it checks for new versions in the background and notifies you when one is available; it downloads after you click Update Velox and installs when you close or restart it. You need your own account for each agent.
 
 ## Shortcuts
 

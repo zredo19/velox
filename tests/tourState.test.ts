@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   TOUR_COMPLETED_KEY,
+  TOUR_PENDING_AFTER_INSTALL_KEY,
   TOUR_STEPS,
   clampTourStepIndex,
+  clearTourPendingAfterInstall,
   computeTourPlacement,
   isTargetVisible,
   isTourCompleted,
+  isTourPendingAfterInstall,
   markTourCompleted,
+  markTourPendingAfterInstall,
   resolveActiveTourSteps,
+  resolveTourStepIndex,
   shouldStartTourAfterOnboarding,
 } from "../src/lib/tourState.ts";
 import type { StorageLike } from "../src/lib/onboardingState.ts";
@@ -19,6 +24,9 @@ function makeMemoryStorage(): StorageLike {
     getItem: (k) => map.get(k) ?? null,
     setItem: (k, v) => {
       map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
     },
   };
 }
@@ -31,6 +39,17 @@ describe("tourState — persistence & start rules", () => {
     markTourCompleted(storage);
     assert.equal(storage.getItem(TOUR_COMPLETED_KEY), "1");
     assert.equal(isTourCompleted(storage), true);
+  });
+
+  it("persists and clears pending tour flag when onboarding is interrupted by an install", () => {
+    const storage = makeMemoryStorage();
+    assert.equal(TOUR_PENDING_AFTER_INSTALL_KEY, "velox.tour.pendingAfterInstall.v1");
+    assert.equal(isTourPendingAfterInstall(storage), false);
+    markTourPendingAfterInstall(storage);
+    assert.equal(storage.getItem(TOUR_PENDING_AFTER_INSTALL_KEY), "1");
+    assert.equal(isTourPendingAfterInstall(storage), true);
+    clearTourPendingAfterInstall(storage);
+    assert.equal(isTourPendingAfterInstall(storage), false);
   });
 
   it("starts after onboarding only for new users or forced/replayed runs", () => {
@@ -126,6 +145,34 @@ describe("tourState — step definitions & visibility selection", () => {
         ["themes", '[data-tour="themes"]'],
       ],
     );
+  });
+
+  it("rejects targets clipped outside a scrolling ancestor", () => {
+    const vp = { width: 1280, height: 720 };
+    const clip = { top: 80, left: 0, width: 240, height: 200 };
+    // Inside viewport vertically (top: 300), but clipped below the scroll container (bottom: 280)
+    assert.equal(isTargetVisible({ top: 300, left: 10, width: 180, height: 32 }, vp, false, clip), false);
+    // Above the scroll container
+    assert.equal(isTargetVisible({ top: 40, left: 10, width: 180, height: 32 }, vp, false, clip), false);
+    // Clipped horizontally
+    assert.equal(isTargetVisible({ top: 120, left: 260, width: 100, height: 32 }, vp, false, clip), false);
+    // Partially visible inside both clip rect and viewport
+    assert.equal(isTargetVisible({ top: 260, left: 10, width: 180, height: 32 }, vp, false, clip), true);
+  });
+
+  it("resolves active step by id so layout changes keep the user on the same step", () => {
+    const vp = { width: 1280, height: 720 };
+    const withAll = resolveActiveTourSteps(
+      TOUR_STEPS,
+      () => ({ rect: { top: 10, left: 10, width: 100, height: 30 }, hidden: false }),
+      vp,
+    );
+    const withoutFirst = withAll.slice(1);
+    assert.equal(resolveTourStepIndex(withAll, "palette"), 3);
+    assert.equal(resolveTourStepIndex(withoutFirst, "palette"), 2);
+    assert.equal(resolveTourStepIndex(withoutFirst, "workspace"), 0);
+    assert.equal(resolveTourStepIndex(withoutFirst, null), 0);
+    assert.equal(resolveTourStepIndex([], "palette"), 0);
   });
 
   it("clamps step index safely for empty and non-empty step arrays", () => {

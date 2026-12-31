@@ -5,21 +5,51 @@ import {
   TOUR_STEPS,
   clampTourStepIndex,
   computeTourPlacement,
+  intersectRects,
   markTourCompleted,
   resolveActiveTourSteps,
+  resolveTourStepIndex,
+  type RectLike,
   type ResolvedTourStep,
   type TourPlacement,
   type TourSide,
+  type TourStepId,
   type TourTargetProbe,
 } from "../../lib/tourState";
 
 export interface TourOverlayProps {
   open: boolean;
+  /** Pauses rendering, keyboard listeners, observers, and focus capture while a modal is open. */
+  paused?: boolean;
   onClose: () => void;
 }
 
 const DEFAULT_BUBBLE_SIZE = { width: 292, height: 128 };
 const RING_PAD = 4;
+const CLIPPING_OVERFLOW = new Set(["auto", "scroll", "hidden", "clip"]);
+
+function toRectLike(r: DOMRect): RectLike {
+  return { top: r.top, left: r.left, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
+}
+
+function getClippingRect(el: Element): RectLike | null {
+  let clip: RectLike | null = null;
+  let parent = el.parentElement;
+  while (parent && parent !== document.documentElement) {
+    const style = window.getComputedStyle(parent);
+    if (
+      CLIPPING_OVERFLOW.has(style.overflow) ||
+      CLIPPING_OVERFLOW.has(style.overflowX) ||
+      CLIPPING_OVERFLOW.has(style.overflowY)
+    ) {
+      const parentRect = toRectLike(parent.getBoundingClientRect());
+      clip = clip ? intersectRects(clip, parentRect) : parentRect;
+      if (!clip) return { top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0 };
+    }
+    parent = parent.parentElement;
+  }
+  return clip;
+}
 
 function isElementHidden(el: Element): boolean {
   if (el.closest('[aria-hidden="true"]')) return true;
@@ -33,10 +63,10 @@ function probeSelector(selector: string): TourTargetProbe | null {
   const el = document.querySelector(selector);
   if (!el) return null;
   if (isElementHidden(el)) return { rect: null, hidden: true };
-  const r = el.getBoundingClientRect();
   return {
-    rect: { top: r.top, left: r.left, width: r.width, height: r.height, right: r.right, bottom: r.bottom },
+    rect: toRectLike(el.getBoundingClientRect()),
     hidden: false,
+    clipRect: getClippingRect(el),
   };
 }
 
@@ -63,15 +93,16 @@ function arrowStyle(side: TourSide, offset: number): React.CSSProperties {
  * Lightweight, lazy-loaded coach-mark tour that points at real UI elements one at a time.
  * Skips missing/hidden targets automatically and closes cleanly on Skip, Finish, or Esc.
  */
-export function TourOverlay({ open, onClose }: TourOverlayProps) {
+export function TourOverlay({ open, paused = false, onClose }: TourOverlayProps) {
   const t = useT();
   const titleId = useId();
   const bodyId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
-  const [stepIndex, setStepIndex] = useState(0);
+  const [stepId, setStepId] = useState<TourStepId | null>(null);
   const [resolved, setResolved] = useState<ResolvedTourStep[]>([]);
   const [placement, setPlacement] = useState<TourPlacement | null>(null);
+  const active = open && !paused;
 
   const finish = useCallback(() => {
     markTourCompleted();
@@ -82,43 +113,71 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const next = resolveActiveTourSteps(TOUR_STEPS, probeSelector, viewport);
     setResolved(next);
-    setStepIndex((prev) => clampTourStepIndex(prev, next.length));
+    setStepId((prev) => {
+      if (next.length === 0) return null;
+      if (prev && next.some((s) => s.step.id === prev)) return prev;
+      return next[0].step.id;
+    });
+    return next;
   }, []);
 
-  // Capture focus on open and restore it on close.
+  // Reset step on fresh open, capture focus, and restore it when the tour closes.
   useEffect(() => {
     if (!open) return;
     prevFocusRef.current = document.activeElement as HTMLElement | null;
-    setStepIndex(0);
+    setStepId(null);
+    return () => {
+      const prev = prevFocusRef.current;
+      if (prev && document.contains(prev)) prev.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  // Measure and focus the bubble whenever the tour becomes active (open or resumed from pause).
+  useEffect(() => {
+    if (!active) return;
     measureSteps();
     const raf = window.requestAnimationFrame(() => {
       cardRef.current?.focus({ preventScroll: true });
     });
-    return () => {
-      window.cancelAnimationFrame(raf);
-      const prev = prevFocusRef.current;
-      if (prev && document.contains(prev)) prev.focus({ preventScroll: true });
-    };
-  }, [open, measureSteps]);
+    return () => window.cancelAnimationFrame(raf);
+  }, [active, measureSteps]);
 
   // If no valid UI targets exist at all, close gracefully instead of pointing at nothing.
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     const raf = window.requestAnimationFrame(() => {
-      const viewport = { width: window.innerWidth, height: window.innerHeight };
-      const next = resolveActiveTourSteps(TOUR_STEPS, probeSelector, viewport);
+      const next = measureSteps();
       if (next.length === 0) {
         finish();
-      } else {
-        setResolved(next);
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [open, finish]);
+  }, [active, measureSteps, finish]);
 
-  // Recompute target rects on resize or scroll (debounced via rAF).
+  // Scroll the active target into view when switching steps, then re-measure.
   useEffect(() => {
-    if (!open) return;
+    if (!active || !stepId) return;
+    const step = TOUR_STEPS.find((s) => s.id === stepId);
+    if (step) {
+      for (const selector of step.selectors) {
+        const el = document.querySelector(selector);
+        if (el && !isElementHidden(el)) {
+          if (typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+          break;
+        }
+      }
+    }
+    const raf = window.requestAnimationFrame(() => {
+      measureSteps();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [active, stepId, measureSteps]);
+
+  // Recompute target rects on resize, scroll, or sidebar/title-bar layout changes (rAF-throttled).
+  useEffect(() => {
+    if (!active) return;
     let raf = 0;
     const schedule = () => {
       if (raf) return;
@@ -129,22 +188,49 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
     };
     window.addEventListener("resize", schedule, { passive: true });
     window.addEventListener("scroll", schedule, { passive: true, capture: true });
+
+    const roots = [document.querySelector("aside"), document.querySelector("header")].filter(
+      (el): el is HTMLElement => el instanceof HTMLElement,
+    );
+    const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    const mutationObserver =
+      typeof MutationObserver !== "undefined" ? new MutationObserver(schedule) : null;
+    for (const root of roots) {
+      resizeObserver?.observe(root);
+      mutationObserver?.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "style", "aria-hidden", "data-tour"],
+      });
+    }
+
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
     };
-  }, [open, measureSteps]);
+  }, [active, measureSteps]);
 
-  const current = resolved[clampTourStepIndex(stepIndex, resolved.length)] ?? null;
   const total = resolved.length;
-  const safeIndex = clampTourStepIndex(stepIndex, total);
+  const safeIndex = resolveTourStepIndex(resolved, stepId);
+  const current = resolved[safeIndex] ?? null;
   const isFirst = safeIndex === 0;
   const isLast = safeIndex >= total - 1;
 
+  const goToIndex = useCallback(
+    (index: number) => {
+      const target = resolved[clampTourStepIndex(index, resolved.length)];
+      if (target) setStepId(target.step.id);
+    },
+    [resolved],
+  );
+
   // Measure bubble size after render and position it with its arrow pointing at the target.
   useLayoutEffect(() => {
-    if (!open || !current) {
+    if (!active || !current) {
       setPlacement(null);
       return;
     }
@@ -160,11 +246,11 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
         preferredSide: current.step.preferredSide,
       }),
     );
-  }, [open, current]);
+  }, [active, current]);
 
   // Esc skips the tour from anywhere. Arrow keys step when focus is inside the bubble.
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -173,20 +259,20 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
       } else if (e.key === "ArrowRight" && cardRef.current?.contains(document.activeElement)) {
         e.preventDefault();
         if (isLast) finish();
-        else setStepIndex((i) => clampTourStepIndex(i + 1, total));
+        else goToIndex(safeIndex + 1);
       } else if (e.key === "ArrowLeft" && cardRef.current?.contains(document.activeElement)) {
         e.preventDefault();
-        setStepIndex((i) => clampTourStepIndex(i - 1, total));
+        goToIndex(safeIndex - 1);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, finish, isLast, total]);
+  }, [active, finish, isLast, safeIndex, goToIndex]);
 
-  if (!open || !current) return null;
+  if (!active || !current) return null;
 
   const targetRect = current.rect;
-  const stepId = current.step.id;
+  const activeStepId = current.step.id;
   const effectivePlacement = placement ?? {
     top: 16,
     left: 16,
@@ -233,7 +319,7 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
             id={titleId}
             className="text-[length:var(--velox-text-md)] font-semibold tracking-[-0.01em] text-[var(--velox-ink)]"
           >
-            {t(`tour.step.${stepId}.title`)}
+            {t(`tour.step.${activeStepId}.title`)}
           </h2>
           <span className="shrink-0 text-[length:var(--velox-text-xs)] font-mono tabular-nums text-[var(--velox-ink-muted)]">
             {t("tour.counter", { current: safeIndex + 1, total })}
@@ -244,7 +330,7 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
           id={bodyId}
           className="mt-1 text-[length:var(--velox-text-sm)] leading-relaxed text-[var(--velox-ink-secondary)]"
         >
-          {t(`tour.step.${stepId}.body`)}
+          {t(`tour.step.${activeStepId}.body`)}
         </p>
 
         <div className="mt-3 flex items-center justify-between gap-2">
@@ -260,7 +346,7 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
             {!isFirst && (
               <button
                 type="button"
-                onClick={() => setStepIndex((i) => clampTourStepIndex(i - 1, total))}
+                onClick={() => goToIndex(safeIndex - 1)}
                 className="h-7 px-2.5 rounded-[var(--velox-radius-sm)] text-[length:var(--velox-text-xs)] font-medium text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] inline-flex items-center gap-1 transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-3 h-3" aria-hidden="true" />
@@ -271,7 +357,7 @@ export function TourOverlay({ open, onClose }: TourOverlayProps) {
               type="button"
               onClick={() => {
                 if (isLast) finish();
-                else setStepIndex((i) => clampTourStepIndex(i + 1, total));
+                else goToIndex(safeIndex + 1);
               }}
               className="h-7 px-3 rounded-[var(--velox-radius-sm)] bg-[var(--velox-accent)] hover:brightness-110 active:scale-[0.98] text-[var(--velox-accent-fg)] text-[length:var(--velox-text-xs)] font-semibold inline-flex items-center gap-1 transition-all motion-reduce:transition-none cursor-pointer"
             >

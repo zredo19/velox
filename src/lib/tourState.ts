@@ -1,6 +1,7 @@
 import type { StorageLike } from "./onboardingState.ts";
 
 export const TOUR_COMPLETED_KEY = "velox.tour.completed.v1";
+export const TOUR_PENDING_AFTER_INSTALL_KEY = "velox.tour.pendingAfterInstall.v1";
 export const OPEN_TOUR_EVENT = "velox:open-tour";
 
 export type TourSide = "top" | "bottom" | "left" | "right";
@@ -63,6 +64,8 @@ export interface ViewportSize {
 export interface TourTargetProbe {
   rect: RectLike | null;
   hidden?: boolean;
+  /** Intersection of clipping/scrolling ancestors around the target, if any. */
+  clipRect?: RectLike | null;
 }
 
 export interface ResolvedTourStep {
@@ -122,6 +125,35 @@ export function markTourCompleted(storage: StorageLike | null = defaultStorage()
   }
 }
 
+export function isTourPendingAfterInstall(storage: StorageLike | null = defaultStorage()): boolean {
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(TOUR_PENDING_AFTER_INSTALL_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function markTourPendingAfterInstall(storage: StorageLike | null = defaultStorage()): void {
+  if (!storage) return;
+  try {
+    storage.setItem(TOUR_PENDING_AFTER_INSTALL_KEY, "1");
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function clearTourPendingAfterInstall(storage: StorageLike | null = defaultStorage()): void {
+  if (!storage) return;
+  try {
+    if (storage.removeItem) storage.removeItem(TOUR_PENDING_AFTER_INSTALL_KEY);
+    else storage.setItem(TOUR_PENDING_AFTER_INSTALL_KEY, "0");
+  } catch {
+    // Ignore storage failures
+  }
+}
+
 export interface TourStartInput {
   tourCompleted: boolean;
   forcedByQuery: boolean;
@@ -140,17 +172,35 @@ export function shouldStartTourAfterOnboarding(input: TourStartInput): boolean {
   return input.sessionCount === 0;
 }
 
-/** Returns true when a target rect is rendered, non-zero, unhidden, and intersects the viewport. */
+/** Intersects two rectangles, returning null when they do not overlap. */
+export function intersectRects(a: RectLike, b: RectLike): RectLike | null {
+  const left = Math.max(a.left, b.left);
+  const top = Math.max(a.top, b.top);
+  const right = Math.min(a.right ?? a.left + a.width, b.right ?? b.left + b.width);
+  const bottom = Math.min(a.bottom ?? a.top + a.height, b.bottom ?? b.top + b.height);
+  const width = right - left;
+  const height = bottom - top;
+  if (width <= 0 || height <= 0) return null;
+  return { top, left, width, height, right, bottom };
+}
+
+/**
+ * Returns true when a target rect is rendered, non-zero, unhidden, and intersects both the
+ * viewport and any clipping scroll ancestor rect.
+ */
 export function isTargetVisible(
   rect: RectLike | null | undefined,
   viewport: ViewportSize,
   hidden = false,
+  clipRect?: RectLike | null,
 ): boolean {
   if (hidden || !rect) return false;
   if (rect.width <= 0 || rect.height <= 0) return false;
-  const right = rect.right ?? rect.left + rect.width;
-  const bottom = rect.bottom ?? rect.top + rect.height;
-  return right > 0 && bottom > 0 && rect.left < viewport.width && rect.top < viewport.height;
+  const vpRect: RectLike = { top: 0, left: 0, width: viewport.width, height: viewport.height };
+  const inViewport = intersectRects(rect, vpRect);
+  if (!inViewport) return false;
+  if (clipRect && !intersectRects(inViewport, clipRect)) return false;
+  return true;
 }
 
 /** Filters tour steps to those with a visible DOM target, choosing the first visible fallback selector. */
@@ -163,13 +213,23 @@ export function resolveActiveTourSteps(
   for (const step of steps) {
     for (const selector of step.selectors) {
       const probe = getProbe(selector);
-      if (probe && isTargetVisible(probe.rect, viewport, Boolean(probe.hidden))) {
+      if (probe && isTargetVisible(probe.rect, viewport, Boolean(probe.hidden), probe.clipRect)) {
         active.push({ step, selector, rect: probe.rect! });
         break;
       }
     }
   }
   return active;
+}
+
+/** Finds the index of `stepId` in the resolved step list, falling back to 0 when absent. */
+export function resolveTourStepIndex(
+  steps: readonly ResolvedTourStep[],
+  stepId: TourStepId | null,
+): number {
+  if (steps.length === 0 || !stepId) return 0;
+  const idx = steps.findIndex((s) => s.step.id === stepId);
+  return idx === -1 ? 0 : idx;
 }
 
 export function clampTourStepIndex(index: number, count: number): number {
