@@ -19,6 +19,9 @@ export function parseTerminalLink(raw: string): TerminalLink | null {
     return null;
   }
 
+  // Match Rust's url.username()/url.password() check, including empty credentials like https://:@example.com/.
+  if (/^https?:\/\/[^/?#\\]*@/i.test(trimmed)) return null;
+
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -27,8 +30,10 @@ export function parseTerminalLink(raw: string): TerminalLink | null {
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  if (!parsed.hostname || RESERVED_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const hostKey = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (!hostKey || RESERVED_HOSTS.has(hostKey)) return null;
   if (parsed.username || parsed.password) return null;
+  if (parsed.href.length > MAX_TERMINAL_LINK_LEN) return null;
 
   return {
     url: parsed.href,
@@ -71,9 +76,49 @@ export function dismissPendingLink(): void {
   notify();
 }
 
-/** xterm `linkHandler` for OSC 8 links; leaves `allowNonHttpProtocols` off. */
-export const TERMINAL_LINK_HANDLER = {
-  activate: (_event: MouseEvent, uri: string) => {
-    requestOpenLink(uri);
-  },
-};
+/** Wait longer than a quick double click so selecting a URL word never opens the dialog. */
+export const LINK_CLICK_DELAY_MS = 300;
+
+let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSource: (() => boolean) | null = null;
+
+/** Cancels a queued link click (only when matching `hasSelection`, if passed). */
+export function cancelPendingLinkClick(hasSelection?: () => boolean): void {
+  if (pendingTimer === null) return;
+  if (hasSelection && pendingSource !== hasSelection) return;
+  clearTimeout(pendingTimer);
+  pendingTimer = null;
+  pendingSource = null;
+}
+
+/** True while a link click is waiting out the double-click delay or the dialog is open. */
+export function isLinkClickPending(): boolean {
+  return pendingTimer !== null || pendingLink !== null;
+}
+
+/**
+ * Shared link activator for xterm OSC 8 `linkHandler` and `WebLinksAddon`.
+ * Ignores non-primary buttons, drags with selection, and multi-clicks (`detail > 1`),
+ * waiting briefly before opening so a double click can cancel the first click.
+ */
+export function openLinkFromClick(
+  event: Pick<MouseEvent, "button" | "detail">,
+  uri: string,
+  hasSelection: () => boolean,
+  delayMs = LINK_CLICK_DELAY_MS,
+): boolean {
+  if (event.button !== 0) return false;
+  if (event.detail > 1 || hasSelection()) {
+    cancelPendingLinkClick();
+    return false;
+  }
+  if (!parseTerminalLink(uri)) return false;
+  cancelPendingLinkClick();
+  pendingSource = hasSelection;
+  pendingTimer = setTimeout(() => {
+    pendingTimer = null;
+    pendingSource = null;
+    if (!hasSelection()) requestOpenLink(uri);
+  }, delayMs);
+  return true;
+}

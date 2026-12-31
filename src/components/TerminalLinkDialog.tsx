@@ -74,7 +74,7 @@ function TerminalLinkCard({ link }: { link: TerminalLink }) {
       setError(t("terminalLink.err.copy"));
       return;
     }
-    setError(null);
+    setError((prev) => (prev === t("terminalLink.err.copy") ? null : prev));
     setCopied(true);
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     copyTimerRef.current = window.setTimeout(() => {
@@ -87,6 +87,24 @@ function TerminalLinkCard({ link }: { link: TerminalLink }) {
     <div
       data-terminal-link-dialog=""
       onKeyDown={(e) => {
+        if (e.key === "Tab") {
+          const dialog = e.currentTarget.querySelector<HTMLElement>('[role="dialog"] > div');
+          const buttons = dialog
+            ? [...dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")]
+            : [];
+          if (buttons.length === 0) return;
+          const first = buttons[0];
+          const last = buttons[buttons.length - 1];
+          const active = document.activeElement;
+          if (e.shiftKey && (active === first || !dialog?.contains(active) || active === dialog)) {
+            e.preventDefault();
+            last.focus({ preventScroll: true });
+          } else if (!e.shiftKey && (active === last || !dialog?.contains(active))) {
+            e.preventDefault();
+            first.focus({ preventScroll: true });
+          }
+          return;
+        }
         if (
           e.key === "Enter" &&
           !e.ctrlKey &&
@@ -102,7 +120,9 @@ function TerminalLinkCard({ link }: { link: TerminalLink }) {
     >
       <ModalShell
         open
-        onClose={dismissPendingLink}
+        onClose={opening ? () => {} : dismissPendingLink}
+        closeOnEscape={!opening}
+        closeOnBackdrop={!opening}
         title={t("terminalLink.title")}
         subtitle={t("terminalLink.subtitle")}
         icon={<ExternalLink />}
@@ -125,8 +145,9 @@ function TerminalLinkCard({ link }: { link: TerminalLink }) {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={opening}
                 onClick={dismissPendingLink}
-                className="h-8 px-3.5 rounded-[var(--velox-radius-md)] text-[length:var(--velox-text-sm)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer"
+                className="h-8 px-3.5 rounded-[var(--velox-radius-md)] text-[length:var(--velox-text-sm)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] hover:bg-[var(--velox-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {t("common.cancel")}
               </button>
@@ -146,14 +167,17 @@ function TerminalLinkCard({ link }: { link: TerminalLink }) {
       >
         <div className="space-y-3">
           <div className="rounded-[var(--velox-radius-lg)] border border-[var(--velox-border)] bg-[var(--velox-tint-subtle)] overflow-hidden">
-            <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-[var(--velox-border-subtle)]">
-              <span className="w-7 h-7 shrink-0 rounded-[var(--velox-radius-md)] bg-[var(--velox-tint)] border border-[var(--velox-border)] flex items-center justify-center text-[var(--velox-accent-soft)]">
+            <div className="flex items-start gap-2.5 px-3.5 py-2.5 border-b border-[var(--velox-border-subtle)]">
+              <span className="mt-0.5 w-7 h-7 shrink-0 rounded-[var(--velox-radius-md)] bg-[var(--velox-tint)] border border-[var(--velox-border)] flex items-center justify-center text-[var(--velox-accent-soft)]">
                 <Globe className="w-3.5 h-3.5" aria-hidden="true" />
               </span>
-              <span className="flex-1 min-w-0 text-[13.5px] font-semibold text-[var(--velox-ink)] truncate" title={link.host}>
+              <span
+                className="flex-1 min-w-0 max-h-24 overflow-y-auto pt-0.5 text-[13.5px] font-semibold leading-snug text-[var(--velox-ink)] break-all"
+                title={link.host}
+              >
                 {link.host}
               </span>
-              <Badge tone={link.protocol === "https:" ? "neutral" : "warning"} size="xs" mono>
+              <Badge className="mt-1" tone={link.protocol === "https:" ? "neutral" : "warning"} size="xs" mono>
                 {link.protocol === "https:" ? "HTTPS" : "HTTP"}
               </Badge>
             </div>

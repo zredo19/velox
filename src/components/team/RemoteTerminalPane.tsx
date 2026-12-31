@@ -27,7 +27,11 @@ import {
 import { t, useT } from "../../i18n";
 import { getErrorMessage } from "../../lib/errors";
 import { isVeloxGlobalShortcut } from "../../lib/shortcuts";
-import { requestOpenLink, TERMINAL_LINK_HANDLER } from "../../lib/terminalLinks";
+import {
+  cancelPendingLinkClick,
+  isLinkClickPending,
+  openLinkFromClick,
+} from "../../lib/terminalLinks";
 import { concatBytes, decodeBase64ToBytes, veloxApi } from "../../lib/tauri";
 import {
   attachTerminalSelectionCopy,
@@ -393,6 +397,12 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
     setInputError(null);
     setGridSize({ cols: initialCols, rows: initialRows });
 
+    let activeTerm: Terminal | null = null;
+    const hasSelection = () => activeTerm?.hasSelection() ?? false;
+    const handleLinkClick = (event: MouseEvent, uri: string) => {
+      openLinkFromClick(event, uri, hasSelection);
+    };
+
     const isLight = initTheme.mode === "light";
     const term = new Terminal({
       disableStdin: !initCanControl,
@@ -410,17 +420,14 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
       lineHeight: 1.24,
       letterSpacing: 0,
       tabStopWidth: 4,
-      linkHandler: TERMINAL_LINK_HANDLER,
+      linkHandler: { activate: handleLinkClick },
       cols: initialCols,
       rows: initialRows,
     });
+    activeTerm = term;
 
     const unicode11 = new Unicode11Addon();
-    term.loadAddon(
-      new WebLinksAddon((_event, uri) => {
-        requestOpenLink(uri);
-      }),
-    );
+    term.loadAddon(new WebLinksAddon(handleLinkClick));
     term.loadAddon(unicode11);
     term.unicode.activeVersion = "11";
 
@@ -521,6 +528,8 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
       showCopyNotice,
       {
         onSingleClick: (coords) => {
+          // A link click schedules the dialog on mouseup before this listener runs.
+          if (isLinkClickPending()) return true;
           if (!canControlRef.current) return false;
           const seq = ++promptEditSeqRef.current;
           const targetBufY = term.buffer.active.viewportY + coords.row;
@@ -733,6 +742,7 @@ export const RemoteTerminalPane = memo(function RemoteTerminalPane({
       unlistenResize?.();
       unlistenGone?.();
       detachSelectionCopy();
+      cancelPendingLinkClick(hasSelection);
       dataDisposable.dispose();
       window.clearTimeout(copyNoticeTimerRef.current);
       setCopyNotice(null);
