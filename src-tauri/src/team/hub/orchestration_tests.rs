@@ -4,6 +4,7 @@ use super::*;
 mod account_relay;
 
 const PROMPT_READY: &str = "────────────────────\r\n❯ \r\n────────────────────\r\n";
+const PERMISSION_MENU: &str = "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n";
 
 struct FakeSessions {
     sessions: Mutex<Vec<SessionRecord>>,
@@ -12,6 +13,8 @@ struct FakeSessions {
     broken: Mutex<HashSet<String>>,
     /// Sessions where the user has unsent text.
     typing: Mutex<HashSet<String>>,
+    /// Sessions whose agent shows a menu.
+    in_menu: Mutex<HashSet<String>>,
     /// Pastes into the fresh session that its agent, still loading, will drop.
     dropped_pastes: Mutex<usize>,
     cfg: Mutex<OrchestrationConfig>,
@@ -35,8 +38,10 @@ impl LocalSessions for FakeSessions {
     fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
         Some((120, 30))
     }
-    fn get_scrollback_with_pos(&self, _: &str) -> (Vec<u8>, StreamPos) {
-        let bytes = PROMPT_READY.as_bytes().to_vec();
+    fn get_scrollback_with_pos(&self, id: &str) -> (Vec<u8>, StreamPos) {
+        let in_menu = self.in_menu.lock().unwrap().contains(id);
+        let screen = if in_menu { PERMISSION_MENU } else { PROMPT_READY };
+        let bytes = screen.as_bytes().to_vec();
         let end_offset = bytes.len() as u64;
         (bytes, StreamPos { generation: 1, end_offset })
     }
@@ -122,6 +127,7 @@ fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
         writes: Mutex::new(HashMap::new()),
         broken: Mutex::new(HashSet::new()),
         typing: Mutex::new(HashSet::new()),
+        in_menu: Mutex::new(HashSet::new()),
         dropped_pastes: Mutex::new(0),
         cfg: Mutex::new(OrchestrationConfig {
             auto_orchestrate: true,
@@ -582,6 +588,28 @@ async fn a_message_waits_while_the_user_writes_and_never_times_out() {
     done_rx.await.unwrap().unwrap();
     drain.await.unwrap();
     assert!(written(&fake, "boss").contains("avance m1"));
+}
+
+#[tokio::test]
+async fn a_handoff_is_not_typed_into_a_menu_that_opened_while_the_user_wrote() {
+    let (fake, hub) = setup();
+    fake.typing.lock().unwrap().insert("boss".to_string());
+    let typing = {
+        let (hub, boss) = (Arc::clone(&hub), session(&fake, "boss"));
+        tokio::spawn(async move {
+            hub.type_handoff(&boss, AgentKind::Claude, "lee el relevo".to_string())
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    fake.in_menu.lock().unwrap().insert("boss".to_string());
+    fake.typing.lock().unwrap().clear();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(written(&fake, "boss"), "", "its Enter would answer the menu");
+
+    fake.in_menu.lock().unwrap().clear();
+    typing.await.unwrap().unwrap();
+    assert!(written(&fake, "boss").contains("lee el relevo"));
 }
 
 #[tokio::test]

@@ -17,19 +17,34 @@ const LONG_PASTE_CHARS: usize = 200;
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 
+/// What Backspace deletes at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Piece {
+    Letter,
+    /// An `@`: at the start of a word it opens the list of suggested files.
+    At,
+    Space,
+    /// A long paste, which agents show as one block.
+    Block,
+}
+
+#[derive(Debug, Default)]
+enum Paste {
+    #[default]
+    No,
+    /// Its text begins at this piece.
+    Text { from: usize },
+    Block,
+}
+
 #[derive(Debug, Default)]
 pub struct Draft {
-    /// Characters known to be in the prompt.
-    chars: usize,
-    /// There may be more text than `chars`: part was erased, or a key brought some in.
+    /// What is known to be in the prompt. Only the kind of each character, never the text.
+    pieces: Vec<Piece>,
+    /// There may be more text than `pieces`: part was erased, or a key brought some in.
     maybe_text: bool,
-    has_paste_block: bool,
-    in_paste: bool,
-    paste_chars: usize,
+    paste: Paste,
     after_backslash: bool,
-    in_word: bool,
-    /// The word being written starts with `@`, so Enter may only accept a suggested file.
-    in_mention: bool,
     last_key: Option<Instant>,
 }
 
@@ -41,29 +56,27 @@ impl Draft {
         let left_alone = self
             .last_key
             .is_some_and(|last| now.saturating_duration_since(last) >= RECENT_KEY_HOLD);
-        if left_alone && self.chars < MIN_DRAFT_CHARS && !self.maybe_text {
+        if left_alone && !self.has_draft() && !self.maybe_text && !self.in_mention() {
             // Answers to menus, minutes apart, do not add up to a draft.
-            self.chars = 0;
+            self.pieces.clear();
         }
         let mut rest = data;
         while let Some(c) = rest.chars().next() {
             if let Some(after) = rest.strip_prefix(PASTE_START) {
-                self.in_paste = true;
-                self.paste_chars = 0;
+                self.paste = Paste::Text {
+                    from: self.pieces.len(),
+                };
                 rest = after;
                 continue;
             }
             if let Some(after) = rest.strip_prefix(PASTE_END) {
-                self.in_paste = false;
+                self.paste = Paste::No;
                 rest = after;
                 continue;
             }
-            if self.in_paste {
+            if !matches!(self.paste, Paste::No) {
                 self.last_key = Some(now);
-                self.chars += 1;
-                self.paste_chars += 1;
-                self.has_paste_block |=
-                    matches!(c, '\r' | '\n') || self.paste_chars >= LONG_PASTE_CHARS;
+                self.paste_char(c);
                 rest = &rest[c.len_utf8()..];
                 continue;
             }
@@ -88,8 +101,12 @@ impl Draft {
             self.last_key = Some(now);
             match c {
                 // A backslash before Enter adds a line instead of sending.
-                '\r' if after_backslash && !shell => {}
-                '\r' if self.in_mention => {
+                '\r' if after_backslash && !shell => {
+                    self.pieces.pop();
+                    self.type_char('\n');
+                }
+                // On a word that starts with `@`, it may only accept a suggested file.
+                '\r' if self.in_mention() => {
                     *self = Self {
                         maybe_text: true,
                         last_key: Some(now),
@@ -97,11 +114,11 @@ impl Draft {
                     }
                 }
                 // Ctrl+D deletes a letter, or closes the agent when there is no text.
-                '\x04' if self.chars > 0 || self.maybe_text => self.delete_one(),
+                '\x04' if !self.pieces.is_empty() || self.maybe_text => self.delete_one(),
                 // Enter sends the text; Ctrl+C drops it.
                 '\r' | '\x03' | '\x04' => *self = Self::default(),
-                '\x7f' if self.has_paste_block => self.erase_some(),
-                '\x7f' => self.chars = self.chars.saturating_sub(1),
+                // Some agents show a long paste as plain text, so there may be some left of it.
+                '\x7f' => self.maybe_text |= self.pieces.pop() == Some(Piece::Block),
                 // Ctrl+Backspace, Ctrl+U, Ctrl+K and Ctrl+W delete an unknown amount.
                 '\x08' | '\x15' | '\x0b' | '\x17' => self.erase_some(),
                 // Tab, Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y complete, recall or paste back a text.
@@ -113,36 +130,56 @@ impl Draft {
     }
 
     fn type_char(&mut self, c: char) {
-        self.chars += 1;
-        if c.is_whitespace() {
-            self.in_word = false;
-            self.in_mention = false;
-        } else if !self.in_word {
-            self.in_word = true;
-            self.in_mention = c == '@';
+        self.pieces.push(match c {
+            '@' => Piece::At,
+            c if c.is_whitespace() => Piece::Space,
+            _ => Piece::Letter,
+        });
+    }
+
+    fn paste_char(&mut self, c: char) {
+        let Paste::Text { from } = self.paste else {
+            return;
+        };
+        self.type_char(c);
+        if matches!(c, '\r' | '\n') || self.pieces.len() - from >= LONG_PASTE_CHARS {
+            self.pieces.truncate(from);
+            self.pieces.push(Piece::Block);
+            self.paste = Paste::Block;
         }
+    }
+
+    fn has_draft(&self) -> bool {
+        self.pieces.len() >= MIN_DRAFT_CHARS || self.pieces.contains(&Piece::Block)
+    }
+
+    /// Whether the last word starts with `@`.
+    fn in_mention(&self) -> bool {
+        self.pieces
+            .rsplit(|piece| matches!(piece, Piece::Space | Piece::Block))
+            .next()
+            .is_some_and(|word| word.first() == Some(&Piece::At))
     }
 
     /// Nobody knows how much is left. What is typed from here on counts again.
     fn erase_some(&mut self) {
-        self.maybe_text |= self.chars >= MIN_DRAFT_CHARS;
-        self.chars = 0;
-        self.has_paste_block = false;
-        self.in_word = false;
-        self.in_mention = false;
+        self.maybe_text |= self.has_draft();
+        self.pieces.clear();
     }
 
     /// Deletes the letter after the cursor, if there is one.
     fn delete_one(&mut self) {
-        self.maybe_text |= self.chars >= MIN_DRAFT_CHARS;
-        self.chars = self.chars.saturating_sub(1);
+        self.maybe_text |= self.has_draft();
+        if let Some(i) = self.pieces.iter().rposition(|p| *p != Piece::Block) {
+            self.pieces.remove(i);
+        }
     }
 
     pub fn holds_messages(&self, now: Instant) -> bool {
         let Some(last_key) = self.last_key else {
             return false;
         };
-        let hold = if self.chars >= MIN_DRAFT_CHARS {
+        let hold = if self.has_draft() {
             DRAFT_HOLD
         } else if self.maybe_text {
             UNSURE_HOLD
@@ -322,6 +359,25 @@ mod tests {
         assert!(!held_after(&["revisa @src/ma", "\r", "\r"], 0));
         assert!(!held_after(&["revisa @src/main.rs ya", "\r"], 0));
         assert!(!held_after(&["escribe a yo@velox", "\r"], 0));
+    }
+
+    #[test]
+    fn a_mention_is_seen_after_fixing_a_typo() {
+        assert!(held_after(&["revisa q", "\x7f", "@src/ma", "\r"], 59));
+        assert!(held_after(&["revisa @src/ma ", "\x7f", "\r"], 59));
+        assert!(held_after(&["revisa\\", "\r", "@src/ma", "\r"], 59));
+        assert!(!held_after(&["revisa @", "\x7f", "src", "\r"], 0));
+    }
+
+    #[test]
+    fn backspace_after_a_long_paste_only_deletes_what_was_typed_last() {
+        let block = "\x1b[200~uno\ndos\x1b[201~";
+        assert!(held_after(&[block, " mira esto", "\x7f"], 300));
+        assert!(held_after(&["mira esto ", block, "\x7f"], 300));
+        assert!(!held_after(&[block, "x", "\x7f", "\x7f"], 60));
+        let long = format!("\x1b[200~{}\x1b[201~", "a".repeat(LONG_PASTE_CHARS + 50));
+        assert!(!held_after(&[&long, "\x7f"], 60));
+        assert!(held_after(&[&long, "\x04"], 300));
     }
 
     #[test]

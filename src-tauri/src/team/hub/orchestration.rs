@@ -989,6 +989,36 @@ impl TeamHub {
         }
     }
 
+    /// When the user is writing in the fresh session, waits until they stop and its agent takes
+    /// prompts: by then it may show a menu, and the Enter that sends the prompt would answer it.
+    async fn wait_for_the_user(&self, session_id: &str) -> VeloxResult<()> {
+        if !self.sessions.user_is_typing(session_id) {
+            return Ok(());
+        }
+        let mut deadline = Instant::now() + RELAY_READY_TIMEOUT;
+        loop {
+            tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
+            if self.sessions.user_is_typing(session_id) {
+                deadline = Instant::now() + RELAY_READY_TIMEOUT;
+                continue;
+            }
+            let current = self
+                .sessions
+                .list_sessions()
+                .into_iter()
+                .find(|s| s.id == session_id);
+            let reason = match current {
+                None => "the fresh session closed".to_string(),
+                Some(s) => match self.check_local_target_readiness(&s, false).await {
+                    TargetReadiness::Ready => return Ok(()),
+                    TargetReadiness::Wait(_) if Instant::now() < deadline => continue,
+                    TargetReadiness::Wait(reason) | TargetReadiness::Gone(reason) => reason,
+                },
+            };
+            return Err(VeloxError::InvalidInput(reason));
+        }
+    }
+
     /// Types the prompt into the fresh session, or queues it there when that is not possible now.
     async fn type_handoff(
         &self,
@@ -996,9 +1026,7 @@ impl TeamHub {
         kind: AgentKind,
         prompt: String,
     ) -> VeloxResult<()> {
-        while self.sessions.user_is_typing(&new.id) {
-            tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
-        }
+        self.wait_for_the_user(&new.id).await?;
         let Err(err) = self.write_prompt_to_pty(&new.id, kind, &prompt).await else {
             return Ok(());
         };
