@@ -8,3 +8,6 @@ src-tauri/target*/
 
 dist-mobile/
 mobile-iroh/target/
+
+# Local agent skill cache (contains machine paths)
+.atl/

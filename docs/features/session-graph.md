@@ -12,14 +12,14 @@ Visualizes local Velox sessions as an interactive constellation graph of leaders
   3. Candidate leaders are ranked by higher degree, then more total delivered messages between the pair, then earlier first contact, then lexicographically smaller ID.
   4. Assignments run in sorted session-ID order, rejecting any edge that would introduce a cycle.
 - **Code:** `src-tauri/src/team/graph.rs`, `src-tauri/src/commands/graph.rs`, `src/lib/sessionGraph.ts`.
-- **Tests:** `src-tauri/src/team/graph.rs`.
+- **Tests:** `src-tauri/src/team/graph.rs`, `tests/sessionGraph.test.ts`.
 
 ### Constellation canvas, dock, and minimap
 - **What it does:** Renders leader/vassal teams on a pan/zoom canvas (`ConstellationCanvas`), places standalone sessions in a collapsible bottom `UnaffiliatedDock`, and offers a toggleable `ConstellationMinimap` (persisted in `localStorage` under `velox.graph.minimap.v1`, default visible).
 - **Works like this:** Subscribes to `session-graph-updated` and `team-local-message` via `useSessionGraph`. Event-driven animations expire automatically with one-shot timers (`PULSE_DURATION_MS` 1550ms, `FAILED_NODE_FLASH_MS` 1150ms, `QUEUED_SAFETY_TIMEOUT_MS` 25s) so idle graphs run zero animation loops. Unread message counts per node are tracked in `useSeenMessages` and cleared when a session is active or selected. Toolbar (`GraphToolbar`) provides Fit View, minimap toggle, feed toggle, dock toggle, Clear History (preserves pinned explicit leaders), and Close.
 - **Shortcuts:** `ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight` navigate spatially across visible nodes; `Enter` opens the selected session's terminal; `M` focuses the message composer; `/` focuses `GraphSearchBar`; `Escape` closes the graph view (when no dialog/menu/input is active).
 - **Code:** `src/components/graph/SessionGraphView.tsx`, `src/components/graph/ConstellationCanvas.tsx`, `src/components/graph/ConstellationNode.tsx`, `src/components/graph/ConstellationMinimap.tsx`, `src/components/graph/UnaffiliatedDock.tsx`, `src/components/graph/GraphToolbar.tsx`, `src/components/graph/GraphSearchBar.tsx`, `src/components/graph/useSeenMessages.ts`, `src/components/graph/graph.css`, `src/lib/sessionGraphQuery.ts`, `src/lib/sessionGraphVisual.ts`.
-- **Tests:** none.
+- **Tests:** `tests/sessionGraphQuery.test.ts`, `tests/sessionGraphVisual.test.ts`.
 
 ### Node inspector and context menu
 - **What it does:** Clicking a node opens `NodeInspectorPanel`; right-clicking opens `NodeContextMenu`.
@@ -55,5 +55,5 @@ Visualizes local Velox sessions as an interactive constellation graph of leaders
 - **History cap:** `SessionGraphStore` retains at most `100` recent messages on disk, and `ActivityFeedPanel` renders at most `60`.
 - **Closed sessions pruned:** `prune_to_existing` removes explicit pins, links, and recent messages referencing sessions that no longer exist.
 - **Explicit pins survive Clear History:** `clear_session_graph_history` clears `links` and `recent` but deliberately keeps explicit leader/independent pins intact.
-- **No frontend unit tests:** The graph components under `src/components/graph/` rely on backend tests in `src-tauri/src/team/graph.rs` and typechecking; there are no UI tests.
+- **No React UI tests:** The graph components under `src/components/graph/` rely on backend tests in `src-tauri/src/team/graph.rs`, frontend unit tests for the pure graph modules (`tests/sessionGraph.test.ts`, `tests/sessionGraphQuery.test.ts`, `tests/sessionGraphVisual.test.ts`, `tests/sessionHierarchy.test.ts`), and typechecking; there are no component/UI tests.
 - **Dev preview overrides:** `SessionGraphView` checks `?graphStress=36` / `?graphEmpty=1` via `src/lib/sessionGraphMock.ts` in dev builds only (`import.meta.env.DEV`).

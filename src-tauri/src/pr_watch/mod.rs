@@ -494,6 +494,7 @@ impl PrWatchService {
                             .find(|s| s.id == owner_rec.id)
                             .is_some_and(|s| self.live_status(s) == SessionStatus::Idle);
                         if still_idle
+                            && !self.sessions.user_is_typing(&owner_rec.id)
                             && self
                                 .team
                                 .write_prompt_to_pty(&owner_rec.id, kind, &prompt)

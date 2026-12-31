@@ -4,12 +4,17 @@ use super::*;
 mod account_relay;
 
 const PROMPT_READY: &str = "────────────────────\r\n❯ \r\n────────────────────\r\n";
+const PERMISSION_MENU: &str = "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n";
 
 struct FakeSessions {
     sessions: Mutex<Vec<SessionRecord>>,
     writes: Mutex<HashMap<String, Vec<u8>>>,
     /// Sessions whose terminal takes no input.
     broken: Mutex<HashSet<String>>,
+    /// Sessions where the user has unsent text.
+    typing: Mutex<HashSet<String>>,
+    /// Sessions whose agent shows a menu.
+    in_menu: Mutex<HashSet<String>>,
     /// Pastes into the fresh session that its agent, still loading, will drop.
     dropped_pastes: Mutex<usize>,
     cfg: Mutex<OrchestrationConfig>,
@@ -33,8 +38,10 @@ impl LocalSessions for FakeSessions {
     fn pty_size(&self, _: &str) -> Option<(u16, u16)> {
         Some((120, 30))
     }
-    fn get_scrollback_with_pos(&self, _: &str) -> (Vec<u8>, StreamPos) {
-        let bytes = PROMPT_READY.as_bytes().to_vec();
+    fn get_scrollback_with_pos(&self, id: &str) -> (Vec<u8>, StreamPos) {
+        let in_menu = self.in_menu.lock().unwrap().contains(id);
+        let screen = if in_menu { PERMISSION_MENU } else { PROMPT_READY };
+        let bytes = screen.as_bytes().to_vec();
         let end_offset = bytes.len() as u64;
         (bytes, StreamPos { generation: 1, end_offset })
     }
@@ -57,6 +64,9 @@ impl LocalSessions for FakeSessions {
     }
     fn is_pty_alive(&self, _: &str) -> bool {
         true
+    }
+    fn user_is_typing(&self, id: &str) -> bool {
+        self.typing.lock().unwrap().contains(id)
     }
     fn wake_session(&self, id: &str, _: u16, _: u16) -> VeloxResult<SessionRecord> {
         Err(VeloxError::SessionNotFound(id.to_string()))
@@ -116,6 +126,8 @@ fn setup() -> (Arc<FakeSessions>, Arc<TeamHub>) {
         sessions: Mutex::new(vec![record("boss", "Boss"), worker]),
         writes: Mutex::new(HashMap::new()),
         broken: Mutex::new(HashSet::new()),
+        typing: Mutex::new(HashSet::new()),
+        in_menu: Mutex::new(HashSet::new()),
         dropped_pastes: Mutex::new(0),
         cfg: Mutex::new(OrchestrationConfig {
             auto_orchestrate: true,
@@ -431,6 +443,31 @@ async fn a_handoff_the_agent_dropped_is_typed_again() {
 }
 
 #[tokio::test]
+async fn a_handoff_confirmed_late_is_not_typed_again() {
+    let (fake, hub) = setup();
+    *fake.dropped_pastes.lock().unwrap() = 5;
+    hub.handle_hook_event("boss", "claude", &prompt_event("sigue"));
+    hub.start_relay("boss", "resumen").expect("relay");
+    hub.handle_hook_event("boss", "claude", &json!({ "hook_event_name": "Stop" }));
+    wait_for("first attempt", || *fake.dropped_pastes.lock().unwrap() < 5).await;
+    fake.typing.lock().unwrap().insert("fresh-1".to_string());
+    tokio::time::sleep(HANDOFF_RECEIPT_TIMEOUT + Duration::from_millis(300)).await;
+    let typed = *fake.dropped_pastes.lock().unwrap();
+
+    let handoff = std::fs::read_dir(&fake.dir)
+        .unwrap()
+        .flatten()
+        .map(|f| f.file_name().to_string_lossy().into_owned())
+        .find(|name| name.ends_with(".md"))
+        .expect("handoff file");
+    hub.handle_hook_event("fresh-1", "claude", &prompt_event(&handoff));
+    fake.typing.lock().unwrap().clear();
+    wait_for("old session closed", || !is_open(&fake, "boss")).await;
+    assert_eq!(*fake.dropped_pastes.lock().unwrap(), typed);
+    let _ = std::fs::remove_dir_all(&fake.dir);
+}
+
+#[tokio::test]
 async fn a_handoff_that_never_arrives_keeps_the_old_session() {
     let (fake, hub) = setup();
     *fake.dropped_pastes.lock().unwrap() = usize::MAX;
@@ -534,6 +571,70 @@ async fn messages_already_waiting_for_the_old_session_reach_the_fresh_one() {
     done_rx.await.unwrap().unwrap();
     drain.await.unwrap();
     assert!(written(&fake, "fresh-1").contains("avance importante"));
+}
+
+#[tokio::test]
+async fn a_message_waits_while_the_user_writes_and_never_times_out() {
+    let (fake, hub) = setup();
+    fake.typing.lock().unwrap().insert("boss".to_string());
+    let (done_tx, done_rx) = oneshot::channel();
+    let expired = Instant::now().checked_sub(LOCAL_QUEUE_TIMEOUT).unwrap();
+    let waiting = |id: &str, done_tx| QueuedLocalMessage {
+        message_id: id.to_string(),
+        from_session_id: Some("w1".to_string()),
+        from_title: "Worker".to_string(),
+        to_session_id: "boss".to_string(),
+        to_title: "Boss".to_string(),
+        payload: format!("avance {id}"),
+        preview: "avance".to_string(),
+        woke_up: false,
+        waiting_after_wake: false,
+        enqueued_at: expired,
+        agent_only: false,
+        done_tx,
+    };
+    hub.local_queues.lock().unwrap().insert(
+        "boss".to_string(),
+        TargetLocalQueue {
+            pending: VecDeque::from([waiting("m1", None), waiting("m2", Some(done_tx))]),
+            worker_running: true,
+        },
+    );
+    let drain = tokio::spawn(Arc::clone(&hub).drain_local_queue("boss".to_string()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(written(&fake, "boss"), "", "nothing is typed over the user's text");
+    let recent = hub.local_queues.lock().unwrap()["boss"]
+        .pending
+        .iter()
+        .all(|m| m.enqueued_at.elapsed() < LOCAL_QUEUE_TIMEOUT);
+    assert!(recent, "the ones behind the first do not time out either");
+
+    fake.typing.lock().unwrap().clear();
+    done_rx.await.unwrap().unwrap();
+    drain.await.unwrap();
+    assert!(written(&fake, "boss").contains("avance m1"));
+}
+
+#[tokio::test]
+async fn a_handoff_is_not_typed_into_a_menu_that_opened_while_the_user_wrote() {
+    let (fake, hub) = setup();
+    fake.typing.lock().unwrap().insert("boss".to_string());
+    let typing = {
+        let (hub, boss) = (Arc::clone(&hub), session(&fake, "boss"));
+        tokio::spawn(async move {
+            hub.type_handoff(&boss, AgentKind::Claude, "lee el relevo".to_string())
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    fake.in_menu.lock().unwrap().insert("boss".to_string());
+    fake.typing.lock().unwrap().clear();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(written(&fake, "boss"), "", "its Enter would answer the menu");
+
+    fake.in_menu.lock().unwrap().clear();
+    typing.await.unwrap().unwrap();
+    assert!(written(&fake, "boss").contains("lee el relevo"));
 }
 
 #[tokio::test]
@@ -737,8 +838,8 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     for part in [
         agents,
         "always wins",
-        "Before acting, look for a way to split the request",
-        "Stay solo for a question",
+        "how many agents does this request need, counting you?",
+        "1, just you: a question",
         "never invent parts to fill it",
         "Effort, per part: low",
         "Model, per part:",
@@ -753,7 +854,8 @@ fn policy_sizes_by_parts_and_leaves_accounts_to_velox() {
     // AGY pays it on every prompt: keep it short.
     assert!(text.len() < 3_600, "{} bytes", text.len());
     let short = policy_reminder(cfg.max_workers_per_task, 1, agents);
-    assert!(short.contains(agents) && short.len() < 600, "{} bytes", short.len());
+    assert!(short.contains("how many agents it needs: 1 (just you)"));
+    assert!(short.contains(agents) && short.len() < 700, "{} bytes", short.len());
 
     cfg.balance_accounts = false;
     let off = policy_text(&cfg, 0, agents, &["claude", "agy"], Some("claude-personal"));

@@ -9,7 +9,8 @@ use crate::git::runner::{normalize_os_path, run_git, DEFAULT_GIT_TIMEOUT};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Tracked files that a tool rewrites every time an agent starts: a change in them is not work.
+/// Files that a tool rewrites every time an agent starts: a change in them (or an ignored copy of
+/// them) is not work.
 const DISPOSABLE_FILES: [&str; 2] = [".atl/.skill-registry.cache.json", ".atl/skill-registry.md"];
 
 /// Left in git's data folder for the worktree while an operation is half done.
@@ -150,7 +151,7 @@ pub fn check_integrated(
     if let Some(entry) = changed.iter().find(|e| !is_disposable(e)) {
         return Err(format!("it has uncommitted work ({})", entry.path));
     }
-    if let Some(path) = ignored_files(folder)?.iter().find(|p| !is_rebuildable(p)) {
+    if let Some(path) = ignored_files(folder)?.iter().find(|p| !is_ignorable(folder, p)) {
         return Err(format!("it has ignored files that git does not save ({path})"));
     }
 
@@ -394,6 +395,45 @@ fn ignored_files(folder: &Path) -> Result<Vec<String>, String> {
         .filter_map(|entry| entry.strip_prefix("!! "))
         .map(str::to_string)
         .collect())
+}
+
+/// Whether an ignored path reported by git can be discarded safely.
+fn is_ignorable(folder: &Path, path: &str) -> bool {
+    if is_rebuildable(path) || DISPOSABLE_FILES.contains(&path) {
+        return true;
+    }
+    if path == ".atl/" {
+        return only_disposable_in_dir(folder, &folder.join(".atl"));
+    }
+    false
+}
+
+/// True when `dir` holds only regular files listed in [`DISPOSABLE_FILES`]. Any subdirectory,
+/// symlink, other file, or read error returns false so the worktree is kept.
+fn only_disposable_in_dir(folder: &Path, dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        if !kind.is_file() {
+            return false;
+        }
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(folder) else {
+            return false;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if !DISPOSABLE_FILES.contains(&rel.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Only what is inside one of [`REBUILDABLE_FOLDERS`]; a plain file with that name is not.

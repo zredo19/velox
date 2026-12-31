@@ -10,8 +10,8 @@ import {
   usageLevel,
   visibleAccounts,
 } from "../lib/usage";
-import { usageWorthShowing } from "../lib/agentsInUse";
-import type { AgentKind, UsageAccount, UsageConfig, UsageSnapshot } from "../types/ipc";
+import { usageOfOpenAccounts } from "../lib/agentsInUse";
+import type { UsageAccount, UsageConfig, UsageSnapshot } from "../types/ipc";
 import { AgentIcon } from "./icons/AgentIcons";
 import { ProfileMark } from "./sidebar/RowMarks";
 import { t, useT } from "../i18n";
@@ -72,17 +72,17 @@ const LEVEL_BAR_COLORS = {
 /** The title bar has other controls: up to `xl` it shows one account, up to `2xl` this many. */
 const MEDIUM_WIDTH_METERS = 4;
 
-/** The accounts with their usage in the title bar, the fullest ones first to stay when it is narrow;
+/** The accounts with an awake session and their usage in the title bar, the fullest ones first to stay when it is narrow;
  *  hover shows the details, click opens UsageModal. */
 export const UsageMeters = memo(function UsageMeters({
   snapshot,
   config,
-  usedAgents,
+  openAccounts,
   onOpen,
 }: {
   snapshot: UsageSnapshot | null;
   config: UsageConfig;
-  usedAgents: readonly AgentKind[];
+  openAccounts: readonly string[];
   onOpen: () => void;
 }) {
   useT();
@@ -92,7 +92,7 @@ export const UsageMeters = memo(function UsageMeters({
   const hoverTimerRef = useRef<number | undefined>(undefined);
   const closeTimerRef = useRef<number | undefined>(undefined);
 
-  const relevant = snapshot ? usageWorthShowing(snapshot.accounts, usedAgents) : [];
+  const relevant = snapshot ? usageOfOpenAccounts(snapshot.accounts, openAccounts) : [];
   const accounts = visibleAccounts(relevant, config);
   const highest = pickHighestUsageAccount(relevant, config);
 

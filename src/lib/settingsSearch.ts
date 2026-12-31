@@ -1,6 +1,7 @@
 // == Lane S == Pure search model, keyboard nav helper, and secret-free JSON export/import
 // for SettingsModal. Zero Tauri/React imports so `node --test` can run directly.
 import type { UsageDisplay, VeloxConfig } from "../types/ipc";
+import { CUSTOM_SOUND_ID, isBuiltinSoundId } from "./completionSound.ts";
 
 export type SettingsSectionId =
   | "general"
@@ -40,7 +41,7 @@ export const SETTINGS_INDEX: readonly SettingIndexEntry[] = [
     section: "general",
     titleKey: "settings.sound.title",
     descKey: "settings.sound.onDesc",
-    keywords: "sound audio chime bell sonido aviso terminar volumen",
+    keywords: "sound audio chime bell marimba kalimba droplet chord ping custom file tone volume sonido aviso terminar volumen tono timbre archivo propio mp3 wav ogg m4a",
   },
   {
     id: "general-notifications",
@@ -352,6 +353,8 @@ export interface PortableVeloxSettings {
   fontSize: number;
   animatedBackgrounds: boolean;
   completionSound: boolean;
+  completionSoundId?: string;
+  completionSoundVolume?: number;
   notifications: boolean;
   usage: PortableUsageSettings;
   orchestration?: {
@@ -403,6 +406,10 @@ export function buildSettingsExport(
     fontSize: config.fontSize,
     animatedBackgrounds: config.animatedBackgrounds,
     completionSound: config.completionSound,
+    // The user's own audio stays on this PC, so another one could not play it.
+    completionSoundId:
+      config.completionSoundId === CUSTOM_SOUND_ID ? undefined : config.completionSoundId,
+    completionSoundVolume: config.completionSoundVolume,
     notifications: config.notifications,
     usage: {
       enabled: config.usage.enabled,
@@ -532,6 +539,19 @@ export function parseSettingsImport(rawJson: string): SettingsImportResult {
   }
   if (typeof s.completionSound === "boolean") {
     configPatch.completionSound = s.completionSound;
+    appliedCount++;
+  }
+  if (typeof s.completionSoundId === "string" && isBuiltinSoundId(s.completionSoundId)) {
+    configPatch.completionSoundId = s.completionSoundId;
+    appliedCount++;
+  }
+  if (
+    typeof s.completionSoundVolume === "number" &&
+    Number.isInteger(s.completionSoundVolume) &&
+    s.completionSoundVolume >= 0 &&
+    s.completionSoundVolume <= 100
+  ) {
+    configPatch.completionSoundVolume = s.completionSoundVolume;
     appliedCount++;
   }
   if (typeof s.notifications === "boolean") {

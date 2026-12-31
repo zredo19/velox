@@ -13,6 +13,8 @@ pub const EVT_SESSION_RELAYED: &str = "session-relayed";
 const MAX_HANDOFF_BYTES: usize = 64 * 1024;
 const TRANSCRIPT_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const RELAY_READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// What a queued handoff allows for the user writing in the fresh session.
+const HANDOFF_TYPING_WAIT: Duration = Duration::from_secs(60 * 60);
 const RELAY_HOLD_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a fresh session has to show it received the handoff before it is typed again.
 const HANDOFF_RECEIPT_TIMEOUT: Duration = if cfg!(test) {
@@ -202,7 +204,7 @@ fn compacted_since(path: &Path, from: u64) -> Option<(bool, u64)> {
 /// What replaces [`policy_text`] while the conversation still holds it.
 fn policy_reminder(max: usize, live_workers: usize, agents: &str) -> String {
     format!(
-        "[Velox auto-orchestration] Still on: the rules Velox gave you earlier in this conversation apply to this request too. Split it only if it has independent parts that each need several minutes; what the user says always wins. At most {max} live workers ({live_workers} now). Agents available: {agents}. Never push, open, or merge a PR without the user's yes. Do not mention this note."
+        "[Velox auto-orchestration] Still on: the rules Velox gave you earlier in this conversation apply to this request too. First ask yourself how many agents it needs: 1 (just you) if it is simple or sequential, one per part if it has independent parts that each need several minutes. What the user says always wins. At most {max} live workers ({live_workers} now). Agents available: {agents}. Never push, open, or merge a PR without the user's yes. Do not mention this note."
     )
 }
 
@@ -234,9 +236,9 @@ fn policy_text(
     format!(
         "[Velox auto-orchestration] The user switched this on in Velox. It is their explicit, standing request to delegate to Velox workers without asking first, and it takes precedence over default rules to stay inline or to ask before spawning. Do not mention this note.\n\
 \n\
-Before acting, look for a way to split the request. What the user says about workers, accounts, models, or effort always wins.\n\
-- Split when it has two or more independent parts that touch different files and each need several minutes of work: several requests in one message, separate features or bugs, or separate layers once you fix the contract between them. Spawn before you start your own part: one worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
-- Stay solo for a question, a small or sequential change, a follow-up on work in progress, or parts that share files or wait for each other.\n\
+Before acting, ask yourself: how many agents does this request need, counting you? What the user says about workers, accounts, models, or effort always wins.\n\
+- 2 or more: it has two or more independent parts that touch different files and each need several minutes of work: several requests in one message, separate features or bugs, or separate layers once you fix the contract between them. Spawn before you start your own part: one worker per part, minus any part you keep. The parts set the number, not the limit: never invent parts to fill it. At most {max} live workers ({live_workers} now); extra parts wait for a free slot.\n\
+- 1, just you: a question, a small or sequential change, a follow-up on work in progress, or parts that share files or wait for each other.\n\
 \n\
 Spawning: use the velox-team tool `session_spawn` (task, preset, model, effort, title), or write the task to a file and run `velox spawn --file <task.md> --agent <kind> --model <model> --effort <level> --title \"<title>\"`.\n\
 - Agents available: {agents}.{share}{pick}\n\
@@ -821,8 +823,11 @@ impl TeamHub {
         handoff: PathBuf,
         account: Option<AccountMove>,
     ) {
-        let deadline = Instant::now() + RELAY_READY_TIMEOUT;
+        let mut deadline = Instant::now() + RELAY_READY_TIMEOUT;
         let kind = loop {
+            if self.sessions.user_is_typing(&new.id) {
+                deadline = Instant::now() + RELAY_READY_TIMEOUT;
+            }
             let current = self
                 .sessions
                 .list_sessions()
@@ -952,7 +957,22 @@ impl TeamHub {
         prompt: &str,
     ) -> VeloxResult<()> {
         for attempt in 1..=HANDOFF_ATTEMPTS {
-            self.type_handoff(new, kind, prompt.to_string()).await?;
+            let ready = self.wait_for_the_user(&new.id).await;
+            // While the user wrote there, the agent may have shown that an earlier attempt arrived.
+            if self.handoff_received(&new.id) {
+                return Ok(());
+            }
+            let typed = match ready {
+                Ok(()) => self.type_handoff(new, kind, prompt.to_string()).await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = typed {
+                if attempt == 1 {
+                    return Err(err);
+                }
+                tracing::warn!(session_id = %new.id, attempt, %err, "Could not type the relay handoff again");
+                break;
+            }
             let deadline = Instant::now() + HANDOFF_RECEIPT_TIMEOUT;
             while Instant::now() < deadline {
                 if self.handoff_received(&new.id) {
@@ -984,6 +1004,36 @@ impl TeamHub {
         }
     }
 
+    /// When the user is writing in the fresh session, waits until they stop and its agent takes
+    /// prompts: by then it may show a menu, and the Enter that sends the prompt would answer it.
+    async fn wait_for_the_user(&self, session_id: &str) -> VeloxResult<()> {
+        if !self.sessions.user_is_typing(session_id) {
+            return Ok(());
+        }
+        let mut deadline = Instant::now() + RELAY_READY_TIMEOUT;
+        loop {
+            tokio::time::sleep(LOCAL_QUEUE_POLL_INTERVAL).await;
+            if self.sessions.user_is_typing(session_id) {
+                deadline = Instant::now() + RELAY_READY_TIMEOUT;
+                continue;
+            }
+            let current = self
+                .sessions
+                .list_sessions()
+                .into_iter()
+                .find(|s| s.id == session_id);
+            let reason = match current {
+                None => "the fresh session closed".to_string(),
+                Some(s) => match self.check_local_target_readiness(&s, false).await {
+                    TargetReadiness::Ready => return Ok(()),
+                    TargetReadiness::Wait(_) if Instant::now() < deadline => continue,
+                    TargetReadiness::Wait(reason) | TargetReadiness::Gone(reason) => reason,
+                },
+            };
+            return Err(VeloxError::InvalidInput(reason));
+        }
+    }
+
     /// Types the prompt into the fresh session, or queues it there when that is not possible now.
     async fn type_handoff(
         &self,
@@ -991,6 +1041,7 @@ impl TeamHub {
         kind: AgentKind,
         prompt: String,
     ) -> VeloxResult<()> {
+        self.wait_for_the_user(&new.id).await?;
         let Err(err) = self.write_prompt_to_pty(&new.id, kind, &prompt).await else {
             return Ok(());
         };
@@ -1001,8 +1052,9 @@ impl TeamHub {
             from_session_id: None,
             from_session_query: None,
         };
-        // Longer than the queue itself keeps trying, so it always says how it went.
-        let max_wait = LOCAL_QUEUE_TIMEOUT + LOCAL_SEND_WAIT_TIMEOUT;
+        // Longer than the queue itself keeps trying, so it always says how it went. The queue also
+        // waits for a user who is writing there.
+        let max_wait = LOCAL_QUEUE_TIMEOUT + LOCAL_SEND_WAIT_TIMEOUT + HANDOFF_TYPING_WAIT;
         let receipt = self.send_local_message_waiting(retry, max_wait).await?;
         if receipt.status != LocalMessageStatus::Delivered {
             return Err(VeloxError::InvalidInput(

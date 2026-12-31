@@ -38,6 +38,7 @@ import { closeAllSessions, summarizeCloseAll } from "./lib/closeAllSessions";
 import type { AgentActivity } from "./lib/agentActivity";
 import { setSessionWorking } from "./lib/sessionProgressStore";
 import {
+  configureCompletionSound,
   playCompletionSound,
   shouldMarkSessionCompleted,
   shouldPlayCompletionSound,
@@ -69,8 +70,9 @@ import { useAgentInstall } from "./lib/useAgentInstall";
 import { isFindInTerminalShortcut } from "./lib/shortcuts";
 import { setAmbient } from "./lib/ambient";
 import { DailyStatsHost } from "./components/DailyStatsModal";
+import { TerminalLinkDialog } from "./components/TerminalLinkDialog";
 import { ConnectorsHost } from "./components/connectors/ConnectorsHost"; // == Lane K ==
-import { useAgentsInUse } from "./hooks/useAgentsInUse";
+import { useOpenAccounts } from "./hooks/useAgentsInUse";
 import type { SettingsSectionId } from "./components/SettingsModal"; // == Lane J ==
 import { REMOTE_TERMINAL_SEARCH_ID, requestTerminalSearch } from "./lib/terminalSearch";
 import type {
@@ -409,6 +411,14 @@ export function App() {
   });
 
   useEffect(() => unlockCompletionSound(), []);
+
+  useEffect(() => {
+    configureCompletionSound({
+      soundId: config?.completionSoundId,
+      volume: config?.completionSoundVolume,
+      loadCustomBytes: veloxApi.readCustomCompletionSound,
+    });
+  }, [config?.completionSoundId, config?.completionSoundVolume]);
 
   // A session whose context filled up now continues in a fresh one: follow it if it was on screen.
   const relayStateRef = useRef({ activeSessionId, sessions, selectSession });
@@ -1151,19 +1161,12 @@ export function App() {
     showToast(next ? t("app.toast.autoOn") : t("app.toast.autoOff"));
   }, [config, recentDirs, updateConfig, showToast, t]);
 
-  const handleSetCompletionSound = useCallback(
-    async (enabled: boolean) => {
-      if (!config) return;
-      await updateConfig({ ...config, recentDirs, completionSound: enabled });
-      showToast(enabled ? t("app.toast.soundOn") : t("app.toast.soundOff"));
-    },
-    [config, recentDirs, updateConfig, showToast, t],
-  );
-
-  const handleToggleCompletionSound = useCallback(() => {
-    const current = config?.completionSound ?? true;
-    void handleSetCompletionSound(!current);
-  }, [config?.completionSound, handleSetCompletionSound]);
+  const handleToggleCompletionSound = useCallback(async () => {
+    if (!config) return;
+    const enabled = !(config.completionSound ?? true);
+    await updateConfig({ ...config, recentDirs, completionSound: enabled });
+    showToast(enabled ? t("app.toast.soundOn") : t("app.toast.soundOff"));
+  }, [config, recentDirs, updateConfig, showToast, t]);
 
   const handleClearTerminal = useCallback(() => {
     if (!activeSessionId || selectedRemote) return;
@@ -1398,7 +1401,7 @@ export function App() {
   ]);
 
   const bannerError = error ?? teamError;
-  const usedAgents = useAgentsInUse(sessions);
+  const openAccounts = useOpenAccounts(sessions);
 
   return (
     <div
@@ -1436,7 +1439,7 @@ export function App() {
         pendingIncomingCount={pendingIncoming.length}
         usageConfig={usageConfig}
         usageSnapshot={usageSnapshot}
-        usedAgents={usedAgents}
+        openAccounts={openAccounts}
         onOpenUsage={handleOpenUsage}
         updateCornerBusy={cornerBusy}
         onRestartForUpdate={handleRestartForUpdate}
@@ -1720,7 +1723,6 @@ export function App() {
             onSelectTheme={handleSelectTheme}
             onChangeColorMode={handleChangeColorMode}
             onTogglePeerFullControl={handleTogglePeerFullControl}
-            onToggleCompletionSound={handleSetCompletionSound}
             onSave={handleSaveConfig}
             // == Lane J ==
             sceneIntensity={sceneIntensity}
@@ -1852,6 +1854,7 @@ export function App() {
       <UpdateNoticeCard cornerBusy={cornerBusy} onRestart={handleRestartForUpdate} />
 
       <DailyStatsHost />
+      <TerminalLinkDialog />
       {/* == Lane V2 == */}
       <OnboardingHost
         loading={loading}

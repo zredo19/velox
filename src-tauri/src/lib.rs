@@ -139,6 +139,9 @@ pub fn run() {
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::notify::notify_attention,
+            commands::notify::save_custom_completion_sound,
+            commands::notify::read_custom_completion_sound,
+            commands::notify::delete_custom_completion_sound,
             commands::hud::get_hud_metrics,
             commands::sessions::list_sessions,
             commands::sessions::create_session,

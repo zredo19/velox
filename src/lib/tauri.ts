@@ -8,6 +8,7 @@ import type {
 } from "../types/github";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { asciiJson } from "./asciiJson.ts";
 import { decodePtyFrame, type PtyChunk } from "./ptyFrame.ts";
 import type {
   CiRef,
@@ -212,6 +213,9 @@ function createDevMockApi() {
     fontSize: 13,
     animatedBackgrounds: true,
     completionSound: true,
+    completionSoundId: "soft-chime",
+    completionSoundVolume: 70,
+    customCompletionSoundName: null,
     notifications: true,
     recentDirs: [
       "C:\\Users\\dev\\Projects\\velox",
@@ -719,6 +723,11 @@ function createDevMockApi() {
       config = { ...next };
       return { ...config };
     },
+    saveCustomCompletionSound: async (filename: string, _bytes: ArrayBuffer) => {
+      return filename.split(/[/\\]/).pop() || filename;
+    },
+    readCustomCompletionSound: async (): Promise<ArrayBuffer | null> => null,
+    deleteCustomCompletionSound: async () => {},
     getTeamStatus: async (): Promise<TeamSnapshot> => {
       const mockId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
       const dn = config.team.displayName.trim();
@@ -1226,6 +1235,17 @@ const tauriApi = {
   getConfig: () => invoke<VeloxConfig>("get_config"),
   updateConfig: (config: VeloxConfig) =>
     invoke<VeloxConfig>("update_config", { config }),
+  /** The audio travels as the raw body, so the name goes in a header (see `asciiJson`). */
+  saveCustomCompletionSound: (filename: string, bytes: ArrayBuffer) =>
+    invoke<string>("save_custom_completion_sound", bytes, {
+      headers: { "x-velox-filename": asciiJson(filename) },
+    }),
+  readCustomCompletionSound: async (): Promise<ArrayBuffer | null> => {
+    const raw = await invoke<ArrayBuffer>("read_custom_completion_sound");
+    return raw.byteLength > 0 ? raw : null;
+  },
+  deleteCustomCompletionSound: () =>
+    invoke<void>("delete_custom_completion_sound"),
 
   // Velox Online (team)
   getTeamStatus: () => invoke<TeamSnapshot>("get_team_status"),

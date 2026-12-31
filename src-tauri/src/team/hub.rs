@@ -116,6 +116,10 @@ pub trait LocalSessions: Send + Sync {
     }
     fn write_pty_bytes(&self, session_id: &str, data: &[u8]) -> VeloxResult<()>;
     fn is_pty_alive(&self, session_id: &str) -> bool;
+    /// The user has unsent text in that terminal, or just pressed a key there.
+    fn user_is_typing(&self, _session_id: &str) -> bool {
+        false
+    }
     fn wake_session(
         &self,
         session_id: &str,
@@ -244,6 +248,10 @@ impl LocalSessions for SessionManager {
 
     fn is_pty_alive(&self, session_id: &str) -> bool {
         SessionManager::is_pty_alive(self, session_id)
+    }
+
+    fn user_is_typing(&self, session_id: &str) -> bool {
+        SessionManager::user_is_typing(self, session_id)
     }
 
     fn wake_session(
@@ -2288,7 +2296,7 @@ impl TeamHub {
         }
 
         // Always verify readiness before writing (covers freshly woken, Starting, and Blocked tabs).
-        let started_wait = Instant::now();
+        let mut started_wait = Instant::now();
         loop {
             if self.shutting_down.load(Ordering::SeqCst) {
                 let msg = "Velox is shutting down".to_string();
@@ -2356,6 +2364,10 @@ impl TeamHub {
                                 &preview,
                                 true,
                             );
+                        }
+                        if self.sessions.user_is_typing(&session.id) {
+                            // However long the user takes to write, the task is not lost.
+                            started_wait = Instant::now();
                         }
                         if started_wait.elapsed() >= LOCAL_QUEUE_TIMEOUT {
                             self.fail_remote_task_delivery(
@@ -3189,6 +3201,20 @@ impl TeamHub {
         session: &SessionRecord,
         waiting_after_wake: bool,
     ) -> TargetReadiness {
+        match self.check_agent_readiness(session, waiting_after_wake).await {
+            // Last, because reading the screen takes a while.
+            TargetReadiness::Ready if self.sessions.user_is_typing(&session.id) => {
+                TargetReadiness::Wait("The user is writing in the target session".to_string())
+            }
+            readiness => readiness,
+        }
+    }
+
+    async fn check_agent_readiness(
+        &self,
+        session: &SessionRecord,
+        waiting_after_wake: bool,
+    ) -> TargetReadiness {
         match session.status {
             SessionStatus::Exited => return TargetReadiness::Gone("Target session exited".to_string()),
             SessionStatus::Sleeping => {
@@ -3333,7 +3359,17 @@ impl TeamHub {
                             TargetReadiness::Wait(reason) => reason,
                             _ => "The agent is not running in this tab".to_string(),
                         };
-                        if enqueued_at.elapsed() >= LOCAL_QUEUE_TIMEOUT {
+                        if self.sessions.user_is_typing(&s.id) {
+                            // However long the user takes to write, no message is lost.
+                            let mut queues =
+                                self.local_queues.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(queue) = queues.get_mut(&target_id) {
+                                for waiting in &mut queue.pending {
+                                    waiting.enqueued_at = Instant::now();
+                                }
+                            }
+                            None
+                        } else if enqueued_at.elapsed() >= LOCAL_QUEUE_TIMEOUT {
                             Some(Err(format!(
                                 "Timed out waiting for \"{to_title}\": {reason}"
                             )))

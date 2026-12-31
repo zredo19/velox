@@ -255,6 +255,7 @@ export const EmptyState = memo(function EmptyState({
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5 text-[length:var(--velox-text-sm)]">
           <button
             type="button"
+            data-tour="empty-new-session"
             onClick={onOpenLauncher}
             className="velox-accent-btn inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] text-[var(--velox-accent-soft)] bg-[var(--velox-accent)]/14 hover:bg-[var(--velox-accent)]/24 active:scale-[0.98] border border-[var(--velox-accent)]/32 transition-[color,background-color,border-color,transform,box-shadow] duration-[var(--velox-dur-fast)] cursor-pointer font-medium"
           >

@@ -168,6 +168,20 @@ export function offerAfterDownload(current: UpdateNotice | null, version: string
   return { kind: "ready", version };
 }
 
+/**
+ * The version whose card stays closed after a step. Closing the card hides the offer and its
+ * download, but once downloaded it opens again: the restart is what the user is waiting for.
+ */
+export function closedCardAfter(
+  closed: string | null,
+  previous: UpdateNotice | null,
+  next: UpdateNotice | null,
+): string | null {
+  const downloaded =
+    next?.kind === "ready" || (next?.kind === "available" && next.staged !== null);
+  return previous?.kind === "downloading" && downloaded ? null : closed;
+}
+
 /** The server has nothing newer: the offer goes, but what is already downloaded still installs. */
 export function withdrawOffer(current: UpdateNotice | null): UpdateNotice | null {
   if (current?.kind !== "available") return current;

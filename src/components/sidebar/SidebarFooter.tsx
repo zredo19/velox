@@ -158,6 +158,7 @@ export const SidebarFooter = memo(function SidebarFooter({
         >
           <button
             type="button"
+            data-tour="sleep-idle"
             onClick={onSleepIdleSessions}
             title={t("keepAwake.sleepIdle.tooltip")} // == Lane S ==
             className="velox-round w-full h-8 px-3 rounded-full inline-flex items-center gap-2.5 text-[length:var(--velox-text-sm)] font-medium active:scale-[0.985] cursor-pointer"

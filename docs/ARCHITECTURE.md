@@ -22,6 +22,7 @@ What each feature does is in [`docs/features`](features/README.md). This file co
 | `mobile/` | Phone access over LAN and iroh |
 | `usage/` | Usage meters per agent account |
 | `progress/` | Progress strip: command output, CI runs, agent steps |
+| `pr_watch/` | Pull request and CI status polling |
 | `telemetry/` | RAM of Velox, its sessions and MCP servers |
 | `spotify/`, `hud/` | Music and HUD data |
 | `agent_install.rs` | Runs the vendors' own agent installers |
@@ -31,11 +32,12 @@ What each feature does is in [`docs/features`](features/README.md). This file co
 | Folder | Responsibility |
 |---|---|
 | `App.tsx` | Main window: state, shortcuts, overlays |
+| `assets/`, `styles/` | Static assets and shared stylesheets |
 | `components/` | UI, grouped by area |
 | `hooks/` | Subscriptions to backend state |
 | `lib/` | Pure logic, tested from `tests/`; `lib/tauri.ts` is the only typed IPC client, with mocks for the browser |
 | `types/ipc.ts` | TypeScript mirror of the Rust types |
-| `themes/`, `hud/` | Backgrounds and HUD scenes |
+| `themes/`, `hud/` | Animated backgrounds (`OffscreenCanvas` worker when available) and HUD scenes |
 | `mobile/` | Phone web app, its own bundle |
 | `i18n/` | English and Spanish texts |
 

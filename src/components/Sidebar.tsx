@@ -903,6 +903,7 @@ export const Sidebar = memo(function Sidebar({
           {workspaceView && onAddWorkspace && (
             <button
               type="button"
+              data-tour="workspace"
               onClick={onAddWorkspace}
               title={t("sidebar.addWorkspace")}
               aria-label={t("sidebar.addWorkspace")}
@@ -913,6 +914,7 @@ export const Sidebar = memo(function Sidebar({
           )}
           <button
             type="button"
+            data-tour="new-session"
             onClick={onOpenLauncher}
             title={t("titlebar.new.tooltip")}
             aria-label={t("titlebar.new.aria")}
@@ -960,6 +962,7 @@ export const Sidebar = memo(function Sidebar({
       {/* Session & Workspace list */}
       <div
         ref={listScrollRef}
+        data-tour="sessions-list"
         onContextMenu={(e) => {
           // Only the empty space of the list: rows and folders have their own menus.
           if (e.target === e.currentTarget) handleListContextMenu(e);
@@ -1297,6 +1300,7 @@ export const Sidebar = memo(function Sidebar({
               <div className={sessions.length > 0 ? "pt-2.5 mt-2" : "pt-2"}>
                 <button
                   type="button"
+                  data-tour="workspace"
                   onClick={onAddWorkspace}
                   className="w-full px-2.5 py-2 rounded-[10px] border border-dashed border-[var(--velox-border)] hover:border-[var(--velox-accent)]/45 bg-[var(--velox-tint-subtle)]/40 hover:bg-[var(--velox-hover)]/70 text-[11.5px] text-[var(--velox-ink-muted)] hover:text-[var(--velox-ink)] flex items-center gap-2 transition-[color,background-color,border-color] duration-[var(--velox-dur-fast)] cursor-pointer"
                 >

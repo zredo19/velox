@@ -26,8 +26,6 @@ import {
   Sparkles,
   Type,
   Users,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -38,7 +36,6 @@ import {
   type LocalePreference,
   type MessageKey,
 } from "../i18n";
-import { playCompletionSound } from "../lib/completionSound";
 import { openConnectorsPanel } from "../lib/connectors";
 import { getErrorMessage } from "../lib/errors";
 import { setShowAgentCrew, useShowAgentCrew } from "../lib/agentCrewPref";
@@ -71,6 +68,7 @@ import {
 } from "../lib/settingsSearch";
 import { Badge, IconButton, ModalShell } from "./ui";
 import { AboutSettingsSection } from "./settings/AboutSettingsSection";
+import { CompletionSoundSettings } from "./settings/CompletionSoundSettings";
 import { KeepAwakeSettings } from "./settings/KeepAwakeSettings";
 import { VeloxLogo } from "./icons/AgentIcons";
 import {
@@ -94,7 +92,6 @@ export interface SettingsModalProps {
   onSelectTheme: (pref: ThemePreference) => void;
   onChangeColorMode: (mode: ColorMode) => void;
   onTogglePeerFullControl?: (peerName: string, enabled: boolean) => Promise<void>;
-  onToggleCompletionSound?: (enabled: boolean) => Promise<void>;
   onSave: (next: VeloxConfig) => Promise<void>;
   sceneIntensity?: SceneIntensity;
   onChangeSceneIntensity?: (value: SceneIntensity) => void;
@@ -171,7 +168,6 @@ export function SettingsModal({
   onSelectTheme,
   onChangeColorMode,
   onTogglePeerFullControl,
-  onToggleCompletionSound,
   onSave,
   sceneIntensity = "balanced",
   onChangeSceneIntensity,
@@ -203,6 +199,10 @@ export function SettingsModal({
   const pendingConfigRef = useRef<VeloxConfig | null>(null);
   const latestConfigRef = useRef(config);
   latestConfigRef.current = config;
+  const mountedRef = useRef(true);
+  // What the panel shows now, for updates that end after an await (a file upload, a dialog).
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const persistNow = useCallback(
     async (next: VeloxConfig) => {
@@ -211,11 +211,6 @@ export function SettingsModal({
 
       const teamCfg = next.team ?? DEFAULT_TEAM_CONFIG;
       const teamCheck = validateTeamConfig(teamCfg);
-      if (!teamCheck.valid) {
-        setSaveError(teamCheck.summaryError);
-        return;
-      }
-
       const normalizedTeam = {
         ...teamCfg,
         displayName: teamCfg.displayName.trim(),
@@ -232,11 +227,12 @@ export function SettingsModal({
         ...next,
         recentDirs: stored?.recentDirs ?? next.recentDirs,
         workspaces: stored?.workspaces ?? next.workspaces,
-        team: normalizedTeam,
+        // An unfinished team entry waits in the panel; it does not hold back the other settings.
+        team: teamCheck.valid ? normalizedTeam : (stored?.team ?? DEFAULT_TEAM_CONFIG),
       };
 
       setSaveState("saving");
-      setSaveError(null);
+      setSaveError(teamCheck.valid ? null : teamCheck.summaryError);
       try {
         await onSave(payload);
         setSaveState("saved");
@@ -274,7 +270,9 @@ export function SettingsModal({
   }, [onClose, persistNow]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       window.clearTimeout(debounceTimerRef.current);
       window.clearTimeout(savedBadgeTimerRef.current);
       window.clearTimeout(highlightTimerRef.current);
@@ -422,37 +420,29 @@ export function SettingsModal({
   const soundEnabled = draft.completionSound ?? true;
   const notificationsEnabled = draft.notifications ?? true;
 
-  const updateImmediate = (patch: Partial<VeloxConfig>) => {
-    const next = { ...draft, ...patch };
+  const applyPatch = (patch: Partial<VeloxConfig>): VeloxConfig => {
+    const next = { ...(draftRef.current ?? draft), ...patch };
+    draftRef.current = next;
     setDraft(next);
-    void persistNow(next);
+    return next;
+  };
+
+  /** The panel closed before the change was ready, so its draft is old: change only this. */
+  const saveAfterClose = async (patch: Partial<VeloxConfig>) => {
+    try {
+      await onSave({ ...(await veloxApi.getConfig()), ...patch });
+    } catch (err) {
+      console.error("Could not save a setting after closing the panel", err);
+    }
+  };
+
+  const updateImmediate = (patch: Partial<VeloxConfig>) => {
+    if (mountedRef.current) void persistNow(applyPatch(patch));
+    else void saveAfterClose(patch);
   };
 
   const updateDebounced = (patch: Partial<VeloxConfig>) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
-    schedulePersist(next);
-  };
-
-  const handleToggleSound = async (nextEnabled: boolean) => {
-    setSaveError(null);
-    const next = { ...draft, completionSound: nextEnabled };
-    setDraft(next);
-    if (onToggleCompletionSound) {
-      setSaveState("saving");
-      try {
-        await onToggleCompletionSound(nextEnabled);
-        setSaveState("saved");
-        window.clearTimeout(savedBadgeTimerRef.current);
-        savedBadgeTimerRef.current = window.setTimeout(() => setSaveState("idle"), 1800);
-      } catch (err) {
-        setDraft((prev) => (prev ? { ...prev, completionSound: !nextEnabled } : prev));
-        setSaveState("idle");
-        setSaveError(getErrorMessage(err, t("settings.err.sound")));
-      }
-    } else {
-      void persistNow(next);
-    }
+    schedulePersist(applyPatch(patch));
   };
 
   const handlePickDefaultCwd = async () => {
@@ -685,32 +675,17 @@ export function SettingsModal({
                 />
 
                 {/* Sound */}
-                <SettingRow
+                <CompletionSoundSettings
                   settingId="general-sound"
                   highlighted={highlightedId === "general-sound"}
-                  icon={soundEnabled ? <Volume2 /> : <VolumeX />}
-                  iconTone={soundEnabled ? "accent" : "muted"}
-                  title={t("settings.sound.title")}
-                  description={
-                    soundEnabled ? t("settings.sound.onDesc") : t("settings.sound.offDesc")
-                  }
-                  control={
-                    <div className="flex items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => playCompletionSound(true)}
-                        title={t("settings.sound.testTooltip")}
-                        className="h-7 px-2.5 rounded-[var(--velox-radius-sm)] velox-settings-btn border text-[length:var(--velox-text-xs)] text-[var(--velox-ink-secondary)] hover:text-[var(--velox-ink)] inline-flex items-center gap-1 transition-colors duration-[var(--velox-dur-fast)] cursor-pointer"
-                      >
-                        <Volume2 className="w-3 h-3" />
-                        <span>{t("settings.sound.test")}</span>
-                      </button>
-                      <ToggleSwitch
-                        checked={soundEnabled}
-                        ariaLabel={t("settings.sound.title")}
-                        onChange={(next) => void handleToggleSound(next)}
-                      />
-                    </div>
+                  enabled={soundEnabled}
+                  soundId={draft.completionSoundId}
+                  volume={draft.completionSoundVolume}
+                  customSoundName={draft.customCompletionSoundName}
+                  onToggleEnabled={(next) => updateImmediate({ completionSound: next })}
+                  onChangeSound={(patch) => updateImmediate(patch)}
+                  onChangeVolumeDebounced={(vol) =>
+                    updateDebounced({ completionSoundVolume: vol })
                   }
                 />
 
