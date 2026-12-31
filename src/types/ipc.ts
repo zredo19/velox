@@ -167,6 +167,12 @@ export interface VeloxConfig {
   fontSize: number;
   animatedBackgrounds: boolean;
   completionSound: boolean;
+  /** Built-in completion sound id (or `"custom"` for the user's own audio file). */
+  completionSoundId?: string;
+  /** Completion sound volume (0..100, default 70). */
+  completionSoundVolume?: number;
+  /** Display filename of the user's uploaded custom audio (never a filesystem path). */
+  customCompletionSoundName?: string | null;
   /** Native notification + taskbar flash when an agent needs input or finishes (default on). */
   notifications: boolean;
   recentDirs: string[];

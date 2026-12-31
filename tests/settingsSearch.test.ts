@@ -56,6 +56,9 @@ function sampleConfig(): VeloxConfig {
     fontSize: 14,
     animatedBackgrounds: true,
     completionSound: true,
+    completionSoundId: "kalimba",
+    completionSoundVolume: 65,
+    customCompletionSoundName: "private-sound.wav",
     notifications: true,
     recentDirs: ["C:\\secret-client\\repo"],
     workspaces: [{ id: "ws-1", name: "private-ws", path: "C:\\secret-client\\repo" }],
@@ -190,6 +193,9 @@ test("buildSettingsExport strips secrets, peers, mobile config, custom commands,
   assert.ok(!serialized.includes("private-ws"));
   assert.ok(!serialized.includes("mcp-backends.json"));
   assert.ok(!serialized.includes("secret-acct"));
+  assert.ok(!serialized.includes("private-sound.wav"));
+  assert.equal(payload.settings.completionSoundId, "kalimba");
+  assert.equal(payload.settings.completionSoundVolume, 65);
 });
 
 test("parseSettingsImport round-trips valid exports and rejects invalid or out-of-range inputs", () => {
@@ -205,6 +211,8 @@ test("parseSettingsImport round-trips valid exports and rejects invalid or out-o
   if (res.ok) {
     assert.equal(res.configPatch.fontSize, 14);
     assert.equal(res.configPatch.mcpGatewayPort, 43111);
+    assert.equal(res.configPatch.completionSoundId, "kalimba");
+    assert.equal(res.configPatch.completionSoundVolume, 65);
     assert.equal(res.usagePatch.display, "max");
     assert.equal(res.uiPatch.colorMode, "light");
     assert.equal(res.uiPatch.showAgentCrew, false);
