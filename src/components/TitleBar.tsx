@@ -502,7 +502,7 @@ export const TitleBar = memo(function TitleBar({
               className="velox-round h-8 px-3 flex items-center gap-1.5 rounded-full text-[length:var(--velox-text-sm)] font-medium active:scale-95 cursor-pointer"
             >
               <Workflow className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden lg:inline">{t("titlebar.auto.label")}</span>
+              <span className="hidden xl:inline">{t("titlebar.auto.label")}</span>
             </button>
           )}
 
