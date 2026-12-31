@@ -1965,6 +1965,16 @@ export const en = {
   "progress.ci.minutes": "{n} min",
   "progress.ci.estimated": "Estimated from how long earlier runs took",
   "progress.tasks": "Tasks",
+
+  // Terminal link dialog
+  "terminalLink.title": "Open link",
+  "terminalLink.subtitle": "Opens in your default browser",
+  "terminalLink.open": "Open",
+  "terminalLink.opening": "Opening…",
+  "terminalLink.copy": "Copy link",
+  "terminalLink.copied": "Copied",
+  "terminalLink.err.open": "Could not open the link in your browser.",
+  "terminalLink.err.copy": "Could not copy the link.",
 } as const;
 
 export type MessageKey = keyof typeof en;

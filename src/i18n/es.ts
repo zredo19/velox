@@ -1963,4 +1963,14 @@ export const es: Record<MessageKey, string> = {
   "progress.ci.minutes": "{n} min",
   "progress.ci.estimated": "Estimado según lo que tardaron las veces anteriores",
   "progress.tasks": "Tareas",
+
+  // Terminal link dialog
+  "terminalLink.title": "Abrir enlace",
+  "terminalLink.subtitle": "Se abrirá en tu navegador predeterminado",
+  "terminalLink.open": "Abrir",
+  "terminalLink.opening": "Abriendo…",
+  "terminalLink.copy": "Copiar enlace",
+  "terminalLink.copied": "Copiado",
+  "terminalLink.err.open": "No se pudo abrir el enlace en tu navegador.",
+  "terminalLink.err.copy": "No se pudo copiar el enlace.",
 };

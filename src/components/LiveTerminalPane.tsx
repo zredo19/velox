@@ -32,6 +32,11 @@ import { fixTransparentCellBackgrounds } from "../lib/xtermTransparencyFix";
 import { isVeloxGlobalShortcut } from "../lib/shortcuts";
 import { feedSessionOutput } from "../lib/sessionProgressStore";
 import { setSessionWindowTitle } from "../hooks/useSessionTaskTitle";
+import {
+  cancelPendingLinkClick,
+  isLinkClickPending,
+  openLinkFromClick,
+} from "../lib/terminalLinks";
 import { t } from "../i18n";
 import { onTerminalSearchRequest } from "../lib/terminalSearch";
 import { attachInsertedTextGuard, openVoiceTyping } from "../lib/voice";
@@ -293,6 +298,12 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
     appliedThemeRef.current = initTheme;
     appliedFontRef.current = { fontFamily: initFontFamily, fontSize: initFontSize };
 
+    let activeTerm: Terminal | null = null;
+    const hasSelection = () => activeTerm?.hasSelection() ?? false;
+    const handleLinkClick = (event: MouseEvent, uri: string) => {
+      openLinkFromClick(event, uri, hasSelection);
+    };
+
     const isLight = initTheme.mode === "light";
     const term = new Terminal({
       theme: initTheme.xterm,
@@ -312,12 +323,14 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       lineHeight: isLight ? 1.32 : 1.24,
       letterSpacing: 0,
       tabStopWidth: 4,
+      linkHandler: { activate: handleLinkClick },
     });
+    activeTerm = term;
 
     const fitAddon = new FitAddon();
     const unicode11 = new Unicode11Addon();
     term.loadAddon(fitAddon);
-    term.loadAddon(new WebLinksAddon());
+    term.loadAddon(new WebLinksAddon(handleLinkClick));
     term.loadAddon(unicode11);
     term.unicode.activeVersion = "11";
 
@@ -493,6 +506,8 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       {
         translate: t,
         onSingleClick: (coords) => {
+          // A link click schedules the dialog on mouseup before this listener runs.
+          if (isLinkClickPending()) return true;
           const seq = ++promptEditSeqRef.current;
           const targetBufY = term.buffer.active.viewportY + coords.row;
           return movePromptCursorToClick(
@@ -682,6 +697,7 @@ export const LiveTerminalPane = memo(function LiveTerminalPane({
       unlistenOutput?.();
       detachInsertedText();
       detachSelectionCopy();
+      cancelPendingLinkClick(hasSelection);
       scrollDisposable.dispose();
       dataDisposable.dispose();
       window.clearTimeout(copyNoticeTimerRef.current);
