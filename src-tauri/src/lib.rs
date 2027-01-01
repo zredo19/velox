@@ -22,6 +22,8 @@ pub mod browser;
 pub mod progress;
 // == PR follow-up watcher ==
 pub mod pr_watch;
+#[cfg(windows)]
+mod window_drag;
 
 use crate::domain::config::VeloxConfig;
 use crate::mcp::gateway::McpGatewayManager;
@@ -542,6 +544,7 @@ fn install_windows_shutdown_hook(win: &tauri::WebviewWindow, sessions: Arc<Sessi
 
     static SESSIONS: OnceLock<Arc<SessionManager>> = OnceLock::new();
     static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static DRAG: window_drag::DragRelease = window_drag::DragRelease::new();
 
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
@@ -564,7 +567,7 @@ fn install_windows_shutdown_hook(win: &tauri::WebviewWindow, sessions: Arc<Sessi
                 isize,
                 unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
             >(prev));
-            CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam)
+            DRAG.handle(msg, |msg| CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam))
         } else {
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }

@@ -365,7 +365,6 @@ export const TitleBar = memo(function TitleBar({
       {/* Free room to grab the window, however full the bar is */}
       <div
         data-tauri-drag-region
-        onDoubleClick={handleToggleMaximize}
         className="flex-1 h-full min-w-[96px] cursor-default"
       />
 

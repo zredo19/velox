@@ -14,7 +14,7 @@ use crate::domain::config::UsageConfig;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,19 @@ pub struct UsageAccount {
     /// Set by [`UsageService::recent`]: the numbers are too old to compare accounts with.
     #[serde(skip)]
     pub outdated: bool,
+    /// The token had expired, so nothing was asked. Measured as soon as Claude renews it,
+    /// without waiting for the next round.
+    #[serde(skip)]
+    pub expired_login: Option<ExpiredLogin>,
+}
+
+/// A Claude config dir waiting for Claude to renew its token.
+#[derive(Debug, Clone)]
+pub struct ExpiredLogin {
+    dir: PathBuf,
+    account_uuid: Option<String>,
+    /// Failed requests allowed with the renewed token before leaving it to the next round.
+    tries_left: u8,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +126,7 @@ impl UsageAccount {
             updated_at: None,
             aliases: Vec::new(),
             outdated: false,
+            expired_login: None,
         }
     }
 }
@@ -255,12 +269,16 @@ impl UsageService {
         }
     }
 
-    /// Whether the last snapshot is within the configured refresh interval.
+    /// Whether the last snapshot is within the configured refresh interval and no account in it
+    /// can be measured already because Claude renewed its login.
     pub fn is_fresh(&self, cfg: &UsageConfig) -> bool {
         let latest = self.latest.read().unwrap_or_else(|e| e.into_inner());
         latest
             .as_ref()
-            .is_some_and(|l| l.fetched_at.elapsed() < refresh_interval(cfg))
+            .is_some_and(|l| {
+                l.fetched_at.elapsed() < refresh_interval(cfg)
+                    && !claude::any_renewed(&l.accounts, Utc::now())
+            })
     }
 
     /// Time since the last refresh ended. `None` before the first one.
@@ -299,16 +317,30 @@ impl UsageService {
         });
     }
 
+    /// New numbers for some accounts of the last round, which stays as old as it was.
+    fn update_latest(&self, accounts: &[UsageAccount]) {
+        let mut latest = self.latest.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(latest) = latest.as_mut() {
+            latest.accounts = accounts.to_vec();
+        }
+    }
+
     /// Current meters, refreshed when older than the configured interval (or when `force`).
     pub async fn snapshot(&self, cfg: &UsageConfig, force: bool) -> UsageSnapshot {
         // Held across the refresh so concurrent callers share one round of requests.
-        let mut st = self.state.lock().await;
+        let mut guard = self.state.lock().await;
+        let st = &mut *guard;
         let ttl = refresh_interval(cfg);
         let signature = sources_signature(cfg);
-        if let (Some(snap), Some(at)) = (&st.snapshot, st.fetched_at) {
+        if let (Some(snap), Some(at)) = (&mut st.snapshot, st.fetched_at) {
             let age = at.elapsed();
             let fresh = if force { age < MIN_FORCED_REFRESH } else { age < ttl };
             if fresh && st.signature == signature {
+                let now = Utc::now();
+                let accounts = &mut snap.accounts;
+                if claude::measure_renewed(&self.http, accounts, &mut st.last_good, now).await {
+                    self.update_latest(accounts);
+                }
                 return snap.clone();
             }
         }

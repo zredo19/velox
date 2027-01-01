@@ -41,6 +41,7 @@ fn meter(id: &str, used: f64) -> UsageAccount {
         updated_at: Some(Utc::now().to_rfc3339()),
         aliases: Vec::new(),
         outdated: false,
+        expired_login: None,
     }
 }
 
