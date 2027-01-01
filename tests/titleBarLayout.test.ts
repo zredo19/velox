@@ -75,6 +75,10 @@ describe("title bar layout", () => {
     assert.match(titleBar, /flex-1 h-full min-w-\[\d+px\]/, "there is always free room to grab");
   });
 
+  it("leaves the double click to Tauri, which already maximizes from every drag region", () => {
+    assert.doesNotMatch(titleBar, /onDoubleClick/);
+  });
+
   it("leaves out the open session, the MCP counter and the connectors button", () => {
     assert.doesNotMatch(titleBar, /velox-titlebar-crumb|activeSession|useMcpSnapshot|onOpenConnectors/);
     assert.match(settings, /openConnectorsPanel\(\)/, "Settings opens the connectors instead");
