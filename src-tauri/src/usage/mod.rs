@@ -87,10 +87,18 @@ pub struct UsageAccount {
     /// Set by [`UsageService::recent`]: the numbers are too old to compare accounts with.
     #[serde(skip)]
     pub outdated: bool,
-    /// Claude config dir whose token had expired, so nothing was asked. Measured as soon as
-    /// Claude renews it, without waiting for the next round.
+    /// The token had expired, so nothing was asked. Measured as soon as Claude renews it,
+    /// without waiting for the next round.
     #[serde(skip)]
-    pub expired_login: Option<PathBuf>,
+    pub expired_login: Option<ExpiredLogin>,
+}
+
+/// A Claude config dir waiting for Claude to renew its token.
+#[derive(Debug, Clone)]
+pub struct ExpiredLogin {
+    dir: PathBuf,
+    /// Failed requests allowed with the renewed token before leaving it to the next round.
+    tries_left: u8,
 }
 
 #[derive(Debug, Clone, Serialize)]

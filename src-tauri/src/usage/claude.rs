@@ -4,7 +4,7 @@
 //! Velox only reads the token: it never refreshes it (that would rotate the refresh token behind
 //! Claude Code's back). An expired token shows the last known numbers until Claude renews it.
 
-use super::{decay_expired, UsageAccount, UsageStatus, UsageWindow, WindowScope};
+use super::{decay_expired, ExpiredLogin, UsageAccount, UsageStatus, UsageWindow, WindowScope};
 use crate::domain::agent::{claude_profile_names, AgentKind};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
+/// Few: the network may still be coming up, but a rate limit must not be pushed further.
+const RENEWED_TRIES: u8 = 3;
 
 struct Credentials {
     access_token: String,
@@ -181,7 +183,10 @@ pub(super) async fn collect(
                 }
                 account.account = creds.plan.clone();
                 let expired = is_expired(&creds, now);
-                account.expired_login = expired.then_some(dir);
+                account.expired_login = expired.then_some(ExpiredLogin {
+                    dir,
+                    tries_left: RENEWED_TRIES,
+                });
                 pending.push((account, (!expired).then_some(creds.access_token)));
             }
             Err(message) => {
@@ -250,29 +255,50 @@ fn is_expired(creds: &Credentials, now: DateTime<Utc>) -> bool {
 
 /// The new token of an account whose login had expired, once Claude has renewed it.
 fn renewed_token(account: &UsageAccount, now: DateTime<Utc>) -> Option<String> {
-    let creds = read_credentials(account.expired_login.as_deref()?).ok()?;
+    let creds = read_credentials(&account.expired_login.as_ref()?.dir).ok()?;
     (!is_expired(&creds, now)).then_some(creds.access_token)
 }
 
 /// Measures the accounts that had an expired token and now have a good one, and no other: the
-/// rest wait for the next round. Each is asked once. Returns whether any account changed.
+/// rest wait for the next round. Returns whether any account changed.
 pub(super) async fn measure_renewed(
     http: &reqwest::Client,
     accounts: &mut [UsageAccount],
     last_good: &mut HashMap<String, (Vec<UsageWindow>, String)>,
     now: DateTime<Utc>,
 ) -> bool {
-    let mut changed = false;
-    for account in accounts.iter_mut() {
-        let Some(token) = renewed_token(account, now) else {
-            continue;
-        };
-        account.expired_login = None;
-        let result = fetch(http, &token).await;
-        settle(account, result, last_good, now);
-        changed = true;
+    let renewed: Vec<(usize, String)> = accounts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, account)| Some((i, renewed_token(account, now)?)))
+        .collect();
+    let results = futures_util::future::join_all(
+        renewed.iter().map(|(_, token)| fetch(http, token)),
+    )
+    .await;
+    for ((i, _), result) in renewed.iter().zip(results) {
+        settle_renewed(&mut accounts[*i], result, last_good, now);
     }
-    changed
+    !renewed.is_empty()
+}
+
+/// A failed request is tried again on the next call, up to [`RENEWED_TRIES`] in all.
+fn settle_renewed(
+    account: &mut UsageAccount,
+    result: Result<Vec<UsageWindow>, String>,
+    last_good: &mut HashMap<String, (Vec<UsageWindow>, String)>,
+    now: DateTime<Utc>,
+) {
+    let failed = result.is_err();
+    account.expired_login = account
+        .expired_login
+        .take()
+        .filter(|login| failed && login.tries_left > 1)
+        .map(|login| ExpiredLogin {
+            tries_left: login.tries_left - 1,
+            ..login
+        });
+    settle(account, result, last_good, now);
 }
 
 #[cfg(test)]
@@ -340,8 +366,16 @@ mod tests {
         sign_in(4102444800000);
         assert_eq!(renewed_token(&accounts[0], now).as_deref(), Some("tok"));
 
-        // Any other account waits for the next round, whatever its credentials say.
-        accounts[0].expired_login = None;
+        // A failure leaves it for the next call, a few times at most.
+        for waiting in [true, true, false] {
+            settle_renewed(&mut accounts[0], Err("offline".into()), &mut last_good, now);
+            assert_eq!(renewed_token(&accounts[0], now).is_some(), waiting);
+        }
+
+        // Once measured, it waits for the next round like any other.
+        accounts[0].expired_login = Some(ExpiredLogin { dir: dir.clone(), tries_left: RENEWED_TRIES });
+        settle_renewed(&mut accounts[0], Ok(Vec::new()), &mut last_good, now);
+        assert_eq!(accounts[0].status, UsageStatus::Ok);
         assert_eq!(renewed_token(&accounts[0], now), None);
         let _ = std::fs::remove_dir_all(&home);
     }
