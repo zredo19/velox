@@ -97,6 +97,7 @@ pub struct UsageAccount {
 #[derive(Debug, Clone)]
 pub struct ExpiredLogin {
     dir: PathBuf,
+    account_uuid: Option<String>,
     /// Failed requests allowed with the renewed token before leaving it to the next round.
     tries_left: u8,
 }
@@ -268,12 +269,16 @@ impl UsageService {
         }
     }
 
-    /// Whether the last snapshot is within the configured refresh interval.
+    /// Whether the last snapshot is within the configured refresh interval and no account in it
+    /// can be measured already because Claude renewed its login.
     pub fn is_fresh(&self, cfg: &UsageConfig) -> bool {
         let latest = self.latest.read().unwrap_or_else(|e| e.into_inner());
         latest
             .as_ref()
-            .is_some_and(|l| l.fetched_at.elapsed() < refresh_interval(cfg))
+            .is_some_and(|l| {
+                l.fetched_at.elapsed() < refresh_interval(cfg)
+                    && !claude::any_renewed(&l.accounts, Utc::now())
+            })
     }
 
     /// Time since the last refresh ended. `None` before the first one.

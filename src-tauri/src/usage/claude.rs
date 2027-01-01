@@ -185,6 +185,7 @@ pub(super) async fn collect(
                 let expired = is_expired(&creds, now);
                 account.expired_login = expired.then_some(ExpiredLogin {
                     dir,
+                    account_uuid: creds.account_uuid,
                     tries_left: RENEWED_TRIES,
                 });
                 pending.push((account, (!expired).then_some(creds.access_token)));
@@ -253,10 +254,18 @@ fn is_expired(creds: &Credentials, now: DateTime<Utc>) -> bool {
     creds.expires_at.is_some_and(|t| t <= now)
 }
 
-/// The new token of an account whose login had expired, once Claude has renewed it.
+/// The new token of an account whose login had expired, once Claude has renewed it. Signing in to
+/// another account is not a renewal: its name and duplicates are worked out in the next round.
 fn renewed_token(account: &UsageAccount, now: DateTime<Utc>) -> Option<String> {
-    let creds = read_credentials(&account.expired_login.as_ref()?.dir).ok()?;
-    (!is_expired(&creds, now)).then_some(creds.access_token)
+    let login = account.expired_login.as_ref()?;
+    let creds = read_credentials(&login.dir).ok()?;
+    let same_account = creds.account_uuid == login.account_uuid && creds.plan == account.account;
+    (same_account && !is_expired(&creds, now)).then_some(creds.access_token)
+}
+
+/// Whether [`measure_renewed`] has something to measure.
+pub(super) fn any_renewed(accounts: &[UsageAccount], now: DateTime<Utc>) -> bool {
+    accounts.iter().any(|account| renewed_token(account, now).is_some())
 }
 
 /// Measures the accounts that had an expired token and now have a good one, and no other: the
@@ -349,21 +358,25 @@ mod tests {
         let dir = home.join(".claude-a");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
-        let sign_in = |expires_at: i64| {
+        let sign_in = |uuid: &str, expires_at: i64| {
             let creds = serde_json::json!({ "claudeAiOauth": {
-                "accessToken": "tok", "expiresAt": expires_at } });
+                "accessToken": "tok", "expiresAt": expires_at, "accountUuid": uuid } });
             std::fs::write(dir.join(".credentials.json"), creds.to_string()).unwrap();
         };
         let (http, now, mut last_good) = (reqwest::Client::new(), Utc::now(), HashMap::new());
 
-        sign_in(1);
+        sign_in("u1", 1);
         let mut accounts = collect(&http, &home, &mut last_good, now).await;
         accounts.retain(|a| a.id == "claude:a");
         assert_eq!(accounts[0].status, UsageStatus::Unavailable);
         assert!(!measure_renewed(&http, &mut accounts, &mut last_good, now).await);
         assert!(accounts[0].expired_login.is_some(), "still waiting for Claude");
 
-        sign_in(4102444800000);
+        sign_in("u2", 4102444800000);
+        assert!(!any_renewed(&accounts, now), "another account signed in");
+
+        sign_in("u1", 4102444800000);
+        assert!(any_renewed(&accounts, now));
         assert_eq!(renewed_token(&accounts[0], now).as_deref(), Some("tok"));
 
         // A failure leaves it for the next call, a few times at most.
@@ -373,7 +386,11 @@ mod tests {
         }
 
         // Once measured, it waits for the next round like any other.
-        accounts[0].expired_login = Some(ExpiredLogin { dir: dir.clone(), tries_left: RENEWED_TRIES });
+        accounts[0].expired_login = Some(ExpiredLogin {
+            dir: dir.clone(),
+            account_uuid: Some("u1".into()),
+            tries_left: RENEWED_TRIES,
+        });
         settle_renewed(&mut accounts[0], Ok(Vec::new()), &mut last_good, now);
         assert_eq!(accounts[0].status, UsageStatus::Ok);
         assert_eq!(renewed_token(&accounts[0], now), None);
