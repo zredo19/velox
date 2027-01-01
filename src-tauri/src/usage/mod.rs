@@ -14,7 +14,7 @@ use crate::domain::config::UsageConfig;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,10 @@ pub struct UsageAccount {
     /// Set by [`UsageService::recent`]: the numbers are too old to compare accounts with.
     #[serde(skip)]
     pub outdated: bool,
+    /// Claude config dir whose token had expired, so nothing was asked. Measured as soon as
+    /// Claude renews it, without waiting for the next round.
+    #[serde(skip)]
+    pub expired_login: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +117,7 @@ impl UsageAccount {
             updated_at: None,
             aliases: Vec::new(),
             outdated: false,
+            expired_login: None,
         }
     }
 }
@@ -208,49 +213,11 @@ struct ServiceState {
     snapshot: Option<UsageSnapshot>,
     fetched_at: Option<Instant>,
     signature: String,
-    retry: MissingRetry,
     /// Last good Claude windows per account id, shown as stale when a refresh fails.
     last_good: HashMap<String, (Vec<UsageWindow>, String)>,
 }
 
-/// Asks again soon while some account has no fresh numbers: right after Velox starts, Claude has
-/// not renewed its token yet, and a whole interval would leave that account out for minutes.
-#[derive(Default)]
-struct MissingRetry {
-    missing: Vec<String>,
-    /// Rounds in a row with the same accounts missing.
-    rounds: u32,
-}
-
-impl MissingRetry {
-    const FIRST: Duration = Duration::from_secs(30);
-
-    fn record(&mut self, accounts: &[UsageAccount]) {
-        let missing: Vec<String> = accounts
-            .iter()
-            .filter(|a| a.status != UsageStatus::Ok)
-            .map(|a| a.id.clone())
-            .collect();
-        self.rounds = if missing == self.missing {
-            self.rounds.saturating_add(1)
-        } else {
-            0
-        };
-        self.missing = missing;
-    }
-
-    /// How long the last round is good for. Doubles while nothing changes, so an account that is
-    /// signed out for good ends up at the normal `interval`.
-    fn wait(&self, interval: Duration) -> Duration {
-        if self.missing.is_empty() {
-            return interval;
-        }
-        (Self::FIRST * 2u32.pow(self.rounds.min(10))).min(interval)
-    }
-}
-
-/// Caches the meters and refreshes them at most every `refresh_minutes` (30 s when forced),
-/// sooner while an account has no fresh numbers.
+/// Caches the meters and refreshes them at most every `refresh_minutes` (30 s when forced).
 pub struct UsageService {
     http: reqwest::Client,
     state: tokio::sync::Mutex<ServiceState>,
@@ -337,22 +304,35 @@ impl UsageService {
         });
     }
 
+    /// New numbers for some accounts of the last round, which stays as old as it was.
+    fn update_latest(&self, accounts: &[UsageAccount]) {
+        let mut latest = self.latest.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(latest) = latest.as_mut() {
+            latest.accounts = accounts.to_vec();
+        }
+    }
+
     /// Current meters, refreshed when older than the configured interval (or when `force`).
     pub async fn snapshot(&self, cfg: &UsageConfig, force: bool) -> UsageSnapshot {
         // Held across the refresh so concurrent callers share one round of requests.
-        let mut st = self.state.lock().await;
-        let ttl = st.retry.wait(refresh_interval(cfg));
+        let mut guard = self.state.lock().await;
+        let st = &mut *guard;
+        let ttl = refresh_interval(cfg);
         let signature = sources_signature(cfg);
-        if let (Some(snap), Some(at)) = (&st.snapshot, st.fetched_at) {
+        if let (Some(snap), Some(at)) = (&mut st.snapshot, st.fetched_at) {
             let age = at.elapsed();
             let fresh = if force { age < MIN_FORCED_REFRESH } else { age < ttl };
             if fresh && st.signature == signature {
+                let now = Utc::now();
+                let accounts = &mut snap.accounts;
+                if claude::measure_renewed(&self.http, accounts, &mut st.last_good, now).await {
+                    self.update_latest(accounts);
+                }
                 return snap.clone();
             }
         }
 
         let snap = self.collect(cfg, &mut st.last_good).await;
-        st.retry.record(&snap.accounts);
         self.publish(snap.accounts.clone(), cfg);
         st.snapshot = Some(snap.clone());
         st.fetched_at = Some(Instant::now());
@@ -404,45 +384,6 @@ mod tests {
         assert_eq!(window_label(10080), "7d");
         assert_eq!(window_label(90), "90m");
         assert_eq!(window_label(1440), "1d");
-    }
-
-    fn accounts_with(statuses: [UsageStatus; 2]) -> Vec<UsageAccount> {
-        ["claude:personal", "claude:trabajo"]
-            .into_iter()
-            .zip(statuses)
-            .map(|(id, status)| {
-                let mut a = UsageAccount::new(id.into(), "claude", AgentKind::Claude, "Claude");
-                a.status = status;
-                a
-            })
-            .collect()
-    }
-
-    #[test]
-    fn accounts_without_numbers_are_asked_again_soon() {
-        let interval = Duration::from_secs(300);
-        let mut retry = MissingRetry::default();
-        let mut waits = Vec::new();
-        for _ in 0..6 {
-            retry.record(&accounts_with([UsageStatus::Ok, UsageStatus::Unavailable]));
-            waits.push(retry.wait(interval).as_secs());
-        }
-        assert_eq!(waits, [30, 60, 120, 240, 300, 300]);
-
-        retry.record(&accounts_with([UsageStatus::Stale, UsageStatus::Unavailable]));
-        assert_eq!(retry.wait(interval).as_secs(), 30, "another account went missing");
-
-        retry.record(&accounts_with([UsageStatus::Ok, UsageStatus::Ok]));
-        assert_eq!(retry.wait(interval), interval);
-    }
-
-    #[test]
-    fn a_retry_never_waits_longer_than_the_interval() {
-        let mut retry = MissingRetry::default();
-        for _ in 0..50 {
-            retry.record(&accounts_with([UsageStatus::Error, UsageStatus::Error]));
-        }
-        assert_eq!(retry.wait(Duration::from_secs(60)).as_secs(), 60);
     }
 
     #[test]

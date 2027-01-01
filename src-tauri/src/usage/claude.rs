@@ -180,7 +180,8 @@ pub(super) async fn collect(
                     seen_accounts.insert(uuid.clone(), pending.len());
                 }
                 account.account = creds.plan.clone();
-                let expired = creds.expires_at.is_some_and(|t| t <= now);
+                let expired = is_expired(&creds, now);
+                account.expired_login = expired.then_some(dir);
                 pending.push((account, (!expired).then_some(creds.access_token)));
             }
             Err(message) => {
@@ -200,38 +201,78 @@ pub(super) async fn collect(
     .await;
 
     let mut out = Vec::with_capacity(pending.len());
-    for ((mut account, token), result) in pending.into_iter().zip(results) {
-        match result {
-            Some(Ok(windows)) => {
-                let stamp = now.to_rfc3339();
-                last_good.insert(account.id.clone(), (windows.clone(), stamp.clone()));
-                account.windows = windows;
-                account.status = UsageStatus::Ok;
-                account.updated_at = Some(stamp);
-            }
-            failure => {
-                let message = match failure {
-                    Some(Err(e)) => e,
-                    _ if token.is_none() && account.message.is_none() => {
-                        "Token caducado: abre Claude con este perfil para renovarlo".to_string()
-                    }
-                    _ => account.message.clone().unwrap_or_default(),
-                };
-                if let Some((windows, stamp)) = last_good.get(&account.id) {
-                    let mut windows = windows.clone();
-                    decay_expired(&mut windows, now);
-                    account.windows = windows;
-                    account.updated_at = Some(stamp.clone());
-                    account.status = UsageStatus::Stale;
-                } else if account.status != UsageStatus::Unavailable {
-                    account.status = UsageStatus::Error;
-                }
-                account.message = Some(message);
-            }
-        }
+    for ((mut account, _), result) in pending.into_iter().zip(results) {
+        let result = result.unwrap_or_else(|| {
+            Err(account.message.take().unwrap_or_else(|| {
+                "Token caducado: abre Claude con este perfil para renovarlo".to_string()
+            }))
+        });
+        settle(&mut account, result, last_good, now);
         out.push(account);
     }
     out
+}
+
+/// Writes the outcome of a measurement: a failure keeps the last good numbers, as stale.
+fn settle(
+    account: &mut UsageAccount,
+    result: Result<Vec<UsageWindow>, String>,
+    last_good: &mut HashMap<String, (Vec<UsageWindow>, String)>,
+    now: DateTime<Utc>,
+) {
+    match result {
+        Ok(windows) => {
+            let stamp = now.to_rfc3339();
+            last_good.insert(account.id.clone(), (windows.clone(), stamp.clone()));
+            account.windows = windows;
+            account.status = UsageStatus::Ok;
+            account.message = None;
+            account.updated_at = Some(stamp);
+        }
+        Err(message) => {
+            if let Some((windows, stamp)) = last_good.get(&account.id) {
+                let mut windows = windows.clone();
+                decay_expired(&mut windows, now);
+                account.windows = windows;
+                account.updated_at = Some(stamp.clone());
+                account.status = UsageStatus::Stale;
+            } else if account.status != UsageStatus::Unavailable {
+                account.status = UsageStatus::Error;
+            }
+            account.message = Some(message);
+        }
+    }
+}
+
+fn is_expired(creds: &Credentials, now: DateTime<Utc>) -> bool {
+    creds.expires_at.is_some_and(|t| t <= now)
+}
+
+/// The new token of an account whose login had expired, once Claude has renewed it.
+fn renewed_token(account: &UsageAccount, now: DateTime<Utc>) -> Option<String> {
+    let creds = read_credentials(account.expired_login.as_deref()?).ok()?;
+    (!is_expired(&creds, now)).then_some(creds.access_token)
+}
+
+/// Measures the accounts that had an expired token and now have a good one, and no other: the
+/// rest wait for the next round. Each is asked once. Returns whether any account changed.
+pub(super) async fn measure_renewed(
+    http: &reqwest::Client,
+    accounts: &mut [UsageAccount],
+    last_good: &mut HashMap<String, (Vec<UsageWindow>, String)>,
+    now: DateTime<Utc>,
+) -> bool {
+    let mut changed = false;
+    for account in accounts.iter_mut() {
+        let Some(token) = renewed_token(account, now) else {
+            continue;
+        };
+        account.expired_login = None;
+        let result = fetch(http, &token).await;
+        settle(account, result, last_good, now);
+        changed = true;
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -274,6 +315,58 @@ mod tests {
         assert_eq!(creds.account_uuid.as_deref(), Some("u-1"));
         assert!(creds.expires_at.unwrap() > Utc::now());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_expired_login_is_measured_once_claude_renews_it() {
+        let home = std::env::temp_dir().join(format!("velox-claude-renew-{}", uuid::Uuid::new_v4()));
+        let dir = home.join(".claude-a");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        let sign_in = |expires_at: i64| {
+            let creds = serde_json::json!({ "claudeAiOauth": {
+                "accessToken": "tok", "expiresAt": expires_at } });
+            std::fs::write(dir.join(".credentials.json"), creds.to_string()).unwrap();
+        };
+        let (http, now, mut last_good) = (reqwest::Client::new(), Utc::now(), HashMap::new());
+
+        sign_in(1);
+        let mut accounts = collect(&http, &home, &mut last_good, now).await;
+        accounts.retain(|a| a.id == "claude:a");
+        assert_eq!(accounts[0].status, UsageStatus::Unavailable);
+        assert!(!measure_renewed(&http, &mut accounts, &mut last_good, now).await);
+        assert!(accounts[0].expired_login.is_some(), "still waiting for Claude");
+
+        sign_in(4102444800000);
+        assert_eq!(renewed_token(&accounts[0], now).as_deref(), Some("tok"));
+
+        // Any other account waits for the next round, whatever its credentials say.
+        accounts[0].expired_login = None;
+        assert_eq!(renewed_token(&accounts[0], now), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_failed_measurement_keeps_the_last_numbers() {
+        let now = Utc::now();
+        let mut last_good = HashMap::new();
+        let mut account = UsageAccount::new("claude:a".into(), "claude", AgentKind::Claude, "Claude");
+        settle(&mut account, Err("expired".into()), &mut last_good, now);
+        assert_eq!(account.status, UsageStatus::Unavailable);
+
+        let window = UsageWindow {
+            label: "5h".into(),
+            scope: WindowScope::Short,
+            used_percent: 42.0,
+            resets_at: None,
+        };
+        settle(&mut account, Ok(vec![window]), &mut last_good, now);
+        assert_eq!(account.status, UsageStatus::Ok);
+        assert_eq!(account.message, None);
+
+        settle(&mut account, Err("429".into()), &mut last_good, now);
+        assert_eq!(account.status, UsageStatus::Stale);
+        assert_eq!(account.windows[0].used_percent, 42.0);
     }
 
     #[tokio::test]
